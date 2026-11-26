@@ -468,6 +468,29 @@ class TestModelHeader:
         with pytest.raises(EsatanParseError, match="more than one \\$MODEL"):
             reader.parse_analysis_file(deck)
 
+    @pytest.mark.parametrize(
+        ("copy", "keyword"),
+        [
+            ("$ELEMENT TEMPLATE\n$SUBSTITUTIONS\nA = 1.0;\n", "ELEMENT"),
+            ("$EXTERNAL OTHER\n", "EXTERNAL"),
+            ("$REPEAT OTHER\n", "REPEAT"),
+            ("$VIRTUAL OTHER\n", "VIRTUAL"),
+        ],
+    )
+    def test_model_copied_from_another_raises(
+        self, reader: ESATANReader, tmp_path: Path, copy: str, keyword: str
+    ) -> None:
+        deck = tmp_path / "copy.d"
+        deck.write_text(f"$MODEL MAIN\n{copy}$ENDMODEL MAIN\n")
+        with pytest.raises(EsatanParseError, match=f"\\${keyword} defines the model as a copy"):
+            reader.parse_analysis_file(deck)
+
+    def test_commented_copy_keyword_is_ignored(self, reader: ESATANReader, tmp_path: Path) -> None:
+        deck = tmp_path / "one.d"
+        deck.write_text(f"$MODEL MAIN\n# $REPEAT OLD\n{self._BODY}$ENDMODEL MAIN\n")
+        reader.parse_analysis_file(deck)
+        assert reader._tmm.nodes.num_nodes == 1
+
     def test_commented_second_model_is_ignored(self, reader: ESATANReader, tmp_path: Path) -> None:
         deck = tmp_path / "one.d"
         deck.write_text(f"$MODEL MAIN\n# $MODEL OLD\n{self._BODY}$ENDMODEL MAIN\n")

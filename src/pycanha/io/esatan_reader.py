@@ -105,6 +105,11 @@ _DATA_BLOCKS: Final[frozenset[str]] = frozenset(
 
 _MODEL_RE = re.compile(r"\$MODEL\s+([A-Za-z_][A-Za-z0-9_]*)([^\n]*)")
 _ENDMODEL_RE = re.compile(r"\$ENDMODEL\b[^\n]*")
+# Keywords that make a model a copy of another one (a template, a preprocessed
+# model file, an earlier submodel or a virtual model) instead of defining it.
+_IMPLICIT_MODEL_RE = re.compile(
+    r"^\s*\$(ELEMENT|EXTERNAL|REPEAT|VIRTUAL)\b", re.MULTILINE | re.IGNORECASE
+)
 _TYPE_HEADER_RE = re.compile(r"^\s*\$(REAL|INTEGER|CHARACTER|TABLE|CONTROL)\b", re.MULTILINE)
 _DEFINITION_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?);", re.DOTALL)
 # A $CONSTANTS definition, with its optional own type (``CHARACTER*NAME = 'x';``,
@@ -430,12 +435,22 @@ class ESATANReader:
         # Capture model name from the $MODEL header. A second $MODEL is a
         # submodel: refused until submodels are supported, rather than
         # merged into the main model with its nodes lost.
-        models = _MODEL_RE.findall(strip_data_comments(sanitised))
+        uncommented = strip_data_comments(sanitised)
+        models = _MODEL_RE.findall(uncommented)
         if len(models) > 1:
             names = ", ".join(name for name, _ in models)
             msg = (
                 f"{path.name}: more than one $MODEL ({names}); submodels are not "
                 "supported yet. # TODO: support submodels."
+            )
+            raise EsatanParseError(msg)
+        # A model copied from elsewhere has no blocks of its own: refused,
+        # rather than read as an empty model.
+        implicit = _IMPLICIT_MODEL_RE.search(uncommented)
+        if implicit is not None:
+            msg = (
+                f"{path.name}: ${implicit.group(1).upper()} defines the model as a copy "
+                "of another one; submodels are not supported yet."
             )
             raise EsatanParseError(msg)
         model_match = _MODEL_RE.search(sanitised)
