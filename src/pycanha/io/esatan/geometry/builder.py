@@ -85,7 +85,7 @@ __all__ = ["read_erg_into"]
 #: Declaration keywords that introduce a geometry symbol.
 _GEOMETRY_KINDS = frozenset({"GEOMETRY", "SHELL", "ASSEMBLY"})
 
-#: The fields of a BULK value, as ESATAN names them, and their place in the
+#: The fields of a BULK value, as the language names them, and their place in the
 #: ``[density, specific heat, conductivity]`` triple.
 _BULK_FIELDS = {"density": 0, "sp_heat": 1, "cond": 2}
 
@@ -452,7 +452,7 @@ class _Builder:
     def _remove_face(self, call: ast.Call) -> bool:
         """``REMOVE_FACE(face = "shell:faceN")``: take a face pair out of the model.
 
-        ESATAN removes the named face and the one behind it, and the pair "takes
+        REMOVE_FACE removes the named face and the one behind it, and the pair "takes
         no part in any calculations"; ``faceN`` counts the faces of the shell
         side 1 / side 2 alternately, so face pair ``(N - 1) // 2`` in the
         shell's own face order (for a box, across its six faces in ESATAN's
@@ -481,9 +481,12 @@ class _Builder:
                 return False
             if self._is_removed(item):
                 return True
-            parent = self._parent_of(item)
-            if parent is not None:
-                parent.remove_child(item)
+            holder = self._holder_of(item)
+            if isinstance(holder, GeometryGroupCutted):
+                # A cut group's targets are fixed when it is built.
+                return False
+            if holder is not None:
+                holder.remove_child(item)
             self._removed.append(item)
             self.diagnostics.info(
                 "ERG_FACE_REMOVED",
@@ -496,21 +499,32 @@ class _Builder:
     def _is_removed(self, geometry: object) -> bool:
         return any(geometry is removed for removed in self._removed)
 
-    def _parent_of(self, item: GeometryItem) -> GeometryGroup | None:
-        """The registered group that holds *item* directly, if any."""
-        for geometry in self.geometries.values():
-            if (
-                isinstance(geometry, GeometryGroup)
-                and not isinstance(geometry, GeometryGroupCutted)
-                and any(child is item for child in geometry.children)
-            ):
-                return geometry
+    def _holder_of(self, geometry: object) -> GeometryGroup | GeometryGroupCutted | None:
+        """The group or cut group that holds *geometry* directly, if any.
+
+        Searched under every registered geometry, so a holder without a name
+        (the combination ``A + B`` that ``A + B - C`` cuts) is found too.
+        """
+        seen: set[int] = set()
+        for root in self.geometries.values():
+            for node in _subtree(root):
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
+                if isinstance(node, GeometryGroupCutted):
+                    parts = [*node.targets, *node.cutters]
+                elif isinstance(node, GeometryGroup):
+                    parts = list(node.children)
+                else:
+                    continue
+                if any(part is geometry for part in parts):
+                    return node
         return None
 
     def _delete_geometry(self, call: ast.Call) -> None:
         """``DELETE_GEOMETRY(geometry = X [, recursive = L] [, unassign = L])``.
 
-        ESATAN takes X out of the model hierarchy. By default its constituent
+        DELETE_GEOMETRY takes X out of the model hierarchy. By default its constituent
         parts go with it; with ``recursive = FALSE`` they move to the top of the
         hierarchy, outside the model geometry, where they can be used again;
         with ``unassign = TRUE`` X keeps its name but loses its definition.
@@ -528,15 +542,23 @@ class _Builder:
         args = self._arguments(call)
         recursive = bool(args.raw("recursive")) if "recursive" in args else True
         name = expr.name
+        holder = self._holder_of(self.geometries[name])
+        if isinstance(holder, GeometryGroupCutted):
+            # A cut group's targets and cutters are fixed when it is built.
+            self.diagnostics.unsupported(
+                "ERG_DELETE_IN_CUT",
+                f"{call.name} was not applied: '{name}' is part of the cut group '{holder.name}'",
+                line=call.line,
+            )
+            return
         geometry = self.geometries.pop(name)
         if name in self._order:
             self._order.remove(name)
         self.consumed.discard(name)
         self._released.discard(name)
         self._deleted.append(geometry)
-        for known in self.geometries.values():
-            if isinstance(known, GeometryGroup) and known.remove_child(geometry):
-                break
+        if holder is not None:
+            holder.remove_child(geometry)
         if not recursive and isinstance(geometry, GeometryGroup):
             for child in list(geometry.children):
                 geometry.remove_child(child)
@@ -549,7 +571,7 @@ class _Builder:
         """``RENAME(old_name = "X", new_name = "Y")``, and the older
         ``RENAME_GEOMETRY(geometry = X, new_name = "Y")``.
 
-        ESATAN renames the symbol: from there on the object is Y -- moved,
+        RENAME renames the symbol: from there on the object is Y -- moved,
         combined and labelled under that name -- and X no longer exists.  A
         geometry is rebuilt under the new name, since the core fixes a name at
         construction, and put back where the old object was; any other symbol
@@ -576,6 +598,7 @@ class _Builder:
         _move_key(self.variables, old, new)
         _move_key(self.opticals, old, new)
         _move_key(self.bulks, old, new)
+        _move_key(self.bulk_values, old, new)
         _move_key(self.arrays, old, new)
         _move_key(self.unassigned, old, new)
         _move_key(self.declared, old, new)
@@ -583,18 +606,20 @@ class _Builder:
             self._rename_geometry(old, new)
 
     def _rename_geometry(self, old: str, new: str) -> None:
-        geometry = self.geometries.pop(old)
-        parent = next(
-            (
-                known
-                for known in self.geometries.values()
-                if isinstance(known, GeometryGroup)
-                and any(child is geometry for child in known.children)
-            ),
-            None,
-        )
+        geometry = self.geometries[old]
+        parent = self._holder_of(geometry)
+        del self.geometries[old]
         renamed: GeometryItem | GeometryGroup | GeometryGroupCutted
-        if isinstance(geometry, GeometryItem):
+        if isinstance(parent, GeometryGroupCutted):
+            # Part of a cut group, which holds this object and cannot take
+            # another: the symbol is renamed, the geometry keeps its name.
+            renamed = geometry
+            self.diagnostics.info(
+                "ERG_RENAME_KEEPS_NAME",
+                f"'{old}' is now '{new}', but keeps its name '{old}' in the model: it "
+                f"is part of the cut group '{parent.name}'",
+            )
+        elif isinstance(geometry, GeometryItem):
             renamed = GeometryItem(
                 new, geometry.primitive, geometry.thermal_mesh, geometry.transform
             )
@@ -607,15 +632,17 @@ class _Builder:
             # A cut group keeps its core name: its targets cannot be handed to a
             # new one here.  The symbol is still renamed.
             renamed = geometry
-        if parent is not None and renamed is not geometry:
+        if isinstance(parent, GeometryGroup) and renamed is not geometry:
             parent.remove_child(geometry)
             parent.add(renamed)
         self._retired.append(geometry)
         self.geometries[new] = renamed
         self._order[self._order.index(old)] = new
-        if old in self.consumed:
-            self.consumed.discard(old)
-            self.consumed.add(new)
+        for names in (self.consumed, self._released):
+            if old in names:
+                names.discard(old)
+                names.add(new)
+        _move_key(self._faces, old, new)
         _move_key(self.senses, old, new)
         _move_key(self.box_axes, old, new)
         _move_key(self.prism_corners, old, new)
@@ -635,7 +662,7 @@ class _Builder:
                 self.diagnostics.warning("ERG_UNRESOLVED_VALUE", str(exc), line=line)
             return None
 
-    def _with_bulk_fields(self, expr: ast.Expr) -> ast.Expr:  # noqa: PLR0911
+    def _with_bulk_fields(self, expr: ast.Expr) -> ast.Expr:
         """*expr* with every read of a bulk's field (``AL.COND``) replaced by its value.
 
         The evaluator resolves plain names only; a field of a bulk is the one
@@ -643,32 +670,38 @@ class _Builder:
         sandwich's properties from those of its layers.
         """
         if isinstance(expr, ast.Ref):
-            if len(expr.path) == 2 and expr.path[0] in self.bulk_values:
-                place = _BULK_FIELDS.get(expr.path[1].lower())
-                value = None if place is None else self.bulk_values[expr.path[0]][place]
-                if value is not None and value != UNSET_VALUE:
-                    return ast.Num(
-                        value, line=expr.line, end_line=expr.end_line, source=expr.source
-                    )
-            return expr
+            return self._bulk_field_number(expr) or expr
+        result: ast.Expr = expr
         if isinstance(expr, ast.BinOp):
             left, right = self._with_bulk_fields(expr.left), self._with_bulk_fields(expr.right)
-            if left is expr.left and right is expr.right:
-                return expr
-            return dataclasses.replace(expr, left=left, right=right)
-        if isinstance(expr, ast.UnaryOp):
+            if left is not expr.left or right is not expr.right:
+                result = dataclasses.replace(expr, left=left, right=right)
+        elif isinstance(expr, ast.UnaryOp):
             operand = self._with_bulk_fields(expr.operand)
-            return expr if operand is expr.operand else dataclasses.replace(expr, operand=operand)
-        if isinstance(expr, ast.Vector | ast.Array):
+            if operand is not expr.operand:
+                result = dataclasses.replace(expr, operand=operand)
+        elif isinstance(expr, ast.Vector | ast.Array):
             items = tuple(self._with_bulk_fields(item) for item in expr.items)
-            return dataclasses.replace(expr, items=items)
-        if isinstance(expr, ast.Call):
-            return dataclasses.replace(
+            result = dataclasses.replace(expr, items=items)
+        elif isinstance(expr, ast.Call):
+            result = dataclasses.replace(
                 expr,
                 args={key: self._with_bulk_fields(arg) for key, arg in expr.args.items()},
                 positional=tuple(self._with_bulk_fields(arg) for arg in expr.positional),
             )
-        return expr
+        return result
+
+    def _bulk_field_number(self, ref: ast.Ref) -> ast.Num | None:
+        """``AL.COND`` as a number, when AL is a bulk whose field is set."""
+        if len(ref.path) != 2 or ref.path[0] not in self.bulk_values:
+            return None
+        place = _BULK_FIELDS.get(ref.path[1].lower())
+        if place is None:
+            return None
+        value = self.bulk_values[ref.path[0]][place]
+        if value == UNSET_VALUE:
+            return None
+        return ast.Num(value, line=ref.line, end_line=ref.end_line, source=ref.source)
 
     def _report_unassigned_reads(self, expr: ast.Expr, line: int) -> None:
         """Name array elements read before anything assigned them.
@@ -824,8 +857,8 @@ class _Builder:
         """Record a bulk's triple and update its material, in place when it exists.
 
         Shells hold the material object itself, so an update made after they
-        were built reaches them too: ESATAN resolves material values when it
-        calculates, not when the shell is defined.
+        were built reaches them too: material values are resolved when the
+        model is calculated, not when the shell is defined.
         """
         self.bulk_values[name] = list(values)
         if is_uninitialised_bulk(values) or UNSET_VALUE in values:
@@ -1100,7 +1133,7 @@ class _Builder:
     ) -> None:
         """A name assigned again after it joined a group: the group follows the name.
 
-        ESATAN's combinations hold their members by name, so ``G = P1 + P2;``
+        Combinations hold their members by name, so ``G = P1 + P2;``
         followed later by ``P1 = SHELL_...(...)`` makes G hold the new P1,
         placed by G's own transformations.  The old object is swapped for the
         new one in the group that holds it -- unless the new object contains
@@ -1108,17 +1141,23 @@ class _Builder:
         """
         if old is new or any(node is old for node in _subtree(new)):
             return
-        for known in self.geometries.values():
-            if isinstance(known, GeometryGroup) and any(child is old for child in known.children):
-                known.remove_child(old)
-                known.add(new)
-                self._rebound.append(old)
-                self.diagnostics.info(
-                    "ERG_MEMBER_REDEFINED",
-                    f"'{name}' is assigned again after it joined '{known.name}'; "
-                    f"'{known.name}' now holds the new definition, as in the source model",
-                )
-                return
+        known = self._holder_of(old)
+        if isinstance(known, GeometryGroupCutted):
+            # A cut group's targets and cutters are fixed when it is built.
+            self.diagnostics.unsupported(
+                "ERG_MEMBER_REDEFINED",
+                f"'{name}' is assigned again after it joined the cut group "
+                f"'{known.name}', which keeps the earlier definition",
+            )
+        elif known is not None:
+            known.remove_child(old)
+            known.add(new)
+            self._rebound.append(old)
+            self.diagnostics.info(
+                "ERG_MEMBER_REDEFINED",
+                f"'{name}' is assigned again after it joined '{known.name}'; "
+                f"'{known.name}' now holds the new definition, as in the source model",
+            )
 
     # -- attributes --------------------------------------------------------
 

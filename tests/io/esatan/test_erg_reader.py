@@ -81,7 +81,7 @@ def test_disc_model_materials() -> None:
 @pytest.mark.parametrize(
     ("side1", "side2", "nbase2", "capacitance", "in_plane"),
     [
-        # ESATAN-TMS 2026 for a 0.2 x 0.1 m strip of 2 x 1 cells, 2 mm of
+        # A 0.2 x 0.1 m strip of 2 x 1 cells, 2 mm of
         # aluminium (the whole thickness: C = 48.6 J/K a cell, GL = 0.3 W/K):
         # half the thickness on each surface, whatever their activity.
         ("Active", "Inactive", 1, {1: 24.3}, {(1, 2): 0.15}),
@@ -649,9 +649,9 @@ _BOX_ATTRS = "opt1 = BLK, opt2 = BLK, bulk = AL, thick = 1.0e-3"
 
 
 def test_box_faces_are_numbered_in_esatan_order(tmp_path: Path) -> None:
-    # Node positions ESATAN-TMS 2026 writes for this box (NODES.data FX, FY, FZ,
-    # off the surface by half the thickness): faces w = 1, v = 0, u = 1, v = 1,
-    # u = 0, w = 0, with u, v, w the edges to point2, point3 and point4.
+    # Node positions of this box (off the surface by half the thickness): faces
+    # w = 1, v = 0, u = 1, v = 1, u = 0, w = 0, with u, v, w the edges to
+    # point2, point3 and point4.
     model, diagnostics = build(
         tmp_path,
         _BOX_SHELL + "GEOMETRY B;\nB = SHELL_BOX(point1 = [3.0, 0.0, 0.0], "
@@ -676,7 +676,7 @@ def test_box_faces_are_numbered_in_esatan_order(tmp_path: Path) -> None:
 def test_meshed_box_cells_are_numbered_in_esatan_order(tmp_path: Path) -> None:
     # A box meshed 2 x 3 x 2 with ratios 3, 2 and 1.5: on the faces v = 1, u = 0
     # and w = 0 one direction runs backwards (-u, -v, -v), the small cells
-    # staying at the box origin. Positions from ESATAN-TMS 2026's NODES.data.
+    # staying at the box origin.
     model, _ = build(
         tmp_path,
         _BOX_SHELL + "GEOMETRY BXR;\nBXR = SHELL_BOX(point1 = [2.0, 0.0, 0.0], "
@@ -871,7 +871,7 @@ def test_inactive_surface(tmp_path: Path) -> None:
 
 
 def test_thm_active_surface_only_conducts(tmp_path: Path) -> None:
-    # ESATAN reads "THM_ACTIVE" as "Conductive".
+    # "THM_ACTIVE" is a surface that only conducts.
     model, diagnostics = build(
         tmp_path,
         'GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, side2 = "THM_ACTIVE");',
@@ -929,7 +929,7 @@ def test_shell_surfaces_selects_which_sides_an_override_touches(tmp_path: Path) 
 def test_define_geometry_attributes_spells_its_attributes_without_a_side(
     tmp_path: Path,
 ) -> None:
-    # ESATAN-TMS 2026: the selected sides take LOW (alpha 0.3, eps 0.05), the
+    # The selected sides take LOW (alpha 0.3, eps 0.05), the
     # others stay black; P4's side 2 becomes inactive and red.
     plates = "".join(
         f"GEOMETRY {name};\n{name} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "
@@ -1074,7 +1074,7 @@ def test_reading_into_a_thermal_model_populates_its_geometry(tmp_path: Path) -> 
 
 
 def test_a_stray_comment_terminator_is_reported_and_skipped(tmp_path: Path) -> None:
-    # ESATAN reports a '*/' that closes no comment as a syntax error and reads on.
+    # A '*/' that closes no comment is reported, and the read goes on.
     model, diagnostics = build(
         tmp_path,
         "GEOMETRY P;\nP = SHELL_SCS_DISC(rmax = 1.0);\n/* a note */ */\n"
@@ -1137,7 +1137,7 @@ def _built_items(model: GeometryModel) -> set[str]:
 
 
 def test_delete_geometry(tmp_path: Path) -> None:
-    # ESATAN-TMS 2026 builds nodes for P1, P3, P7 and P9 only: P2 leaves with its
+    # Nodes for P1, P3, P7 and P9 only: P2 leaves with its
     # definition, H's parts move out of the model geometry (recursive = FALSE),
     # and P8 keeps its name but loses its definition (unassign = TRUE).
     model, diagnostics = build(
@@ -1182,9 +1182,9 @@ def _plate(name: str, x0: float, x1: float, y1: float, nbase: int) -> str:
 
 
 def test_a_member_assigned_again_is_replaced_in_its_group(tmp_path: Path) -> None:
-    # ESATAN's groups hold their members by name: after P1 is assigned again,
-    # G holds the new P1, placed by G's transformations. ESATAN-TMS 2026 puts
-    # node 1001 (area 0.8) at (0.5, 0.0, 1.4).
+    # Groups hold their members by name: after P1 is assigned again, G holds
+    # the new P1, placed by G's transformations: node 1001 (area 0.8) at
+    # (0.5, 0.0, 1.4).
     model, diagnostics = build(
         tmp_path,
         _plate("P1", 0.0, 0.5, 0.5, 1001)
@@ -1223,8 +1223,8 @@ def test_a_shell_assigned_again_before_joining_a_group(tmp_path: Path) -> None:
 
 
 def test_renamed_objects_are_moved_by_their_new_name(tmp_path: Path) -> None:
-    # ESATAN-TMS 2026 puts nodes 1001, 2001 and 3001 where asserted below, on
-    # items labelled PANEL_A, P2 and PANEL_C.
+    # Nodes 1001, 2001 and 3001 where asserted below, on items labelled
+    # PANEL_A, P2 and PANEL_C.
     def plate(name: str, x0: float, nbase: int) -> str:
         return (
             f"GEOMETRY {name};\n{name} = SHELL_RECTANGLE(point1 = [{x0}, 0.0, 0.0], "
@@ -1270,7 +1270,7 @@ def test_renamed_objects_are_moved_by_their_new_name(tmp_path: Path) -> None:
 
 
 def test_bulks_filled_by_assignments(tmp_path: Path) -> None:
-    # Expected: the k / Cp / Dens ESATAN-TMS 2026 writes for these bulks.
+    # Expected k / Cp / Dens of these bulks.
     plates = "".join(
         f"GEOMETRY P{k};\nP{k} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = B{k}, "
         "thick = 0.002);\n"
@@ -1314,3 +1314,94 @@ def test_a_bulk_field_set_after_its_shell_reaches_the_shell(tmp_path: Path) -> N
     bulk = model.get_item("P").thermal_mesh.side1_material
     assert bulk is not None
     assert bulk.conductivity == pytest.approx(5.0)
+
+
+# -- members of a cut group, and edits that combine --------------------------
+
+_CUT_OF_TWO = (
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0, nbase1 = 100);\n"
+    "GEOMETRY Q;\nQ = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 200);\n"
+    "Q = TRANSLATE(object_name = Q, x_dist = 6.0);\n"
+    "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmin = -1.0, hmax = 1.0, sense = -1);\n"
+    "GEOMETRY X;\nX = P + Q - C;\n"
+)
+
+
+def _item_names(model: GeometryModel) -> set[str]:
+    return {g.name for g in model.children_recursive() if isinstance(g, GeometryItem)}
+
+
+def test_a_cut_group_member_is_not_deleted_silently(tmp_path: Path) -> None:
+    model, diagnostics = build(tmp_path, _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = Q);")
+    assert _item_names(model) == {"P", "Q", "C"}
+    assert "ERG_DELETE_IN_CUT" in diagnostics.codes()
+
+
+def test_a_face_of_a_cut_group_member_is_not_reported_removed(tmp_path: Path) -> None:
+    model, diagnostics = build(tmp_path, _CUT_OF_TWO + 'REMOVE_FACE(face = "Q:face1");')
+    assert _item_names(model) == {"P", "Q", "C"}
+    assert "ERG_FACE_REMOVED" not in diagnostics.codes()
+    assert "ERG_FACE_EDIT" in diagnostics.codes()
+
+
+def test_a_cut_group_member_assigned_again_is_reported(tmp_path: Path) -> None:
+    _, diagnostics = build(
+        tmp_path, _CUT_OF_TWO + "Q = SHELL_SCS_RECTANGLE(xmax = 2.0, ymax = 2.0, nbase1 = 300);"
+    )
+    redefined = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
+    assert len(redefined) == 1
+    assert "keeps the earlier definition" in redefined[0].message
+
+
+def test_a_renamed_cut_group_member_follows_its_new_name(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _CUT_OF_TWO
+        + 'RENAME(old_name = "Q", new_name = "QQ");\n'
+        + "QQ = TRANSLATE(object_name = QQ, y_dist = 5.0);",
+    )
+    # The cut keeps the object, under its old name, and the move by the new
+    # name reaches it.
+    assert _item_names(model) == {"P", "Q", "C"}
+    assert np.asarray(model.get_item("Q").transform.translation) == pytest.approx([6.0, 5.0, 0.0])
+    assert "ERG_RENAME_KEEPS_NAME" in diagnostics.codes()
+
+
+def test_a_renamed_cut_target_group_keeps_its_items(tmp_path: Path) -> None:
+    # Renaming the group a cut holds must not empty it.
+    model, _ = build(
+        tmp_path,
+        _plate("P1", 0.0, 0.5, 0.5, 1)
+        + _plate("P2", 2.0, 2.5, 0.5, 2)
+        + "GEOMETRY G;\nG = P1 + P2;\n"
+        "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.1, hmin = -1.0, hmax = 1.0, sense = -1);\n"
+        "C = TRANSLATE(object_name = C, x_dist = 5.0);\n"
+        "GEOMETRY X;\nX = G - C;\n"
+        'RENAME(old_name = "G", new_name = "GG");',
+    )
+    assert {"P1", "P2"} <= _item_names(model)
+
+
+def test_a_released_part_stays_out_after_a_rename(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        _plate("P1", 0.0, 0.5, 0.5, 1)
+        + _plate("P2", 2.0, 2.5, 0.5, 2)
+        + "GEOMETRY G;\nG = P1 + P2;\nDELETE_GEOMETRY(geometry = G, recursive = FALSE);\n"
+        'RENAME(old_name = "P1", new_name = "R1");',
+    )
+    assert _item_names(model) == set()
+
+
+def test_a_bulk_field_set_by_its_new_name(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        "BULK AL = [2700.0, 900.0, 200.0];\n"
+        'RENAME(old_name = "AL", new_name = "AL2");\nAL2.COND = 100.0;\n'
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = AL2, thick = 0.002);",
+    )
+    bulk = model.get_item("P").thermal_mesh.side1_material
+    assert bulk is not None
+    assert (bulk.density, bulk.specific_heat, bulk.conductivity) == pytest.approx(
+        (2700.0, 900.0, 100.0)
+    )

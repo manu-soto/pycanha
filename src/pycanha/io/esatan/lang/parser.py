@@ -469,8 +469,8 @@ def parse_file(
     resolved = Path(path).resolve()
     text = resolved.read_text(encoding="utf-8", errors="replace")
     if collector is not None:
-        # ESATAN reports a stray comment terminator as a syntax error and goes
-        # on with the next statement; to the grammar it would end the read.
+        # A stray comment terminator is a syntax error that is reported and
+        # stepped over; to the grammar it would end the read.
         text, stray_lines = _blank_stray_comment_ends(text)
         for line in stray_lines:
             collector.error(
