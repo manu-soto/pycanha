@@ -1026,13 +1026,15 @@ def test_specular_optical_row_inconsistent_with_its_specular_part(tmp_path: Path
     assert "ERG_OPTICAL_INCONSISTENT" in diagnostics.codes()
 
 
-def test_property_environment_rows_are_dropped(tmp_path: Path) -> None:
+def test_rows_of_an_environment_not_selected_are_noted(tmp_path: Path) -> None:
     _, diagnostics = build(
         tmp_path,
         "OPTICAL Paint;\nPaint = [0.7, 0.3, 0.0, 0.95, 0.05, 0.0, 0.0, 0.0];\n"
         "Paint [EOL] = [0.5, 0.5, 0.0, 0.6, 0.4, 0.0, 0.0, 0.0];",
     )
-    assert "ERG_PROPERTY_ENVIRONMENT" in diagnostics.codes()
+    (note,) = [d for d in diagnostics if d.code == "ERG_PROPERTY_ENVIRONMENT"]
+    assert note.severity.value == "info"
+    assert "Paint[EOL]" in note.message
 
 
 def test_strict_mode_raises_on_the_first_serious_diagnostic(tmp_path: Path) -> None:
@@ -1405,3 +1407,172 @@ def test_a_bulk_field_set_by_its_new_name(tmp_path: Path) -> None:
     assert (bulk.density, bulk.specific_heat, bulk.conductivity) == pytest.approx(
         (2700.0, 900.0, 100.0)
     )
+
+
+# -- flat cutters --------------------------------------------------------------
+
+_PLATE_1M = (
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 4, nodes2 = 4);\n"
+)
+
+# The plane x = 0.6, with surface 1 facing +x: point1 -> point2 runs along y and
+# point1 -> point4 along z, and y x z = x.  Far smaller than the plate.
+_WALL = (
+    "GEOMETRY K;\nK = SHELL_RECTANGLE(point1 = [0.6, 0.4, -0.1], point2 = [0.6, 0.5, -0.1], "
+    "point4 = [0.6, 0.4, 0.1]{sense});\n"
+)
+
+
+def _cut_area(model: GeometryModel, name: str = "X") -> float:
+    return float(mesh_ops.compute_areas(model.get_cut_group(name).mesh).sum())
+
+
+@pytest.mark.parametrize(
+    ("sense", "left"), [("", 0.6), (", sense = 1", 0.6), (", sense = -1", 0.4)]
+)
+def test_a_flat_cutter_cuts_away_one_side_of_its_plane(
+    tmp_path: Path, sense: str, left: float
+) -> None:
+    # sense = 1 (the default) takes away the side its surface 1 faces, -1 the other.
+    model, diagnostics = build(
+        tmp_path, _PLATE_1M + _WALL.format(sense=sense) + "GEOMETRY X;\nX = P - K;"
+    )
+    assert _cut_area(model) == pytest.approx(left)
+    assert not {"ERG_CUTTER_SENSE", "ERG_CUTTER_NOT_SOLID"} & diagnostics.codes()
+
+
+def test_a_flat_cutter_is_moved_with_its_plane(tmp_path: Path) -> None:
+    # A small disc in z = 0, its surface 1 facing +z; turned to face +x and moved
+    # to x = 0.25, well away from the plate along y: it cuts as the plane x = 0.25.
+    model, _ = build(
+        tmp_path,
+        _PLATE_1M + "GEOMETRY K;\nK = SHELL_SCS_DISC(rmax = 0.1);\n"
+        "K = ROTATE(object_name = K, y_ang = 90.0);\n"
+        "K = TRANSLATE(object_name = K, x_dist = 0.25, y_dist = 5.0);\n"
+        "GEOMETRY X;\nX = P - K;",
+    )
+    assert _cut_area(model) == pytest.approx(0.25)
+
+
+def test_a_flat_cutter_is_a_tool_not_a_surface(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, _PLATE_1M + _WALL.format(sense="") + "GEOMETRY X;\nX = P - K;")
+    # The shell itself is nowhere in the model; the cut holds the half-space.
+    assert "K" not in _built_items(model)
+    (cutter,) = model.get_cut_group("X").cutters
+    assert cutter.name == "K_half_space"
+
+
+# -- the model root ------------------------------------------------------------
+
+
+def _numbered_plates(count: int) -> str:
+    return "".join(
+        _plate(f"P{i}", 2.0 * i, 2.0 * i + 1.0, 1.0, 1000 * i) for i in range(1, count + 1)
+    )
+
+
+def test_the_model_is_what_the_geometry_named_like_it_reaches(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _numbered_plates(6)
+        + "GEOMETRY G;\nG = P1 + P2;\nGEOMETRY U;\nU = P3 + P4;\nGEOMETRY M;\nM = G + P5;",
+    )
+    assert _built_items(model) == {"P1", "P2", "P5"}
+    (note,) = [d for d in diagnostics if d.code == "ERG_UNREACHED_GEOMETRY"]
+    assert "U" in note.message
+    assert "P6" in note.message
+
+
+def test_an_alias_as_the_model_does_not_stop_the_read(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        _numbered_plates(2) + "GEOMETRY G;\nG = P1 + P2;\nGEOMETRY RT2;\nRT2 = P1;",
+        name="RT2",
+    )
+    assert _built_items(model) == {"P1"}
+
+
+def test_without_a_geometry_named_like_the_model_every_root_is_kept(tmp_path: Path) -> None:
+    model, diagnostics = build(tmp_path, _numbered_plates(2), name="NONE")
+    assert _built_items(model) == {"P1", "P2"}
+    assert "ERG_MULTIPLE_ROOTS" in diagnostics.codes()
+
+
+# -- names that differ only in case --------------------------------------------
+
+
+def test_names_that_differ_only_in_case_are_two_objects(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _plate("q", 0.0, 1.0, 1.0, 1000)
+        + _plate("Q", 2.0, 3.0, 1.0, 2000)
+        + "Q = TRANSLATE(object_name = Q, z_dist = 1.0);\n"
+        "GEOMETRY M;\nM = q + Q;",
+    )
+    assert _built_items(model) == {"q", "Q__case1"}
+    # The symbol keeps its own spelling: the move by "Q" reached the second plate.
+    moved = model.get_item("Q__case1").transform.translation
+    assert np.asarray(moved) == pytest.approx([0.0, 0.0, 1.0])
+    assert "ERG_NAME_CASE" in diagnostics.codes()
+
+
+# -- property environments -----------------------------------------------------
+
+# A default row, an [EOL] row written before it and a BOL row by DEFINE_OPTICAL:
+# IR emissivities 0.8 (default), 0.6 (EOL) and 0.7 (BOL).
+_ENVIRONMENTS = (
+    "OPTICAL Paint [EOL] = [0.6, 0.4, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0];\n"
+    "Paint = [0.8, 0.2, 0.0, 0.3, 0.7, 0.0, 0.0, 0.0];\n"
+    'DEFINE_OPTICAL(optical = Paint, prop_env = "BOL", ir_emiss = 0.7, solar_absorb = 0.4);\n'
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, opt1 = Paint, opt2 = Paint);\n"
+)
+
+
+def _read_with(tmp_path: Path, body: str, prop_env: str | None) -> tuple:
+    path = tmp_path / "model.erg"
+    path.write_text(f"BEGIN_MODEL M\n{body}\nEND_MODEL\n", encoding="utf-8")
+    model = GeometryModel("M")
+    return model, model.io.read_esatan_erg(path, prop_env=prop_env)
+
+
+@pytest.mark.parametrize(
+    ("prop_env", "ir_emiss"),
+    [(None, 0.8), ("default", 0.8), ("EOL", 0.6), ("eol", 0.6), ("BOL", 0.7)],
+)
+def test_prop_env_selects_the_rows_of_one_environment(
+    tmp_path: Path, prop_env: str | None, ir_emiss: float
+) -> None:
+    model, _ = _read_with(tmp_path, _ENVIRONMENTS, prop_env)
+    optical = model.get_item("P").thermal_mesh.side1_optical
+    assert optical.emissivity_ir == pytest.approx(ir_emiss)
+
+
+def test_an_optical_without_the_selected_environment_uses_its_default(tmp_path: Path) -> None:
+    model, diagnostics = _read_with(
+        tmp_path,
+        "OPTICAL Plain = [0.9, 0.1, 0.0, 0.2, 0.8, 0.0, 0.0, 0.0];\n"
+        "OPTICAL Paint [EOL] = [0.6, 0.4, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0];\n"
+        "Paint = [0.8, 0.2, 0.0, 0.3, 0.7, 0.0, 0.0, 0.0];\n"
+        "GEOMETRY P;\n"
+        "P = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, opt1 = Plain, opt2 = Paint);\n",
+        "EOL",
+    )
+    mesh = model.get_item("P").thermal_mesh
+    assert mesh.side1_optical.emissivity_ir == pytest.approx(0.9)
+    assert mesh.side2_optical.emissivity_ir == pytest.approx(0.6)
+    assert "ERG_PROPERTY_ENVIRONMENT_MISSING" not in diagnostics.codes()
+
+
+def test_an_environment_no_optical_has_is_reported(tmp_path: Path) -> None:
+    model, diagnostics = _read_with(tmp_path, _ENVIRONMENTS, "HOT")
+    assert model.get_item("P").thermal_mesh.side1_optical.emissivity_ir == pytest.approx(0.8)
+    assert "ERG_PROPERTY_ENVIRONMENT_MISSING" in diagnostics.codes()
+
+
+def test_an_optical_assigned_after_a_shell_uses_it_is_followed(tmp_path: Path) -> None:
+    model, _ = _read_with(
+        tmp_path,
+        _ENVIRONMENTS + "Paint = [0.35, 0.65, 0.0, 0.2, 0.8, 0.0, 0.0, 0.0];\n",
+        None,
+    )
+    assert model.get_item("P").thermal_mesh.side1_optical.emissivity_ir == pytest.approx(0.35)

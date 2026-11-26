@@ -127,6 +127,34 @@ _SIDELESS_ATTRIBUTES = {
 }
 
 
+#: The primitives that are flat, and so cut as the plane they lie in.
+_FLAT_PRIMITIVES = (pcc.gmm.Rectangle, pcc.gmm.Triangle, pcc.gmm.Quadrilateral, pcc.gmm.Disc)
+
+#: Edge of the box that stands for a half-space when a flat shell cuts (m).  It
+#: only has to reach past every model this reads.
+_HALF_SPACE_SIZE = 1.0e3
+
+
+#: The environment of an optical row that names none.
+_DEFAULT_ENVIRONMENT = "default"
+
+
+def _environment_key(environment: str | None) -> str | None:
+    """A property environment as compared: stripped and lower-cased."""
+    if environment is None:
+        return None
+    return environment.strip().lower() or None
+
+
+def _frame_with_z(direction: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """A rotation whose third axis is *direction* (normalised)."""
+    z = direction / float(np.linalg.norm(direction))
+    helper = np.array([1.0, 0.0, 0.0]) if abs(z[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    x = np.cross(helper, z)
+    x /= float(np.linalg.norm(x))
+    return np.column_stack([x, np.cross(z, x), z])
+
+
 def _rotation_matrix(x_ang: float, y_ang: float, z_ang: float) -> npt.NDArray[np.float64]:
     """Rotation for ESATAN's three angles, in radians.
 
@@ -158,15 +186,30 @@ def _transformation(
 class _Builder:
     """One pass over the statements of one model."""
 
-    def __init__(self, model: pcc.gmm.GeometryModel, diagnostics: DiagnosticCollector) -> None:
+    def __init__(
+        self,
+        model: pcc.gmm.GeometryModel,
+        diagnostics: DiagnosticCollector,
+        *,
+        prop_env: str | None = None,
+    ) -> None:
         self.model = model
         self.diagnostics = diagnostics
+        #: The property environment whose optical rows are used, lower-cased;
+        #: None for the default rows.
+        selected = _environment_key(prop_env)
+        self.prop_env = None if selected == _DEFAULT_ENVIRONMENT else selected
         self.geometries: dict[str, GeometryItem | GeometryGroup | GeometryGroupCutted] = {}
         self.bulks: dict[str, pcc.gmm.BulkMaterial | None] = {}
         #: Every bulk's ``[density, specific heat, conductivity]`` as last set,
         #: so that one field can be assigned (``X.COND = ...``) or read.
         self.bulk_values: dict[str, list[float]] = {}
         self.opticals: dict[str, OpticalMaterial] = {}
+        #: Every optical row read, by optical and then by environment (lower-cased,
+        #: "default" for the default row), as the six values a material holds.
+        self._optical_rows: dict[str, dict[str, list[float]]] = {}
+        #: Rows of an environment other than the selected one, as written.
+        self._unused_rows: list[str] = []
         self.variables: dict[str, Value] = {}
         self.declared: dict[str, str] = {}
         #: Arrays under construction, as ``name -> elements``.  Held as lists so
@@ -210,6 +253,10 @@ class _Builder:
         """Objects replaced by a renamed copy (kept alive, never attached)."""
         self.deferred = Deferred()
         """Statements understood but not applied to the model, kept as records."""
+        self._core_names: dict[str, str] = {}
+        """The name in the model of each name the file uses (see _core_name)."""
+        self._taken_names: set[str] = set()
+        """Every name given in the model so far, lower-cased."""
 
     # -- entry point -------------------------------------------------------
 
@@ -250,8 +297,26 @@ class _Builder:
                 f"unnumbered: {', '.join(self._unnumbered[:5])}"
                 + (" ..." if len(self._unnumbered) > 5 else ""),
             )
+        self._report_environments()
         self.deferred.apply(self.diagnostics)
         self._report_unhandled()
+
+    def _report_environments(self) -> None:
+        """Say which optical rows went unused, and whether the selection matched any."""
+        if self._unused_rows:
+            selected = f"'{self.prop_env}'" if self.prop_env else "the default rows"
+            self.diagnostics.info(
+                "ERG_PROPERTY_ENVIRONMENT",
+                f"{len(self._unused_rows)} optical row(s) of another environment are not used "
+                f"(prop_env selects {selected}): {', '.join(self._unused_rows[:5])}"
+                + (" ..." if len(self._unused_rows) > 5 else ""),
+            )
+        if self.prop_env and not any(self.prop_env in rows for rows in self._optical_rows.values()):
+            self.diagnostics.warning(
+                "ERG_PROPERTY_ENVIRONMENT_MISSING",
+                f"no optical has a row for the environment '{self.prop_env}'; every optical "
+                "uses its default row",
+            )
 
     def _report_unhandled(self) -> None:
         """Name every statement the dispatch had no branch for.
@@ -271,8 +336,10 @@ class _Builder:
         )
 
     def _attach_roots(self, model_name: str) -> None:
-        """Register every geometry that nothing else took ownership of.
+        """Register the model's geometry.
 
+        That is the geometry named like the model, when the file defines one.
+        A file without it gets every geometry nothing else took ownership of.
         A plain alias (``A = B;``) gives one object two names, and both are
         unconsumed, so the same object can reach here twice.  Attaching it twice
         is an error in the core, and the file that produced it is perfectly
@@ -281,6 +348,25 @@ class _Builder:
         roots = [
             name for name in self._order if name not in self.consumed and name not in self._released
         ]
+        main = self.geometries.get(model_name) if model_name else None
+        if main is not None and not self._is_removed(main):
+            # The model is what the geometry named like it reaches; everything
+            # else the file builds stays out of it.
+            self.model.add(main)
+            unreached = [name for name in roots if self.geometries[name] is not main]
+            if unreached:
+                count = (
+                    "1 top-level geometry is"
+                    if len(unreached) == 1
+                    else f"{len(unreached)} top-level geometries are"
+                )
+                self.diagnostics.info(
+                    "ERG_UNREACHED_GEOMETRY",
+                    f"{count} not part of '{model_name}', the geometry named like the model, "
+                    f"and left out: {', '.join(unreached[:5])}"
+                    + (" ..." if len(unreached) > 5 else ""),
+                )
+            return
         attached: set[int] = set()
         for name in roots:
             geometry = self.geometries[name]
@@ -337,7 +423,14 @@ class _Builder:
         elif kind == "BULK":
             self._store_bulk(statement.name, init, statement.line)
         elif kind == "OPTICAL":
-            self._store_optical(statement.name, init, None, statement.line)
+            environment = (
+                statement.dims[0].name
+                if len(statement.dims) == 1
+                and isinstance(statement.dims[0], ast.Ref)
+                and len(statement.dims[0].path) == 1
+                else None
+            )
+            self._store_optical(statement.name, init, environment, statement.line)
         elif kind == "GROUP":
             self._defer_group(statement.name, init)
         elif isinstance(init, ast.Call) and init.name.upper() in DEFERRED_CALLS:
@@ -350,30 +443,7 @@ class _Builder:
         if target.attribute is not None:
             self._dotted_override(statement)
             return
-        # A bracketed suffix is an array element where the name was declared as
-        # an array, and a property environment everywhere else.  The two are
-        # spelled identically and only the declaration separates them.
-        if target.subscript and target.name in self.arrays:
-            self._assign_element(statement, target.name)
-            return
-        if target.subscript and target.name in self.multi_dim:
-            self.diagnostics.unsupported(
-                "ERG_ARRAY_DIMENSIONS",
-                f"'{target.name}' is a multi-dimensional array; only one-dimensional arrays "
-                "can be indexed, so the assignment was skipped",
-                line=statement.line,
-            )
-            return
-        if target.environment is not None:
-            # Only the default environment is carried; ESATAN itself falls back
-            # to the default row when a case names an environment it lacks, so
-            # the default is the faithful single-environment reduction.
-            self.diagnostics.warning(
-                "ERG_PROPERTY_ENVIRONMENT",
-                f"property environment '{target.environment}' on '{target.name}' ignored; "
-                "the default values are used",
-                line=statement.line,
-            )
+        if target.subscript and self._subscripted_assignment(statement):
             return
 
         name = target.name
@@ -383,7 +453,7 @@ class _Builder:
         if kind == "BULK":
             self._store_bulk(name, value, statement.line)
         elif kind == "OPTICAL":
-            self._store_optical(name, value, target.environment, statement.line)
+            self._store_optical(name, value, None, statement.line)
         elif kind == "GROUP":
             self._defer_group(name, value)
         elif isinstance(value, ast.Call):
@@ -406,6 +476,38 @@ class _Builder:
             )
         else:
             self._store_value(name, value, statement.line)
+
+    def _subscripted_assignment(self, statement: ast.Assignment) -> bool:
+        """``X[...] = value``: an array element, or a row of a property environment.
+
+        The two are spelled identically and only the declaration separates
+        them: an array element where the name was declared as an array, a
+        property environment everywhere else.  Returns False for a subscript
+        that is neither, which is then read as a plain assignment.
+        """
+        target = statement.target
+        if target.name in self.arrays:
+            self._assign_element(statement, target.name)
+        elif target.name in self.multi_dim:
+            self.diagnostics.unsupported(
+                "ERG_ARRAY_DIMENSIONS",
+                f"'{target.name}' is a multi-dimensional array; only one-dimensional arrays "
+                "can be indexed, so the assignment was skipped",
+                line=statement.line,
+            )
+        elif target.environment is not None and self.declared.get(target.name) == "OPTICAL":
+            self._store_optical(target.name, statement.value, target.environment, statement.line)
+        elif target.environment is not None:
+            # Only optical properties have environments.
+            self.diagnostics.warning(
+                "ERG_PROPERTY_ENVIRONMENT",
+                f"property environment '{target.environment}' on '{target.name}' ignored: "
+                "only an OPTICAL has environments",
+                line=statement.line,
+            )
+        else:
+            return False
+        return True
 
     def _assign_call(self, name: str, call: ast.Call, line: int) -> None:
         function = call.name.upper()
@@ -695,6 +797,7 @@ class _Builder:
             return
         _move_key(self.variables, old, new)
         _move_key(self.opticals, old, new)
+        _move_key(self._optical_rows, old, new)
         _move_key(self.bulks, old, new)
         _move_key(self.bulk_values, old, new)
         _move_key(self.arrays, old, new)
@@ -719,13 +822,13 @@ class _Builder:
             )
         elif isinstance(geometry, GeometryItem):
             renamed = GeometryItem(
-                new, geometry.primitive, geometry.thermal_mesh, geometry.transform
+                self._core_name(new), geometry.primitive, geometry.thermal_mesh, geometry.transform
             )
         elif isinstance(geometry, GeometryGroup):
             children = list(geometry.children)
             for child in children:
                 geometry.remove_child(child)
-            renamed = GeometryGroup(new, children, geometry.transform)
+            renamed = GeometryGroup(self._core_name(new), children, geometry.transform)
         else:
             # A cut group keeps its core name: its targets cannot be handed to a
             # new one here.  The symbol is still renamed.
@@ -1004,8 +1107,6 @@ class _Builder:
         self._set_bulk(name, values)
 
     def _store_optical(self, name: str, expr: ast.Expr, environment: str | None, line: int) -> None:
-        if environment is not None:
-            return
         value = self._evaluate(expr, line)
         if not isinstance(value, tuple):
             return
@@ -1017,8 +1118,40 @@ class _Builder:
                 line=line,
             )
             return
-        self._check_optical_consistency(name, row, line)
-        self.opticals[name] = OpticalMaterial(name, [row[key] for key in OPTICAL_PROPERTIES])
+        if self._is_used_environment(environment):
+            # A row of another environment is not used, so its values are not
+            # worth a warning.
+            self._check_optical_consistency(name, row, line)
+        self._set_optical_row(name, environment, [row[key] for key in OPTICAL_PROPERTIES])
+
+    def _is_used_environment(self, environment: str | None) -> bool:
+        """Whether rows of *environment* can be used: the default or the selected one."""
+        key = _environment_key(environment) or _DEFAULT_ENVIRONMENT
+        return key in (_DEFAULT_ENVIRONMENT, self.prop_env)
+
+    def _set_optical_row(self, name: str, environment: str | None, values: list[float]) -> None:
+        """Keep one row of an optical, and give the material the row that applies.
+
+        The selected environment's row is used when the optical has one, and
+        the default row otherwise, whatever order the file gives them in.  A
+        material is created once and updated in place from then on, so a shell
+        defined before a later assignment follows it, as in the source model.
+        """
+        key = _environment_key(environment) or _DEFAULT_ENVIRONMENT
+        self._optical_rows.setdefault(name, {})[key] = values
+        if not self._is_used_environment(environment):
+            self._unused_rows.append(f"{name}[{environment}]")
+            return
+        rows = self._optical_rows[name]
+        chosen = rows.get(self.prop_env) if self.prop_env else None
+        applied = chosen if chosen is not None else rows.get(_DEFAULT_ENVIRONMENT)
+        if applied is None:
+            return
+        material = self.opticals.get(name)
+        if material is None:
+            self.opticals[name] = OpticalMaterial(name, applied)
+        else:
+            material.th_optical_properties = applied
 
     def _check_optical_consistency(self, name: str, row: Mapping[str, float], line: int) -> None:
         """Warn when a file's diffuse reflectivities contradict the other values.
@@ -1048,7 +1181,8 @@ class _Builder:
             return
         args = self._arguments(call)
         row: dict[str, float] = {key: args.real(key, 0.0) for key in OPTICAL_ROW}
-        self.opticals[name] = OpticalMaterial(name, [row[key] for key in OPTICAL_PROPERTIES])
+        environment = args.text("prop_env", "") or None
+        self._set_optical_row(name, environment, [row[key] for key in OPTICAL_PROPERTIES])
 
     def _define_bulk(self, call: ast.Call) -> None:
         name = self._symbol_argument(call, "bulk")
@@ -1120,7 +1254,8 @@ class _Builder:
         for code, message in notes:
             self.diagnostics.warning(code, f"'{name}': {message}", line=line)
 
-        item = GeometryItem(name, primitive, ThermalMesh())
+        item = GeometryItem(self._core_name(name), primitive, ThermalMesh())
+        _colour_unset_sides(item.thermal_mesh, args)
         self._apply_attributes(name, item, call, args, _BOTH_SIDES, line)
         self.senses[name] = args.integer("sense", 1)
         self._register(name, item)
@@ -1191,7 +1326,10 @@ class _Builder:
         items: list[GeometryItem] = []
         offset = 0
         for face in faces:
-            item = GeometryItem(f"{name}_{face.suffix}", face.primitive, ThermalMesh())
+            item = GeometryItem(
+                self._core_name(f"{name}_{face.suffix}"), face.primitive, ThermalMesh()
+            )
+            _colour_unset_sides(item.thermal_mesh, args)
             self._apply_attributes(
                 item.name, item, call, args, _BOTH_SIDES, line, directions=face.directions
             )
@@ -1201,7 +1339,7 @@ class _Builder:
             self._offset_nodes(item.thermal_mesh, offset)
             offset += item.thermal_mesh.num_face_pairs
             items.append(item)
-        self._register(name, GeometryGroup(name, list(items)))
+        self._register(name, GeometryGroup(self._core_name(name), list(items)))
         self._faces[name] = items
         return offset > len(faces)
 
@@ -1213,6 +1351,31 @@ class _Builder:
             if start >= 0:
                 step = getattr(mesh, f"node{side}_step")
                 setattr(mesh, f"node{side}_start", start + offset * step)
+
+    def _core_name(self, name: str) -> str:
+        """The name the model gives the object of symbol *name*.
+
+        Symbols are case-sensitive in the format and names in the model are
+        not, so a symbol that differs from an earlier one only in case would
+        collide with it.  It gets a suffixed name instead; the symbol itself is
+        unchanged, and the same symbol always gets the same name.
+        """
+        known = self._core_names.get(name)
+        if known is not None:
+            return known
+        core = name
+        count = 0
+        while core.lower() in self._taken_names:
+            count += 1
+            core = f"{name}__case{count}"
+        self._taken_names.add(core.lower())
+        self._core_names[name] = core
+        if core != name:
+            self.diagnostics.info(
+                "ERG_NAME_CASE",
+                f"'{name}' differs from another name only in case; it is '{core}' in the model",
+            )
+        return core
 
     def _register(
         self, name: str, geometry: GeometryItem | GeometryGroup | GeometryGroupCutted
@@ -1658,7 +1821,7 @@ class _Builder:
         line: int,
     ) -> None:
         _ = line
-        self._register(name, GeometryGroup(name, list(children)))
+        self._register(name, GeometryGroup(self._core_name(name), list(children)))
 
     def _cut(
         self,
@@ -1690,6 +1853,9 @@ class _Builder:
                     f"'{cutter_name}' is not a single primitive and cannot cut '{name}'",
                     line=line,
                 )
+                continue
+            if isinstance(cutter.primitive, _FLAT_PRIMITIVES):
+                cutters.append(self._plane_cutter(cutter_name, cutter))
                 continue
             if self.senses.get(cutter_name, 1) != -1:
                 # sense = +1 keeps what the cutter encloses -- an intersection,
@@ -1723,7 +1889,43 @@ class _Builder:
         if not cutters:
             self._combine(name, targets, line)
             return
-        self._register(name, GeometryGroupCutted(name, list(targets), cutters))
+        self._register(name, GeometryGroupCutted(self._core_name(name), list(targets), cutters))
+
+    def _plane_cutter(self, name: str, flat: GeometryItem) -> GeometryItem:
+        """A flat shell used as a cutter: the half-space on one of its sides.
+
+        A flat cutter cuts as the infinite plane it lies in, whatever its own
+        extent: ``sense = 1`` (the default) takes away everything on its
+        surface 1 side, ``sense = -1`` everything on its surface 2 side.  That
+        half-space is a closed solid -- a box far larger than any model, with
+        one face in the plane -- placed by the flat shell's own transformation,
+        so a ROTATE / TRANSLATE of the shell moves the plane with it.  Each use
+        gets its own box, since a cutter belongs to one cut.
+        """
+        primitive = flat.primitive
+        middle = np.array([0.5, 0.5])
+        point = np.asarray(primitive.to_cartesian(middle), dtype=np.float64)
+        normal = np.asarray(primitive.normal_at_uv(middle), dtype=np.float64)
+        removed = normal if self.senses.get(name, 1) != -1 else -normal
+        placement = _transformation(
+            point + removed * (0.5 * _HALF_SPACE_SIZE), _frame_with_z(removed)
+        )
+        return GeometryItem(
+            self._fresh_name(f"{flat.name}_half_space"),
+            pcc.gmm.Cube(np.zeros(3), np.full(3, _HALF_SPACE_SIZE)),
+            ThermalMesh(),
+            placement.compose(flat.transform),
+        )
+
+    def _fresh_name(self, base: str) -> str:
+        """A name nothing in the model has, for an object the file does not name."""
+        name = base
+        count = 1
+        while name.lower() in self._taken_names:
+            count += 1
+            name = f"{base}_{count}"
+        self._taken_names.add(name.lower())
+        return name
 
     def _solid_form(self, name: str, line: int) -> GeometryItem | None:
         """Re-read a decomposed shape as a closed solid, since a group cannot cut.
@@ -1749,11 +1951,15 @@ class _Builder:
             return None
         for code, message in notes:
             self.diagnostics.warning(code, f"'{name}': {message}", line=line)
+        # The solid sits where the box's own points put it, and then wherever
+        # ROTATE / TRANSLATE moved the box (its group of faces) since.
+        placement = _transformation(solid.centre, solid.rotation)
+        moved = self.geometries.get(name)
         item = GeometryItem(
-            name,
+            self._core_name(name),
             solid.primitive,
             ThermalMesh(),
-            _transformation(solid.centre, solid.rotation),
+            placement if moved is None else placement.compose(moved.transform),
         )
         self.geometries[name] = item
         self._boxes.pop(name, None)
@@ -1779,7 +1985,11 @@ class _Builder:
         except EvaluationError as exc:
             self.diagnostics.error("ERG_BAD_PRIMITIVE", f"'{name}': {exc}", line=line)
             return None
-        item = GeometryItem(name, solid, ThermalMesh())
+        # Moved wherever ROTATE / TRANSLATE moved the prism (its group of walls).
+        moved = self.geometries.get(name)
+        item = GeometryItem(self._core_name(name), solid, ThermalMesh())
+        if moved is not None:
+            item.transform = moved.transform
         self.geometries[name] = item
         self._prisms.pop(name, None)
         self.diagnostics.info(
@@ -1798,7 +2008,7 @@ class _Builder:
         self.consumed.add(expr.name)
         # A one-element combination exists precisely so it stays distinguishable
         # from an alias, so it is kept as a group rather than collapsed.
-        self._register(name, GeometryGroup(name, [child]))
+        self._register(name, GeometryGroup(self._core_name(name), [child]))
 
     def _assemble(self, name: str, call: ast.Call, line: int) -> None:
         """Bind two components with a relative placement.
@@ -1837,7 +2047,7 @@ class _Builder:
             _rotation_matrix(args.angle("xr", 0.0), args.angle("yr", 0.0), args.angle("zr", 0.0)),
         )
         second.transform = second.transform.compose(placement)
-        self._register(name, GeometryGroup(name, [first, second]))
+        self._register(name, GeometryGroup(self._core_name(name), [first, second]))
 
     # -- transformations ---------------------------------------------------
 
@@ -1981,6 +2191,18 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
     return dataclasses.replace(call, args=args)
 
 
+def _colour_unset_sides(mesh: pcc.gmm.ThermalMesh, args: Arguments) -> None:
+    """Give the format's default colour to each side a definition does not colour.
+
+    A new mesh has a colour of its own on each side, and on side 2 it is not
+    the one the format gives an uncoloured surface.  Display only.
+    """
+    default = colour_of(DEFAULT_COLOUR)
+    for side in _BOTH_SIDES:
+        if f"colour{side}" not in args:
+            setattr(mesh, f"side{side}_color", default)
+
+
 def _name_of(expr: ast.Expr | None) -> str:
     """The name an argument gives: a symbol as written, or the text of a string."""
     if isinstance(expr, ast.Ref):
@@ -2083,8 +2305,13 @@ def read_erg_into(
     *,
     strict: bool = False,
     on_diagnostic: Callable[[Diagnostic], None] | None = None,
+    prop_env: str | None = None,
 ) -> DiagnosticCollector:
     """Read ESATAN geometry from *path* into an existing model.
+
+    *prop_env* selects the property environment (``"EOL"``, say) whose optical
+    rows are used; an optical without a row for it, and every optical when it
+    is None, uses its default row.
 
     Returns the diagnostics produced, which is how a caller finds out what the
     source expressed that the model does not.
@@ -2101,7 +2328,7 @@ def read_erg_into(
             "ERG_MODEL_NAME",
             f"the file declares model '{parsed.name}'; it was read into '{model.name}'",
         )
-    builder = _Builder(model, collector)
+    builder = _Builder(model, collector, prop_env=prop_env)
     builder.run(parsed)
     collector._deferred = builder.deferred
     collector.report()
