@@ -232,8 +232,26 @@ _INVENTORY: Mapping[str, _Entry] = {
     "REMOVE_FACE / RESTORE_FACES": _Entry(
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
-    "PROPERTY / DEFINE_PROPERTY": _Entry("statement", status="unsupported"),
-    "GROUP": _Entry("statement", status="unsupported"),
+    "PROPERTY / DEFINE_PROPERTY": _Entry(
+        "statement", "kept as a record of the read, not applied", status="unsupported"
+    ),
+    "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
+    "DEFINE_CONDUCTIVE_INTERFACE": _Entry(
+        "conductor",
+        "kept as a record of the read; no conductors are generated",
+        status="unsupported",
+    ),
+    "DEFINE_CONTACT_ZONE": _Entry(
+        "conductor",
+        "kept as a record of the read; no conductors are generated",
+        status="unsupported",
+    ),
+    "CONDUCTIVE_CONDUCTOR": _Entry(
+        "conductor", "kept as a record of the read, not applied", status="unsupported"
+    ),
+    "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": _Entry(
+        "boundary condition", "kept as a record of the read, not applied", status="unsupported"
+    ),
     "CAVITY": _Entry("statement", status="unsupported"),
 }
 
@@ -319,6 +337,10 @@ _PATTERNS: Mapping[str, str] = {
     "expressions and functions": r"=\s*(TAN|SQRT|SIN|COS)\s*\(",
     "dotted attribute assignment": r"^\w+\.\w+\s*=",
     "REMOVE_FACE / RESTORE_FACES": r"REMOVE_FACE\s*\(",
+    "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": (
+        r"\b(TOTAL_AREA_HEAT_LOAD|TOTAL_VOLUME_HEAT_LOAD|HEAT_LOAD_PER_\w+|TEMPERATURE"
+        r"|INITIAL_TEMPERATURE)\s*\("
+    ),
 }
 
 

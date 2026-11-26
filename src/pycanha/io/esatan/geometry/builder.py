@@ -43,6 +43,18 @@ from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
 from ..lang.evaluate import EvaluationError, as_int, evaluate
 from ..lang.parser import parse_file
+from .deferred import (
+    DEFERRED_CALLS,
+    ConductiveInterface,
+    Deferred,
+    FaceAttributes,
+    GeometryReferenceGroup,
+    KeepInsideCut,
+    NonGeometricNode,
+    SideLabel,
+    SolidPrimitive,
+    ThroughThickness,
+)
 from .mappings import (
     ACTIVITY,
     ACTIVITY_ALIASES,
@@ -196,6 +208,8 @@ class _Builder:
         """Group members replaced by a later definition of their name (kept alive)."""
         self._retired: list[object] = []
         """Objects replaced by a renamed copy (kept alive, never attached)."""
+        self.deferred = Deferred()
+        """Statements understood but not applied to the model, kept as records."""
 
     # -- entry point -------------------------------------------------------
 
@@ -236,6 +250,7 @@ class _Builder:
                 f"unnumbered: {', '.join(self._unnumbered[:5])}"
                 + (" ..." if len(self._unnumbered) > 5 else ""),
             )
+        self.deferred.apply(self.diagnostics)
         self._report_unhandled()
 
     def _report_unhandled(self) -> None:
@@ -316,12 +331,17 @@ class _Builder:
             return
         if statement.init is None:
             return
+        init = statement.init
         if kind in _VALUE_KINDS:
-            self._store_value(statement.name, statement.init, statement.line)
+            self._store_value(statement.name, init, statement.line)
         elif kind == "BULK":
-            self._store_bulk(statement.name, statement.init, statement.line)
+            self._store_bulk(statement.name, init, statement.line)
         elif kind == "OPTICAL":
-            self._store_optical(statement.name, statement.init, None, statement.line)
+            self._store_optical(statement.name, init, None, statement.line)
+        elif kind == "GROUP":
+            self._defer_group(statement.name, init)
+        elif isinstance(init, ast.Call) and init.name.upper() in DEFERRED_CALLS:
+            self._assign_call(statement.name, init, statement.line)
         else:
             self.unhandled.append(statement)
 
@@ -364,6 +384,8 @@ class _Builder:
             self._store_bulk(name, value, statement.line)
         elif kind == "OPTICAL":
             self._store_optical(name, value, target.environment, statement.line)
+        elif kind == "GROUP":
+            self._defer_group(name, value)
         elif isinstance(value, ast.Call):
             self._assign_call(name, value, statement.line)
         elif isinstance(value, ast.BinOp) and value.op in "+-":
@@ -413,8 +435,72 @@ class _Builder:
                 f"{call.name} ('{name}') was skipped: {UNSUPPORTED_CONSTRUCTS[function]}",
                 line=line,
             )
+            self._defer_construct(name, call, line)
+        elif function in DEFERRED_CALLS:
+            self.deferred.add_call(
+                name, call.name, self._record_arguments(call), source=call.source, line=line
+            )
         else:
             self._store_value(name, call, line)
+
+    def _defer_construct(self, name: str, call: ast.Call, line: int) -> None:
+        """Keep a non-geometric node or a solid as a record."""
+        function = call.name.upper()
+        arguments = self._record_arguments(call)
+        if function == "NON_GEOMETRIC_THERMAL_NODE":
+            number = arguments.get("node_number")
+            self.deferred.non_geometric_nodes.append(
+                NonGeometricNode(
+                    name=name,
+                    function=call.name,
+                    arguments=arguments,
+                    source=call.source,
+                    line=line,
+                    node_number=int(number)
+                    if isinstance(number, int | float) and not isinstance(number, bool)
+                    else None,
+                )
+            )
+        elif function.startswith("SOLID_"):
+            self.deferred.solid_primitives.append(
+                SolidPrimitive(
+                    name=name,
+                    function=call.name,
+                    arguments=arguments,
+                    source=call.source,
+                    line=line,
+                )
+            )
+
+    def _defer_group(self, name: str, value: ast.Expr) -> None:
+        """``GROUP g = {"a", "b:face2", ...};``: keep the references as a record."""
+        items = value.items if isinstance(value, ast.Array | ast.Vector) else (value,)
+        self.deferred.groups.append(
+            GeometryReferenceGroup(
+                name=name,
+                function="GROUP",
+                arguments={},
+                source=value.source,
+                line=value.line,
+                members=tuple(_name_of(item) for item in items),
+            )
+        )
+
+    def _record_arguments(self, call: ast.Call) -> dict[str, Value]:
+        """*call*'s arguments for a record: evaluated, or the name an argument gives.
+
+        An argument that names a geometry, a property or a bulk does not
+        evaluate to a value; the record keeps the name, as written.
+        """
+        values: dict[str, Value] = {}
+        for key, expr in call.args.items():
+            is_name = isinstance(expr, ast.Ref)
+            value = self._evaluate(expr, call.line, quiet=is_name)
+            if value is None and is_name:
+                value = _name_of(expr)
+            if value is not None:
+                values[key] = value
+        return values
 
     def _call_statement(self, statement: ast.CallStmt) -> None:
         function = statement.name.upper()
@@ -438,6 +524,18 @@ class _Builder:
             self._delete_geometry(call)
         elif function in ("RENAME", "RENAME_GEOMETRY"):
             self._rename(call)
+        elif function == "DEFINE_CONDUCTIVE_INTERFACE":
+            self.deferred.conductive_interfaces.append(
+                ConductiveInterface(
+                    name=_name_of(call.args.get("conductive_interface")),
+                    function=call.name,
+                    arguments=self._record_arguments(call),
+                    source=call.source,
+                    line=call.line,
+                    primitive_a=_name_of(call.args.get("primitivea")),
+                    primitive_b=_name_of(call.args.get("primitiveb")),
+                )
+            )
         elif function in GEOMETRY_ALTERING_PROCEDURES:
             if function == "REMOVE_FACE" and self._remove_face(call):
                 return
@@ -1185,6 +1283,43 @@ class _Builder:
         self._apply_thickness(mesh, args, sides, line)
         self._apply_nodes(name, mesh, args, sides, line)
         self._report_dropped(name, args, sides, line)
+        self._defer_attributes(name, call, args, sides, line)
+
+    def _defer_attributes(
+        self, name: str, call: ast.Call, args: Arguments, sides: Sequence[int], line: int
+    ) -> None:
+        """Keep the side labels and through-thickness settings of *name* as records."""
+        for side in sides:
+            labels: dict[str, Value] = {}
+            for prefix in ("label", "model", "criticality"):
+                value = args.raw(f"{prefix}{side}")
+                if value is not None:
+                    labels[prefix] = value
+            if labels:
+                self.deferred.side_labels.append(
+                    SideLabel(
+                        name=name,
+                        function=call.name,
+                        arguments=labels,
+                        source=call.source,
+                        line=line,
+                        side=side,
+                    )
+                )
+        through: dict[str, Value] = {}
+        for key in ("through_cond", "conductance", "emittance"):
+            value = args.raw(key)
+            if value is not None:
+                through[key] = value
+        bulk_only = str(through.get("through_cond", "BULK")).upper() == "BULK" and not any(
+            through.get(key) for key in ("conductance", "emittance")
+        )
+        if through and not bulk_only:
+            self.deferred.through_thickness.append(
+                ThroughThickness(
+                    name=name, function=call.name, arguments=through, source=call.source, line=line
+                )
+            )
 
     def _apply_mesh(
         self,
@@ -1566,6 +1701,16 @@ class _Builder:
                     f"not representable; the cut of '{name}' by it was skipped",
                     line=line,
                 )
+                self.deferred.keep_inside_cuts.append(
+                    KeepInsideCut(
+                        name=name,
+                        function="cut",
+                        arguments={"sense": self.senses.get(cutter_name, 1)},
+                        source=term.source,
+                        line=line,
+                        cutter=cutter_name,
+                    )
+                )
                 continue
             if not pcc.gmm.is_closed_solid(cutter.primitive):
                 self.diagnostics.error(
@@ -1781,6 +1926,16 @@ class _Builder:
                     "selections are supported",
                     line=call.line,
                 )
+                self.deferred.face_attributes.append(
+                    FaceAttributes(
+                        name=expr.name,
+                        function=call.name,
+                        arguments=self._record_arguments(call),
+                        source=call.source,
+                        line=call.line,
+                        selection=selection[0],
+                    )
+                )
                 return
             call = _per_side(call, sides)
         self._override_objects([self.geometries[expr.name]], call, sides, call.line)
@@ -1824,6 +1979,15 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
         for side in sides:
             args.setdefault(f"{prefix}{side}", expr)
     return dataclasses.replace(call, args=args)
+
+
+def _name_of(expr: ast.Expr | None) -> str:
+    """The name an argument gives: a symbol as written, or the text of a string."""
+    if isinstance(expr, ast.Ref):
+        return ".".join(expr.path)
+    if isinstance(expr, ast.Str):
+        return expr.value
+    return ""
 
 
 def _move_key[V](table: dict[str, V], old: str, new: str) -> None:
@@ -1937,6 +2101,8 @@ def read_erg_into(
             "ERG_MODEL_NAME",
             f"the file declares model '{parsed.name}'; it was read into '{model.name}'",
         )
-    _Builder(model, collector).run(parsed)
+    builder = _Builder(model, collector)
+    builder.run(parsed)
+    collector._deferred = builder.deferred
     collector.report()
     return collector
