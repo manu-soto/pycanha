@@ -47,6 +47,7 @@ class GeometryIo:
         strict: bool = False,
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
         prop_env: str | None = None,
+        relocate_includes: bool = False,
     ) -> DiagnosticCollector:
         """Load ESATAN geometry into this model, in place.
 
@@ -57,6 +58,12 @@ class GeometryIo:
         optical rows are used, as a radiative case selects it; an optical with
         no row for it, and every optical when it is None, uses its default row.
 
+        An included file that cannot be found raises.  A model often names its
+        files by absolute paths on the machine it was written on;
+        ``relocate_includes=True`` reads them from this model's folder (or a
+        folder above it) instead, choosing one old -> new folder pair for the
+        whole read and reporting it as ``ERG_INCLUDE_RELOCATED``.
+
         The format carries modelling concepts this one does not, so anything
         that cannot be represented is skipped and reported rather than guessed
         at.  The returned collector holds every such report, each with a stable
@@ -64,7 +71,12 @@ class GeometryIo:
         matters, and ``on_diagnostic`` receives them as they are produced.
         """
         return builder.read_erg_into(
-            self._model, path, strict=strict, on_diagnostic=on_diagnostic, prop_env=prop_env
+            self._model,
+            path,
+            strict=strict,
+            on_diagnostic=on_diagnostic,
+            prop_env=prop_env,
+            relocate_includes=relocate_includes,
         )
 
     def write_esatan_erg(

@@ -418,6 +418,7 @@ class ESATANReader:
         *,
         emit_python_script: bool = False,
         python_script_path: str | Path | None = None,
+        relocate_includes: bool = False,
     ) -> None:
         """Parse a complete ESATAN ``.d`` file end-to-end.
 
@@ -427,9 +428,13 @@ class ESATANReader:
         ``emit_python_script=True`` to write them to ``<basename>.py`` next
         to the source file (or to ``python_script_path`` if given).  The
         model is never mutated by the imperative blocks.
+
+        An ``$INCLUDE`` that cannot be found raises.  ``relocate_includes=True``
+        reads include paths written for another folder from this deck's folder
+        (or one above it), with one old -> new folder pair for the whole read.
         """
         path = Path(filepath)
-        raw = expand_includes(path)
+        raw = expand_includes(path, relocate_includes=relocate_includes)
         sanitised = sanitise_d_notation(raw)
 
         # Capture model name from the $MODEL header. A second $MODEL is a

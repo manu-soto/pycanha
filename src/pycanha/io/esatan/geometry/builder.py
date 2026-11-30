@@ -39,9 +39,11 @@ from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
+from ..includes import IncludeResolver
 from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
 from ..lang.evaluate import EvaluationError, as_int, evaluate
+from ..lang.parser import INCLUDE_SUFFIXES as _INCLUDE_SUFFIXES
 from ..lang.parser import parse_file
 from .deferred import (
     DEFERRED_CALLS,
@@ -230,10 +232,10 @@ class _Builder:
         self.unhandled: list[ast.Statement] = []
         self._order: list[str] = []
         self._unnumbered: list[str] = []
-        self._boxes: dict[str, tuple[int, bool]] = {}
-        """Boxes still read as geometry, as (definition line, is meshed)."""
-        self._prisms: dict[str, tuple[int, int, bool]] = {}
-        """Prisms still read as geometry, as (line, wall count, is meshed)."""
+        self._boxes: dict[str, tuple[int, bool, str | None]] = {}
+        """Boxes still read as geometry, as (definition line, is meshed, file)."""
+        self._prisms: dict[str, tuple[int, int, bool, str | None]] = {}
+        """Prisms still read as geometry, as (line, wall count, is meshed, file)."""
         self._skipped: dict[str, str] = {}
         """Names deliberately not built, and the construct that each one was."""
         self._removed: list[GeometryItem] = []
@@ -263,9 +265,12 @@ class _Builder:
     def run(self, parsed: ast.ModelFile) -> None:
         """Interpret every statement, then attach whatever ended up at the top."""
         for statement in parsed.statements:
+            # Diagnostics name the file each statement comes from.
+            self.diagnostics.current_source = statement.source or None
             self._statement(statement)
+        self.diagnostics.current_source = None
         self._attach_roots(parsed.name)
-        for name, (line, _meshed) in self._boxes.items():
+        for name, (line, _meshed, source) in self._boxes.items():
             # Reported here rather than where the box was built, because until
             # every statement has been seen it is not known whether the box was
             # geometry or a cutting tool -- and a cutter's faces never exist.
@@ -276,8 +281,9 @@ class _Builder:
                 f"'{name}' is a box; it becomes a group of six flat faces, one geometry each, "
                 "so a reference to the box as a single primitive will not resolve",
                 line=line,
+                source=source,
             )
-        for name, (line, walls, _meshed) in self._prisms.items():
+        for name, (line, walls, _meshed, source) in self._prisms.items():
             # Deferred for the same reason as the box above: a prism used as a
             # cutter is read as a closed solid, and never had these walls.  The
             # walls P1P2, P2P3, P3P1 with the height second are ESATAN's order.
@@ -286,6 +292,7 @@ class _Builder:
                 f"'{name}' is a triangular prism; it becomes a group of {walls} side walls, "
                 "with no end caps -- the prism has none",
                 line=line,
+                source=source,
             )
         if self._unnumbered:
             # ESATAN would number these itself, continuing from the last
@@ -626,6 +633,14 @@ class _Builder:
             self._delete_geometry(call)
         elif function in ("RENAME", "RENAME_GEOMETRY"):
             self._rename(call)
+        elif function in ("INCLUDE_MODEL", "INCLUDE_GEOMETRY"):
+            target = _name_of(call.args.get("as"))
+            self.diagnostics.unsupported(
+                "ERG_INCLUDE_MODEL",
+                f"{statement.name} was not applied: the geometry of another model is not "
+                f"read this way, so '{target}' stays empty",
+                line=statement.line,
+            )
         elif function == "DEFINE_CONDUCTIVE_INTERFACE":
             self.deferred.conductive_interfaces.append(
                 ConductiveInterface(
@@ -1281,7 +1296,7 @@ class _Builder:
             return
         self.box_axes[name] = axes
         meshed = self._register_faces(name, faces, call, args, line)
-        self._boxes[name] = (line, meshed)
+        self._boxes[name] = (line, meshed, self.diagnostics.current_source)
         self.senses[name] = args.integer("sense", 1)
 
     def _build_prism(self, name: str, call: ast.Call, line: int) -> None:
@@ -1307,7 +1322,7 @@ class _Builder:
             return
         self.prism_corners[name] = corners
         meshed = self._register_faces(name, faces, call, args, line)
-        self._prisms[name] = (line, len(faces), meshed)
+        self._prisms[name] = (line, len(faces), meshed, self.diagnostics.current_source)
         self.senses[name] = args.integer("sense", 1)
 
     def _register_faces(
@@ -1790,6 +1805,15 @@ class _Builder:
                     "ERG_SKIPPED_OPERAND",
                     f"'{owner}' combines '{expr.name}', a {self._skipped[expr.name]} that was "
                     "skipped; the remaining operands are combined without it",
+                    line=line,
+                )
+            elif self.declared.get(expr.name) in _GEOMETRY_KINDS:
+                # Declared and never given a shape: an empty geometry, which a
+                # model uses as a placeholder.
+                self.diagnostics.info(
+                    "ERG_EMPTY_GEOMETRY",
+                    f"'{owner}' combines '{expr.name}', which is declared but never defined; "
+                    "it counts as empty",
                     line=line,
                 )
             else:
@@ -2306,12 +2330,17 @@ def read_erg_into(
     strict: bool = False,
     on_diagnostic: Callable[[Diagnostic], None] | None = None,
     prop_env: str | None = None,
+    relocate_includes: bool = False,
 ) -> DiagnosticCollector:
     """Read ESATAN geometry from *path* into an existing model.
 
     *prop_env* selects the property environment (``"EOL"``, say) whose optical
     rows are used; an optical without a row for it, and every optical when it
     is None, uses its default row.
+
+    An included file that cannot be found raises.  With *relocate_includes*,
+    include paths written for another folder are moved to this one: see
+    :mod:`pycanha.io.esatan.includes`.
 
     Returns the diagnostics produced, which is how a caller finds out what the
     source expressed that the model does not.
@@ -2322,7 +2351,17 @@ def read_erg_into(
         operation="Read ESATAN geometry",
         on_diagnostic=on_diagnostic,
     )
-    parsed = parse_file(path, collector=collector)
+
+    def relocated(old: str, new: Path) -> None:
+        collector.info(
+            "ERG_INCLUDE_RELOCATED",
+            f"includes under '{old}' are read from '{new}'",
+        )
+
+    resolver = IncludeResolver(
+        path, relocate=relocate_includes, suffixes=_INCLUDE_SUFFIXES, on_relocated=relocated
+    )
+    parsed = parse_file(path, collector=collector, resolver=resolver)
     if parsed.name and parsed.name != model.name:
         collector.info(
             "ERG_MODEL_NAME",

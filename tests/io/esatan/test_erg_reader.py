@@ -1576,3 +1576,52 @@ def test_an_optical_assigned_after_a_shell_uses_it_is_followed(tmp_path: Path) -
         None,
     )
     assert model.get_item("P").thermal_mesh.side1_optical.emissivity_ir == pytest.approx(0.35)
+
+
+# -- names from another model, empty geometries, the file of a diagnostic ------
+
+
+def test_a_name_may_carry_the_model_it_came_from(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        "GEOMETRY VG:Face_0;\n"
+        "VG:Face_0 = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 100);\n"
+        "GEOMETRY M;\nM = VG:Face_0;",
+    )
+    assert _built_items(model) == {"VG:Face_0"}
+
+
+def test_including_another_model_is_reported(tmp_path: Path) -> None:
+    _, diagnostics = build(tmp_path, 'GEOMETRY Z;\nINCLUDE_MODEL(model_name = "OTHER", as = Z);')
+    (note,) = [d for d in diagnostics if d.code == "ERG_INCLUDE_MODEL"]
+    assert "'Z' stays empty" in note.message
+
+
+def test_a_declared_geometry_never_defined_counts_as_empty(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _plate("P1", 0.0, 1.0, 1.0, 100) + "GEOMETRY Dummy;\nGEOMETRY M;\nM = P1 + Dummy;"
+    )
+    assert _built_items(model) == {"P1"}
+    assert "ERG_EMPTY_GEOMETRY" in diagnostics.codes()
+    assert "ERG_UNKNOWN_GEOMETRY" not in diagnostics.codes()
+
+
+def test_a_diagnostic_names_the_file_it_comes_from(tmp_path: Path) -> None:
+    (tmp_path / "part.gmm").write_text(
+        "GEOMETRY T;\nT = SHELL_SCS_TORUS(radius = 1.0);\n"
+        "GEOMETRY B;\nB = SHELL_SCS_BOX(xmax = 1.0, ymax = 1.0, height = 1.0);\n",
+        encoding="utf-8",
+    )
+    root = tmp_path / "model.erg"
+    root.write_text(
+        'BEGIN_MODEL M\nINCLUDE "part.gmm"\nGEOMETRY X;\nX = Q;\nEND_MODEL\n', encoding="utf-8"
+    )
+    report = GeometryModel("M").io.read_esatan_erg(root)
+    by_code = {d.code: d for d in report}
+    torus = by_code["ERG_UNSUPPORTED_PRIMITIVE"]
+    assert (Path(torus.source).name, torus.line) == ("part.gmm", 2)
+    # Reported at the end of the read, still from where the box was defined.
+    box = by_code["ERG_BOX_DECOMPOSED"]
+    assert (Path(box.source).name, box.line) == ("part.gmm", 4)
+    unknown = by_code["ERG_UNKNOWN_GEOMETRY_VALUE"]
+    assert (Path(unknown.source).name, unknown.line) == ("model.erg", 4)

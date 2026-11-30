@@ -31,6 +31,7 @@ from lark import Lark, Token, Transformer
 from lark.exceptions import UnexpectedInput
 
 from ..errors import EsatanParseError
+from ..includes import IncludeResolver
 from . import ast
 
 if TYPE_CHECKING:
@@ -38,10 +39,10 @@ if TYPE_CHECKING:
 
     from .diagnostics import DiagnosticCollector
 
-__all__ = ["parse", "parse_file"]
+__all__ = ["INCLUDE_SUFFIXES", "parse", "parse_file"]
 
 #: Extensions a bare INCLUDE path may be missing, tried in order.
-_INCLUDE_SUFFIXES = ("", ".gmm", ".erg")
+INCLUDE_SUFFIXES = ("", ".gmm", ".erg")
 
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 #: A comment, a string, or a comment terminator outside both (the grammar's
@@ -361,7 +362,9 @@ class _AstBuilder(Transformer[Token, object]):
         return ast.CallStmt(name, args, positional, **self._pos(children))
 
     def include_stmt(self, children: list[Token]) -> ast.Include:
-        return ast.Include(str(children[0])[1:-1], **self._pos(children))
+        return ast.Include(
+            str(children[-1])[1:-1], use_relative_path=len(children) > 1, **self._pos(children)
+        )
 
     def define_stmt(self, children: list[Token]) -> ast.Define:
         return ast.Define(str(children[0]), str(children[1])[1:-1], **self._pos(children))
@@ -457,16 +460,21 @@ def parse_file(
     path: str | Path,
     *,
     collector: DiagnosticCollector | None = None,
+    resolver: IncludeResolver | None = None,
     _seen: frozenset[Path] = frozenset(),
 ) -> ast.ModelFile:
     """Parse a file, splicing every ``INCLUDE`` into the statement stream.
 
     Includes are resolved at the *statement* level rather than textually, so
-    each file keeps its own line numbers in diagnostics.  Paths resolve relative
-    to the including file; a cycle, or a file that cannot be found, is reported
-    through ``collector`` (and raises when there is none).
+    each file keeps its own line numbers in diagnostics.  *resolver* finds the
+    included files (see :mod:`pycanha.io.esatan.includes`); without one they
+    are looked for where they say, with no relocation.  A file that cannot be
+    found, or an include cycle, raises :class:`EsatanParseError`.
     """
     resolved = Path(path).resolve()
+    is_root = not _seen
+    if resolver is None:
+        resolver = IncludeResolver(resolved, suffixes=INCLUDE_SUFFIXES)
     text = resolved.read_text(encoding="utf-8", errors="replace")
     if collector is not None:
         # A stray comment terminator is a syntax error that is reported and
@@ -477,18 +485,30 @@ def parse_file(
                 "ERG_STRAY_COMMENT_END",
                 f"{path}:{line}: '*/' closes no comment; ignored",
                 line=line,
+                source=str(path),
             )
     parsed = parse(text, source_name=str(path))
+    if is_root:
+        resolver.set_root_includes(
+            statement.path for statement in parsed.statements if isinstance(statement, ast.Include)
+        )
     statements: list[ast.Statement] = []
     for statement in parsed.statements:
         statements.append(statement)
         if not isinstance(statement, ast.Include):
             continue
-        target = _resolve_include(statement.path, resolved.parent)
-        if target is None or target in _seen or target == resolved:
-            _report_include_problem(statement, target, collector)
-            continue
-        included = parse_file(target, collector=collector, _seen=_seen | {resolved})
+        target = resolver.resolve(
+            statement.path,
+            resolved,
+            line=statement.line,
+            use_relative_path=statement.use_relative_path,
+        )
+        if target in _seen or target == resolved:
+            msg = f"{statement.source}:{statement.line}: include cycle at {statement.path!r}"
+            raise EsatanParseError(msg)
+        included = parse_file(
+            target, collector=collector, resolver=resolver, _seen=_seen | {resolved}
+        )
         statements.extend(included.statements)
     return ast.ModelFile(
         parsed.name,
@@ -523,29 +543,3 @@ def _blank_stray_comment_ends(text: str) -> tuple[str, list[int]]:
         return text, []
     pieces.append(text[last:])
     return "".join(pieces), lines
-
-
-def _resolve_include(raw: str, base: Path) -> Path | None:
-    """Locate an included file, relative to the including one, or return None."""
-    candidate = Path(raw)
-    root = candidate if candidate.is_absolute() else base / candidate
-    for suffix in _INCLUDE_SUFFIXES:
-        attempt = root.with_name(root.name + suffix)
-        if attempt.is_file():
-            return attempt.resolve()
-    return None
-
-
-def _report_include_problem(
-    statement: ast.Include,
-    target: Path | None,
-    collector: DiagnosticCollector | None,
-) -> None:
-    """Report an include that could not be followed."""
-    if target is None:
-        code, message = "ERG_INCLUDE_NOT_FOUND", f"included file not found: {statement.path}"
-    else:
-        code, message = "ERG_INCLUDE_CYCLE", f"include cycle at: {statement.path}"
-    if collector is None:
-        raise EsatanParseError(f"{statement.source}:{statement.line}: {message}")
-    collector.error(code, message, line=statement.line)
