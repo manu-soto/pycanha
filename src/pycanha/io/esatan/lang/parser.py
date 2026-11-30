@@ -435,12 +435,19 @@ def _parser() -> tuple[Lark, _AstBuilder]:
     return Lark(grammar, parser="lalr", transformer=builder), builder
 
 
-def parse(text: str, *, source_name: str = "<string>") -> ast.ModelFile:
+def parse(text: str, *, source_name: str = "<string>", workers: int | None = None) -> ast.ModelFile:
     """Parse ESATAN Workbench text into a :class:`~.ast.ModelFile`.
 
     Accepts both a complete model (``BEGIN_MODEL`` ... ``END_MODEL``) and a bare
     statement fragment such as an included ``.gmm`` file.
+
+    ``workers`` above 1 parses a large text in chunks on that many processes
+    (:mod:`.parallel`): the same tree, faster.
     """
+    if workers is not None and workers > 1:
+        from pycanha.io.esatan.lang.parallel import parse_parallel  # noqa: PLC0415 - imported only when asked for
+
+        return parse_parallel(text, source_name=source_name, workers=workers)
     if not text.strip():
         return ast.ModelFile(source=source_name)
     lark, builder = _parser()
@@ -461,9 +468,12 @@ def parse_file(
     *,
     collector: DiagnosticCollector | None = None,
     resolver: IncludeResolver | None = None,
+    workers: int | None = None,
     _seen: frozenset[Path] = frozenset(),
 ) -> ast.ModelFile:
     """Parse a file, splicing every ``INCLUDE`` into the statement stream.
+
+    ``workers`` is passed to :func:`parse` for this file and its includes.
 
     Includes are resolved at the *statement* level rather than textually, so
     each file keeps its own line numbers in diagnostics.  *resolver* finds the
@@ -487,7 +497,7 @@ def parse_file(
                 line=line,
                 source=str(path),
             )
-    parsed = parse(text, source_name=str(path))
+    parsed = parse(text, source_name=str(path), workers=workers)
     if is_root:
         resolver.set_root_includes(
             statement.path for statement in parsed.statements if isinstance(statement, ast.Include)
@@ -507,7 +517,7 @@ def parse_file(
             msg = f"{statement.source}:{statement.line}: include cycle at {statement.path!r}"
             raise EsatanParseError(msg)
         included = parse_file(
-            target, collector=collector, resolver=resolver, _seen=_seen | {resolved}
+            target, collector=collector, resolver=resolver, workers=workers, _seen=_seen | {resolved}
         )
         statements.extend(included.statements)
     return ast.ModelFile(
