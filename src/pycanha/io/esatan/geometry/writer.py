@@ -39,7 +39,7 @@ from .canonical import (
     sort_attributes,
 )
 from .mappings import activity_name
-from .palette import nearest_name
+from .palette import DEFAULT_COLOUR, colour_of, nearest_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -399,6 +399,9 @@ def _default_colours() -> tuple[pcc.gmm.Color | None, pcc.gmm.Color | None]:
 
 _DEFAULT_COLOURS = _default_colours()
 
+#: The colour the format gives a side with no colour of its own.
+_FORMAT_DEFAULT_COLOUR = colour_of(DEFAULT_COLOUR)
+
 
 def _is_default_colour(colour: pcc.gmm.Color, side: int) -> bool:
     """Whether *colour* is the one a mesh has when nobody has chosen one.
@@ -410,11 +413,16 @@ def _is_default_colour(colour: pcc.gmm.Color, side: int) -> bool:
     every surface nobody had coloured, which is a visible change to someone's
     model made for no reason.  Leaving it out lets the format apply its own.
 
+    The format's own default is left out too: it is what a read gives a side
+    the file did not colour, and what that side becomes again when read back.
+
     The cost is one palette entry per side: a surface deliberately coloured with
     the default is written without a colour and comes back as the format's.
     """
-    default = _DEFAULT_COLOURS[side - 1]
-    return default is not None and tuple(colour.rgb) == tuple(default.rgb)
+    defaults = (_DEFAULT_COLOURS[side - 1], _FORMAT_DEFAULT_COLOUR)
+    return any(
+        default is not None and tuple(colour.rgb) == tuple(default.rgb) for default in defaults
+    )
 
 
 def _is_uniform(positions: Sequence[float]) -> bool:

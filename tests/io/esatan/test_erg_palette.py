@@ -232,3 +232,15 @@ def test_the_feature_model_writes_no_colour_diagnostic() -> None:
         )
     assert "ERG_WRITE_NO_COLOUR" not in diagnostics.codes()
     assert not diagnostics.codes()
+
+
+def test_a_side_with_no_colour_takes_the_formats_default(tmp_path: Path) -> None:
+    """Both sides, not only the one a new mesh happens to agree on."""
+    model = build(
+        tmp_path,
+        'GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, colour1 = "YELLOW", '
+        "opt1 = Paint, opt2 = Paint);\nM = R;\n",
+    )
+    mesh = model.get_item("R").thermal_mesh
+    assert tuple(mesh.side1_color.rgb) == tuple(entry("YELLOW").rgb)
+    assert tuple(mesh.side2_color.rgb) == tuple(entry(DEFAULT_COLOUR).rgb)

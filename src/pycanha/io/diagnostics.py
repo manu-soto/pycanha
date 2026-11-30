@@ -171,21 +171,29 @@ class DiagnosticCollector:
             raise self.error_type(str(diagnostic))
         return diagnostic
 
-    def info(self, code: str, message: str, *, line: int = 0) -> Diagnostic:
+    def info(
+        self, code: str, message: str, *, line: int = 0, source: str | None = None
+    ) -> Diagnostic:
         """Record an :attr:`Severity.INFO` diagnostic."""
-        return self.add(Severity.INFO, code, message, line=line)
+        return self.add(Severity.INFO, code, message, line=line, source=source)
 
-    def warning(self, code: str, message: str, *, line: int = 0) -> Diagnostic:
+    def warning(
+        self, code: str, message: str, *, line: int = 0, source: str | None = None
+    ) -> Diagnostic:
         """Record a :attr:`Severity.WARNING` diagnostic."""
-        return self.add(Severity.WARNING, code, message, line=line)
+        return self.add(Severity.WARNING, code, message, line=line, source=source)
 
-    def unsupported(self, code: str, message: str, *, line: int = 0) -> Diagnostic:
+    def unsupported(
+        self, code: str, message: str, *, line: int = 0, source: str | None = None
+    ) -> Diagnostic:
         """Record an :attr:`Severity.UNSUPPORTED` diagnostic."""
-        return self.add(Severity.UNSUPPORTED, code, message, line=line)
+        return self.add(Severity.UNSUPPORTED, code, message, line=line, source=source)
 
-    def error(self, code: str, message: str, *, line: int = 0) -> Diagnostic:
+    def error(
+        self, code: str, message: str, *, line: int = 0, source: str | None = None
+    ) -> Diagnostic:
         """Record an :attr:`Severity.ERROR` diagnostic."""
-        return self.add(Severity.ERROR, code, message, line=line)
+        return self.add(Severity.ERROR, code, message, line=line, source=source)
 
     def codes(self) -> set[str]:
         """The distinct codes collected, which is what most tests assert on."""

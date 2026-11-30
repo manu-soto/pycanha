@@ -81,7 +81,7 @@ def test_disc_model_materials() -> None:
 @pytest.mark.parametrize(
     ("side1", "side2", "nbase2", "capacitance", "in_plane"),
     [
-        # ESATAN-TMS 2026 for a 0.2 x 0.1 m strip of 2 x 1 cells, 2 mm of
+        # A 0.2 x 0.1 m strip of 2 x 1 cells, 2 mm of
         # aluminium (the whole thickness: C = 48.6 J/K a cell, GL = 0.3 W/K):
         # half the thickness on each surface, whatever their activity.
         ("Active", "Inactive", 1, {1: 24.3}, {(1, 2): 0.15}),
@@ -121,53 +121,6 @@ def test_single_thickness_is_halved_onto_each_surface(
     couplings = thermal_model.tmm.conductive_couplings
     for (n1, n2), expected in in_plane.items():
         assert couplings.get_coupling_value(n1, n2) == pytest.approx(expected), (n1, n2)
-
-
-def test_bulks_filled_by_assignments(tmp_path: Path) -> None:
-    # Expected: the k / Cp / Dens ESATAN-TMS 2026 writes for these bulks.
-    plates = "".join(
-        f"GEOMETRY P{k};\nP{k} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = B{k}, "
-        "thick = 0.002);\n"
-        for k in (1, 2, 3)
-    )
-    model, diagnostics = build(
-        tmp_path,
-        'BULK AL;\nDEFINE_BULK (bulk = AL, density = 2700.0, sp_heat = 900.0, type = "Isotropic", '
-        "cond = 150.0);\n"
-        'BULK CU;\nDEFINE_BULK (bulk = CU, density = 8960.0, sp_heat = 385.0, type = "Isotropic", '
-        "cond = 400.0);\n"
-        "BULK B1;\nB1 = AL;\nB1.COND = 2.0 * AL.COND;\n"
-        "BULK B2;\nB2 = AL;\nB2.DENSITY = (AL.DENSITY * 1.0e-3 + CU.DENSITY * 2.0e-3) / 3.0e-3;\n"
-        "B2.SP_HEAT = 500.0;\nB2.COND = CU.COND / 4.0;\n"
-        "BULK B3 = [1000.0, 1000.0, 1.0];\nB3.COND = 5.0;\n"
-        + plates
-        + "GEOMETRY M;\nM = P1 + P2 + P3;",
-    )
-    assert "ERG_UNKNOWN_BULK" not in diagnostics.codes()
-    assert "ERG_UNRESOLVED_VALUE" not in diagnostics.codes()
-    expected = {
-        "P1": (2700.0, 900.0, 300.0),
-        "P2": (6873.3333, 500.0, 100.0),
-        "P3": (1000.0, 1000.0, 5.0),
-    }
-    for plate, triple in expected.items():
-        bulk = model.get_item(plate).thermal_mesh.side1_material
-        assert bulk is not None, plate
-        assert (bulk.density, bulk.specific_heat, bulk.conductivity) == pytest.approx(
-            triple, rel=1e-6
-        ), plate
-
-
-def test_a_bulk_field_set_after_its_shell_reaches_the_shell(tmp_path: Path) -> None:
-    model, _ = build(
-        tmp_path,
-        "BULK B = [1000.0, 1000.0, 1.0];\n"
-        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = B, thick = 0.002);\n"
-        "B.COND = 5.0;",
-    )
-    bulk = model.get_item("P").thermal_mesh.side1_material
-    assert bulk is not None
-    assert bulk.conductivity == pytest.approx(5.0)
 
 
 def test_disc_model_node_merging() -> None:
@@ -696,9 +649,9 @@ _BOX_ATTRS = "opt1 = BLK, opt2 = BLK, bulk = AL, thick = 1.0e-3"
 
 
 def test_box_faces_are_numbered_in_esatan_order(tmp_path: Path) -> None:
-    # Node positions ESATAN-TMS 2026 writes for this box (NODES.data FX, FY, FZ,
-    # off the surface by half the thickness): faces w = 1, v = 0, u = 1, v = 1,
-    # u = 0, w = 0, with u, v, w the edges to point2, point3 and point4.
+    # Node positions of this box (off the surface by half the thickness): faces
+    # w = 1, v = 0, u = 1, v = 1, u = 0, w = 0, with u, v, w the edges to
+    # point2, point3 and point4.
     model, diagnostics = build(
         tmp_path,
         _BOX_SHELL + "GEOMETRY B;\nB = SHELL_BOX(point1 = [3.0, 0.0, 0.0], "
@@ -723,7 +676,7 @@ def test_box_faces_are_numbered_in_esatan_order(tmp_path: Path) -> None:
 def test_meshed_box_cells_are_numbered_in_esatan_order(tmp_path: Path) -> None:
     # A box meshed 2 x 3 x 2 with ratios 3, 2 and 1.5: on the faces v = 1, u = 0
     # and w = 0 one direction runs backwards (-u, -v, -v), the small cells
-    # staying at the box origin. Positions from ESATAN-TMS 2026's NODES.data.
+    # staying at the box origin.
     model, _ = build(
         tmp_path,
         _BOX_SHELL + "GEOMETRY BXR;\nBXR = SHELL_BOX(point1 = [2.0, 0.0, 0.0], "
@@ -837,101 +790,6 @@ def test_a_later_rotation_also_rotates_an_earlier_translation(tmp_path: Path) ->
     assert transform.translation == pytest.approx([0.0, 1.0, 0.0], abs=1e-12)
 
 
-def _plate(name: str, x0: float, x1: float, y1: float, nbase: int) -> str:
-    return (
-        f"GEOMETRY {name};\n{name} = SHELL_RECTANGLE(point1 = [{x0}, 0.0, 0.0], "
-        f"point2 = [{x1}, 0.0, 0.0], point4 = [{x0}, {y1}, 0.0], nbase1 = {nbase});\n"
-    )
-
-
-def test_a_member_assigned_again_is_replaced_in_its_group(tmp_path: Path) -> None:
-    # ESATAN's groups hold their members by name: after P1 is assigned again,
-    # G holds the new P1, placed by G's transformations. ESATAN-TMS 2026 puts
-    # node 1001 (area 0.8) at (0.5, 0.0, 1.4).
-    model, diagnostics = build(
-        tmp_path,
-        _plate("P1", 0.0, 0.5, 0.5, 1001)
-        + _plate("P2", 2.0, 2.5, 0.5, 2001)
-        + "GEOMETRY G;\nG = P1 + P2;\nG = ROTATE(object_name = G, x_ang = 90.0, clear = TRUE);\n"
-        "G = TRANSLATE(object_name = G, z_dist = 1.0);\n"
-        + _plate("P1", 0.0, 1.0, 0.8, 1001).replace("GEOMETRY P1;\n", ""),
-    )
-    members = {child.name: child for child in model.get_group("G").children}
-    assert members["P1"].primitive.surface_area() == pytest.approx(0.8)
-
-    mesh = model.mesh
-    vertices = np.asarray(mesh.vertices, dtype=float)
-    numbers = np.asarray(mesh.node_numbers)
-    face_ids = np.asarray(mesh.face_ids, dtype=np.int64)
-    corners = [
-        vertices[tri]
-        for tri, face in zip(np.asarray(mesh.triangles), face_ids, strict=True)
-        if numbers[face - face % 2] == 1001
-    ]
-    assert np.mean(np.concatenate(corners), axis=0) == pytest.approx([0.5, 0.0, 1.4], abs=1e-6)
-    assert "ERG_MEMBER_REDEFINED" in diagnostics.codes()
-
-
-def test_a_shell_assigned_again_before_joining_a_group(tmp_path: Path) -> None:
-    model, diagnostics = build(
-        tmp_path,
-        _plate("P1", 0.0, 0.5, 0.5, 1)
-        + _plate("P1", 0.0, 1.0, 0.8, 1).replace("GEOMETRY P1;\n", "")
-        + _plate("P2", 2.0, 2.5, 0.5, 2)
-        + "GEOMETRY G;\nG = P1 + P2;",
-    )
-    members = {child.name: child for child in model.get_group("G").children}
-    assert members["P1"].primitive.surface_area() == pytest.approx(0.8)
-    assert "ERG_MEMBER_REDEFINED" not in diagnostics.codes()
-
-
-def test_renamed_objects_are_moved_by_their_new_name(tmp_path: Path) -> None:
-    # ESATAN-TMS 2026 puts nodes 1001, 2001 and 3001 where asserted below, on
-    # items labelled PANEL_A, P2 and PANEL_C.
-    def plate(name: str, x0: float, nbase: int) -> str:
-        return (
-            f"GEOMETRY {name};\n{name} = SHELL_RECTANGLE(point1 = [{x0}, 0.0, 0.0], "
-            f"point2 = [{x0 + 0.5}, 0.0, 0.0], point4 = [{x0}, 0.5, 0.0], nbase1 = {nbase});\n"
-        )
-
-    (tmp_path / "part.gmm").write_text(
-        plate("P1", 0.0, 1001) + plate("P2", 2.0, 2001) + "GEOMETRY GP;\nGP = P1 + P2;\n",
-        encoding="utf-8",
-    )
-    model, diagnostics = build(
-        tmp_path,
-        'INCLUDE "part.gmm"\n'
-        'RENAME(old_name = "P1", new_name = "PANEL_A");\n'
-        'RENAME(old_name = "GP", new_name = "GROUP_B");\n'
-        "PANEL_A = TRANSLATE(object_name = PANEL_A, x_dist = 0.25);\n"
-        "GROUP_B = ROTATE(object_name = GROUP_B, x_ang = 90.0);\n"
-        "GROUP_B = TRANSLATE(object_name = GROUP_B, z_dist = 1.0);\n"
-        + plate("P3", 4.0, 3001)
-        + 'RENAME(old_name = "P3", new_name = "PANEL_C");\n'
-        "GEOMETRY M;\nM = GROUP_B + PANEL_C;",
-    )
-    items = {g.name for g in model.children_recursive() if isinstance(g, GeometryItem)}
-    assert items == {"PANEL_A", "P2", "PANEL_C"}
-    assert "ERG_TRANSFORM_TARGET" not in diagnostics.codes()
-
-    mesh = model.mesh
-    vertices = np.asarray(mesh.vertices, dtype=float)
-    numbers = np.asarray(mesh.node_numbers)
-    face_ids = np.asarray(mesh.face_ids, dtype=np.int64)
-    triangles = np.asarray(mesh.triangles)
-    for node, expected in {
-        1001: (0.5, 0.0, 1.25),
-        2001: (2.25, 0.0, 1.25),
-        3001: (4.25, 0.25, 0.0),
-    }.items():
-        corners = [
-            vertices[tri]
-            for tri, face in zip(triangles, face_ids, strict=True)
-            if numbers[face - face % 2] == node
-        ]
-        assert np.mean(np.concatenate(corners), axis=0) == pytest.approx(expected, abs=1e-6), node
-
-
 def test_rotations_are_applied_x_then_y_then_z_about_fixed_axes(tmp_path: Path) -> None:
     model, _ = build(
         tmp_path,
@@ -1013,7 +871,7 @@ def test_inactive_surface(tmp_path: Path) -> None:
 
 
 def test_thm_active_surface_only_conducts(tmp_path: Path) -> None:
-    # ESATAN reads "THM_ACTIVE" as "Conductive".
+    # "THM_ACTIVE" is a surface that only conducts.
     model, diagnostics = build(
         tmp_path,
         'GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, side2 = "THM_ACTIVE");',
@@ -1071,7 +929,7 @@ def test_shell_surfaces_selects_which_sides_an_override_touches(tmp_path: Path) 
 def test_define_geometry_attributes_spells_its_attributes_without_a_side(
     tmp_path: Path,
 ) -> None:
-    # ESATAN-TMS 2026: the selected sides take LOW (alpha 0.3, eps 0.05), the
+    # The selected sides take LOW (alpha 0.3, eps 0.05), the
     # others stay black; P4's side 2 becomes inactive and red.
     plates = "".join(
         f"GEOMETRY {name};\n{name} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "
@@ -1168,13 +1026,15 @@ def test_specular_optical_row_inconsistent_with_its_specular_part(tmp_path: Path
     assert "ERG_OPTICAL_INCONSISTENT" in diagnostics.codes()
 
 
-def test_property_environment_rows_are_dropped(tmp_path: Path) -> None:
+def test_rows_of_an_environment_not_selected_are_noted(tmp_path: Path) -> None:
     _, diagnostics = build(
         tmp_path,
         "OPTICAL Paint;\nPaint = [0.7, 0.3, 0.0, 0.95, 0.05, 0.0, 0.0, 0.0];\n"
         "Paint [EOL] = [0.5, 0.5, 0.0, 0.6, 0.4, 0.0, 0.0, 0.0];",
     )
-    assert "ERG_PROPERTY_ENVIRONMENT" in diagnostics.codes()
+    (note,) = [d for d in diagnostics if d.code == "ERG_PROPERTY_ENVIRONMENT"]
+    assert note.severity.value == "info"
+    assert "Paint[EOL]" in note.message
 
 
 def test_strict_mode_raises_on_the_first_serious_diagnostic(tmp_path: Path) -> None:
@@ -1216,7 +1076,7 @@ def test_reading_into_a_thermal_model_populates_its_geometry(tmp_path: Path) -> 
 
 
 def test_a_stray_comment_terminator_is_reported_and_skipped(tmp_path: Path) -> None:
-    # ESATAN reports a '*/' that closes no comment as a syntax error and reads on.
+    # A '*/' that closes no comment is reported, and the read goes on.
     model, diagnostics = build(
         tmp_path,
         "GEOMETRY P;\nP = SHELL_SCS_DISC(rmax = 1.0);\n/* a note */ */\n"
@@ -1252,6 +1112,22 @@ def test_comment_terminators_inside_comments_and_strings_are_kept() -> None:
     assert lines == [2]
 
 
+def test_the_reader_package_can_be_imported_first() -> None:
+    """Importing the reader before pycanha.gmm must not deadlock the imports.
+
+    The model class pulls the reader in through its own io accessor, so the two
+    packages reference each other; a fresh interpreter that reaches the reader
+    first is what exposes a badly ordered import.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", "import pycanha.io.esatan.geometry as g; print(g.read_erg_into)"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def _plates(*names: str) -> str:
     return "".join(
         f"GEOMETRY {n};\n{n} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0);\n" for n in names
@@ -1263,7 +1139,7 @@ def _built_items(model: GeometryModel) -> set[str]:
 
 
 def test_delete_geometry(tmp_path: Path) -> None:
-    # ESATAN-TMS 2026 builds nodes for P1, P3, P7 and P9 only: P2 leaves with its
+    # Nodes for P1, P3, P7 and P9 only: P2 leaves with its
     # definition, H's parts move out of the model geometry (recursive = FALSE),
     # and P8 keeps its name but loses its definition (unassign = TRUE).
     model, diagnostics = build(
@@ -1300,17 +1176,452 @@ def test_delete_shell_and_a_missing_target(tmp_path: Path) -> None:
     assert "ERG_DELETE_TARGET" in diagnostics.codes()
 
 
-def test_the_reader_package_can_be_imported_first() -> None:
-    """Importing the reader before pycanha.gmm must not deadlock the imports.
-
-    The model class pulls the reader in through its own io accessor, so the two
-    packages reference each other; a fresh interpreter that reaches the reader
-    first is what exposes a badly ordered import.
-    """
-    result = subprocess.run(
-        [sys.executable, "-c", "import pycanha.io.esatan.geometry as g; print(g.read_erg_into)"],
-        capture_output=True,
-        text=True,
-        check=False,
+def _plate(name: str, x0: float, x1: float, y1: float, nbase: int) -> str:
+    return (
+        f"GEOMETRY {name};\n{name} = SHELL_RECTANGLE(point1 = [{x0}, 0.0, 0.0], "
+        f"point2 = [{x1}, 0.0, 0.0], point4 = [{x0}, {y1}, 0.0], nbase1 = {nbase});\n"
     )
-    assert result.returncode == 0, result.stderr
+
+
+def test_a_member_assigned_again_is_replaced_in_its_group(tmp_path: Path) -> None:
+    # Groups hold their members by name: after P1 is assigned again, G holds
+    # the new P1, placed by G's transformations: node 1001 (area 0.8) at
+    # (0.5, 0.0, 1.4).
+    model, diagnostics = build(
+        tmp_path,
+        _plate("P1", 0.0, 0.5, 0.5, 1001)
+        + _plate("P2", 2.0, 2.5, 0.5, 2001)
+        + "GEOMETRY G;\nG = P1 + P2;\nG = ROTATE(object_name = G, x_ang = 90.0, clear = TRUE);\n"
+        "G = TRANSLATE(object_name = G, z_dist = 1.0);\n"
+        + _plate("P1", 0.0, 1.0, 0.8, 1001).replace("GEOMETRY P1;\n", ""),
+    )
+    members = {child.name: child for child in model.get_group("G").children}
+    assert members["P1"].primitive.surface_area() == pytest.approx(0.8)
+
+    mesh = model.mesh
+    vertices = np.asarray(mesh.vertices, dtype=float)
+    numbers = np.asarray(mesh.node_numbers)
+    face_ids = np.asarray(mesh.face_ids, dtype=np.int64)
+    corners = [
+        vertices[tri]
+        for tri, face in zip(np.asarray(mesh.triangles), face_ids, strict=True)
+        if numbers[face - face % 2] == 1001
+    ]
+    assert np.mean(np.concatenate(corners), axis=0) == pytest.approx([0.5, 0.0, 1.4], abs=1e-6)
+    assert "ERG_MEMBER_REDEFINED" in diagnostics.codes()
+
+
+def test_a_shell_assigned_again_before_joining_a_group(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _plate("P1", 0.0, 0.5, 0.5, 1)
+        + _plate("P1", 0.0, 1.0, 0.8, 1).replace("GEOMETRY P1;\n", "")
+        + _plate("P2", 2.0, 2.5, 0.5, 2)
+        + "GEOMETRY G;\nG = P1 + P2;",
+    )
+    members = {child.name: child for child in model.get_group("G").children}
+    assert members["P1"].primitive.surface_area() == pytest.approx(0.8)
+    assert "ERG_MEMBER_REDEFINED" not in diagnostics.codes()
+
+
+def test_renamed_objects_are_moved_by_their_new_name(tmp_path: Path) -> None:
+    # Nodes 1001, 2001 and 3001 where asserted below, on items labelled
+    # PANEL_A, P2 and PANEL_C.
+    def plate(name: str, x0: float, nbase: int) -> str:
+        return (
+            f"GEOMETRY {name};\n{name} = SHELL_RECTANGLE(point1 = [{x0}, 0.0, 0.0], "
+            f"point2 = [{x0 + 0.5}, 0.0, 0.0], point4 = [{x0}, 0.5, 0.0], nbase1 = {nbase});\n"
+        )
+
+    (tmp_path / "part.gmm").write_text(
+        plate("P1", 0.0, 1001) + plate("P2", 2.0, 2001) + "GEOMETRY GP;\nGP = P1 + P2;\n",
+        encoding="utf-8",
+    )
+    model, diagnostics = build(
+        tmp_path,
+        'INCLUDE "part.gmm"\n'
+        'RENAME(old_name = "P1", new_name = "PANEL_A");\n'
+        'RENAME(old_name = "GP", new_name = "GROUP_B");\n'
+        "PANEL_A = TRANSLATE(object_name = PANEL_A, x_dist = 0.25);\n"
+        "GROUP_B = ROTATE(object_name = GROUP_B, x_ang = 90.0);\n"
+        "GROUP_B = TRANSLATE(object_name = GROUP_B, z_dist = 1.0);\n"
+        + plate("P3", 4.0, 3001)
+        + 'RENAME(old_name = "P3", new_name = "PANEL_C");\n'
+        "GEOMETRY M;\nM = GROUP_B + PANEL_C;",
+    )
+    items = {g.name for g in model.children_recursive() if isinstance(g, GeometryItem)}
+    assert items == {"PANEL_A", "P2", "PANEL_C"}
+    assert "ERG_TRANSFORM_TARGET" not in diagnostics.codes()
+
+    mesh = model.mesh
+    vertices = np.asarray(mesh.vertices, dtype=float)
+    numbers = np.asarray(mesh.node_numbers)
+    face_ids = np.asarray(mesh.face_ids, dtype=np.int64)
+    triangles = np.asarray(mesh.triangles)
+    for node, expected in {
+        1001: (0.5, 0.0, 1.25),
+        2001: (2.25, 0.0, 1.25),
+        3001: (4.25, 0.25, 0.0),
+    }.items():
+        corners = [
+            vertices[tri]
+            for tri, face in zip(triangles, face_ids, strict=True)
+            if numbers[face - face % 2] == node
+        ]
+        assert np.mean(np.concatenate(corners), axis=0) == pytest.approx(expected, abs=1e-6), node
+
+
+def test_bulks_filled_by_assignments(tmp_path: Path) -> None:
+    # Expected k / Cp / Dens of these bulks.
+    plates = "".join(
+        f"GEOMETRY P{k};\nP{k} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = B{k}, "
+        "thick = 0.002);\n"
+        for k in (1, 2, 3)
+    )
+    model, diagnostics = build(
+        tmp_path,
+        'BULK AL;\nDEFINE_BULK (bulk = AL, density = 2700.0, sp_heat = 900.0, type = "Isotropic", '
+        "cond = 150.0);\n"
+        'BULK CU;\nDEFINE_BULK (bulk = CU, density = 8960.0, sp_heat = 385.0, type = "Isotropic", '
+        "cond = 400.0);\n"
+        "BULK B1;\nB1 = AL;\nB1.COND = 2.0 * AL.COND;\n"
+        "BULK B2;\nB2 = AL;\nB2.DENSITY = (AL.DENSITY * 1.0e-3 + CU.DENSITY * 2.0e-3) / 3.0e-3;\n"
+        "B2.SP_HEAT = 500.0;\nB2.COND = CU.COND / 4.0;\n"
+        "BULK B3 = [1000.0, 1000.0, 1.0];\nB3.COND = 5.0;\n"
+        + plates
+        + "GEOMETRY M;\nM = P1 + P2 + P3;",
+    )
+    assert "ERG_UNKNOWN_BULK" not in diagnostics.codes()
+    assert "ERG_UNRESOLVED_VALUE" not in diagnostics.codes()
+    expected = {
+        "P1": (2700.0, 900.0, 300.0),
+        "P2": (6873.3333, 500.0, 100.0),
+        "P3": (1000.0, 1000.0, 5.0),
+    }
+    for plate, triple in expected.items():
+        bulk = model.get_item(plate).thermal_mesh.side1_material
+        assert bulk is not None, plate
+        assert (bulk.density, bulk.specific_heat, bulk.conductivity) == pytest.approx(
+            triple, rel=1e-6
+        ), plate
+
+
+def test_a_bulk_field_set_after_its_shell_reaches_the_shell(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        "BULK B = [1000.0, 1000.0, 1.0];\n"
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = B, thick = 0.002);\n"
+        "B.COND = 5.0;",
+    )
+    bulk = model.get_item("P").thermal_mesh.side1_material
+    assert bulk is not None
+    assert bulk.conductivity == pytest.approx(5.0)
+
+
+# -- members of a cut group, and edits that combine --------------------------
+
+_CUT_OF_TWO = (
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0, nbase1 = 100);\n"
+    "GEOMETRY Q;\nQ = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 200);\n"
+    "Q = TRANSLATE(object_name = Q, x_dist = 6.0);\n"
+    "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmin = -1.0, hmax = 1.0, sense = -1);\n"
+    "GEOMETRY X;\nX = P + Q - C;\n"
+)
+
+
+def _item_names(model: GeometryModel) -> set[str]:
+    return {g.name for g in model.children_recursive() if isinstance(g, GeometryItem)}
+
+
+def test_a_cut_group_member_is_not_deleted_silently(tmp_path: Path) -> None:
+    model, diagnostics = build(tmp_path, _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = Q);")
+    assert _item_names(model) == {"P", "Q", "C"}
+    assert "ERG_DELETE_IN_CUT" in diagnostics.codes()
+
+
+def test_a_face_of_a_cut_group_member_is_not_reported_removed(tmp_path: Path) -> None:
+    model, diagnostics = build(tmp_path, _CUT_OF_TWO + 'REMOVE_FACE(face = "Q:face1");')
+    assert _item_names(model) == {"P", "Q", "C"}
+    assert "ERG_FACE_REMOVED" not in diagnostics.codes()
+    assert "ERG_FACE_EDIT" in diagnostics.codes()
+
+
+def test_a_cut_group_member_assigned_again_is_reported(tmp_path: Path) -> None:
+    _, diagnostics = build(
+        tmp_path, _CUT_OF_TWO + "Q = SHELL_SCS_RECTANGLE(xmax = 2.0, ymax = 2.0, nbase1 = 300);"
+    )
+    redefined = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
+    assert len(redefined) == 1
+    assert "keeps the earlier definition" in redefined[0].message
+
+
+def test_a_renamed_cut_group_member_follows_its_new_name(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _CUT_OF_TWO
+        + 'RENAME(old_name = "Q", new_name = "QQ");\n'
+        + "QQ = TRANSLATE(object_name = QQ, y_dist = 5.0);",
+    )
+    # The cut keeps the object, under its old name, and the move by the new
+    # name reaches it.
+    assert _item_names(model) == {"P", "Q", "C"}
+    assert np.asarray(model.get_item("Q").transform.translation) == pytest.approx([6.0, 5.0, 0.0])
+    assert "ERG_RENAME_KEEPS_NAME" in diagnostics.codes()
+
+
+def test_a_renamed_cut_target_group_keeps_its_items(tmp_path: Path) -> None:
+    # Renaming the group a cut holds must not empty it.
+    model, _ = build(
+        tmp_path,
+        _plate("P1", 0.0, 0.5, 0.5, 1)
+        + _plate("P2", 2.0, 2.5, 0.5, 2)
+        + "GEOMETRY G;\nG = P1 + P2;\n"
+        "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.1, hmin = -1.0, hmax = 1.0, sense = -1);\n"
+        "C = TRANSLATE(object_name = C, x_dist = 5.0);\n"
+        "GEOMETRY X;\nX = G - C;\n"
+        'RENAME(old_name = "G", new_name = "GG");',
+    )
+    assert {"P1", "P2"} <= _item_names(model)
+
+
+def test_a_released_part_stays_out_after_a_rename(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        _plate("P1", 0.0, 0.5, 0.5, 1)
+        + _plate("P2", 2.0, 2.5, 0.5, 2)
+        + "GEOMETRY G;\nG = P1 + P2;\nDELETE_GEOMETRY(geometry = G, recursive = FALSE);\n"
+        'RENAME(old_name = "P1", new_name = "R1");',
+    )
+    assert _item_names(model) == set()
+
+
+def test_a_bulk_field_set_by_its_new_name(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        "BULK AL = [2700.0, 900.0, 200.0];\n"
+        'RENAME(old_name = "AL", new_name = "AL2");\nAL2.COND = 100.0;\n'
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = AL2, thick = 0.002);",
+    )
+    bulk = model.get_item("P").thermal_mesh.side1_material
+    assert bulk is not None
+    assert (bulk.density, bulk.specific_heat, bulk.conductivity) == pytest.approx(
+        (2700.0, 900.0, 100.0)
+    )
+
+
+# -- flat cutters --------------------------------------------------------------
+
+_PLATE_1M = (
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 4, nodes2 = 4);\n"
+)
+
+# The plane x = 0.6, with surface 1 facing +x: point1 -> point2 runs along y and
+# point1 -> point4 along z, and y x z = x.  Far smaller than the plate.
+_WALL = (
+    "GEOMETRY K;\nK = SHELL_RECTANGLE(point1 = [0.6, 0.4, -0.1], point2 = [0.6, 0.5, -0.1], "
+    "point4 = [0.6, 0.4, 0.1]{sense});\n"
+)
+
+
+def _cut_area(model: GeometryModel, name: str = "X") -> float:
+    return float(mesh_ops.compute_areas(model.get_cut_group(name).mesh).sum())
+
+
+@pytest.mark.parametrize(
+    ("sense", "left"), [("", 0.6), (", sense = 1", 0.6), (", sense = -1", 0.4)]
+)
+def test_a_flat_cutter_cuts_away_one_side_of_its_plane(
+    tmp_path: Path, sense: str, left: float
+) -> None:
+    # sense = 1 (the default) takes away the side its surface 1 faces, -1 the other.
+    model, diagnostics = build(
+        tmp_path, _PLATE_1M + _WALL.format(sense=sense) + "GEOMETRY X;\nX = P - K;"
+    )
+    assert _cut_area(model) == pytest.approx(left)
+    assert not {"ERG_CUTTER_SENSE", "ERG_CUTTER_NOT_SOLID"} & diagnostics.codes()
+
+
+def test_a_flat_cutter_is_moved_with_its_plane(tmp_path: Path) -> None:
+    # A small disc in z = 0, its surface 1 facing +z; turned to face +x and moved
+    # to x = 0.25, well away from the plate along y: it cuts as the plane x = 0.25.
+    model, _ = build(
+        tmp_path,
+        _PLATE_1M + "GEOMETRY K;\nK = SHELL_SCS_DISC(rmax = 0.1);\n"
+        "K = ROTATE(object_name = K, y_ang = 90.0);\n"
+        "K = TRANSLATE(object_name = K, x_dist = 0.25, y_dist = 5.0);\n"
+        "GEOMETRY X;\nX = P - K;",
+    )
+    assert _cut_area(model) == pytest.approx(0.25)
+
+
+def test_a_flat_cutter_is_a_tool_not_a_surface(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, _PLATE_1M + _WALL.format(sense="") + "GEOMETRY X;\nX = P - K;")
+    # The shell itself is nowhere in the model; the cut holds the half-space.
+    assert "K" not in _built_items(model)
+    (cutter,) = model.get_cut_group("X").cutters
+    assert cutter.name == "K_half_space"
+
+
+# -- the model root ------------------------------------------------------------
+
+
+def _numbered_plates(count: int) -> str:
+    return "".join(
+        _plate(f"P{i}", 2.0 * i, 2.0 * i + 1.0, 1.0, 1000 * i) for i in range(1, count + 1)
+    )
+
+
+def test_the_model_is_what_the_geometry_named_like_it_reaches(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _numbered_plates(6)
+        + "GEOMETRY G;\nG = P1 + P2;\nGEOMETRY U;\nU = P3 + P4;\nGEOMETRY M;\nM = G + P5;",
+    )
+    assert _built_items(model) == {"P1", "P2", "P5"}
+    (note,) = [d for d in diagnostics if d.code == "ERG_UNREACHED_GEOMETRY"]
+    assert "U" in note.message
+    assert "P6" in note.message
+
+
+def test_an_alias_as_the_model_does_not_stop_the_read(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        _numbered_plates(2) + "GEOMETRY G;\nG = P1 + P2;\nGEOMETRY RT2;\nRT2 = P1;",
+        name="RT2",
+    )
+    assert _built_items(model) == {"P1"}
+
+
+def test_without_a_geometry_named_like_the_model_every_root_is_kept(tmp_path: Path) -> None:
+    model, diagnostics = build(tmp_path, _numbered_plates(2), name="NONE")
+    assert _built_items(model) == {"P1", "P2"}
+    assert "ERG_MULTIPLE_ROOTS" in diagnostics.codes()
+
+
+# -- names that differ only in case --------------------------------------------
+
+
+def test_names_that_differ_only_in_case_are_two_objects(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _plate("q", 0.0, 1.0, 1.0, 1000)
+        + _plate("Q", 2.0, 3.0, 1.0, 2000)
+        + "Q = TRANSLATE(object_name = Q, z_dist = 1.0);\n"
+        "GEOMETRY M;\nM = q + Q;",
+    )
+    assert _built_items(model) == {"q", "Q__case1"}
+    # The symbol keeps its own spelling: the move by "Q" reached the second plate.
+    moved = model.get_item("Q__case1").transform.translation
+    assert np.asarray(moved) == pytest.approx([0.0, 0.0, 1.0])
+    assert "ERG_NAME_CASE" in diagnostics.codes()
+
+
+# -- property environments -----------------------------------------------------
+
+# A default row, an [EOL] row written before it and a BOL row by DEFINE_OPTICAL:
+# IR emissivities 0.8 (default), 0.6 (EOL) and 0.7 (BOL).
+_ENVIRONMENTS = (
+    "OPTICAL Paint [EOL] = [0.6, 0.4, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0];\n"
+    "Paint = [0.8, 0.2, 0.0, 0.3, 0.7, 0.0, 0.0, 0.0];\n"
+    'DEFINE_OPTICAL(optical = Paint, prop_env = "BOL", ir_emiss = 0.7, solar_absorb = 0.4);\n'
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, opt1 = Paint, opt2 = Paint);\n"
+)
+
+
+def _read_with(tmp_path: Path, body: str, prop_env: str | None) -> tuple:
+    path = tmp_path / "model.erg"
+    path.write_text(f"BEGIN_MODEL M\n{body}\nEND_MODEL\n", encoding="utf-8")
+    model = GeometryModel("M")
+    return model, model.io.read_esatan_erg(path, prop_env=prop_env)
+
+
+@pytest.mark.parametrize(
+    ("prop_env", "ir_emiss"),
+    [(None, 0.8), ("default", 0.8), ("EOL", 0.6), ("eol", 0.6), ("BOL", 0.7)],
+)
+def test_prop_env_selects_the_rows_of_one_environment(
+    tmp_path: Path, prop_env: str | None, ir_emiss: float
+) -> None:
+    model, _ = _read_with(tmp_path, _ENVIRONMENTS, prop_env)
+    optical = model.get_item("P").thermal_mesh.side1_optical
+    assert optical.emissivity_ir == pytest.approx(ir_emiss)
+
+
+def test_an_optical_without_the_selected_environment_uses_its_default(tmp_path: Path) -> None:
+    model, diagnostics = _read_with(
+        tmp_path,
+        "OPTICAL Plain = [0.9, 0.1, 0.0, 0.2, 0.8, 0.0, 0.0, 0.0];\n"
+        "OPTICAL Paint [EOL] = [0.6, 0.4, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0];\n"
+        "Paint = [0.8, 0.2, 0.0, 0.3, 0.7, 0.0, 0.0, 0.0];\n"
+        "GEOMETRY P;\n"
+        "P = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, opt1 = Plain, opt2 = Paint);\n",
+        "EOL",
+    )
+    mesh = model.get_item("P").thermal_mesh
+    assert mesh.side1_optical.emissivity_ir == pytest.approx(0.9)
+    assert mesh.side2_optical.emissivity_ir == pytest.approx(0.6)
+    assert "ERG_PROPERTY_ENVIRONMENT_MISSING" not in diagnostics.codes()
+
+
+def test_an_environment_no_optical_has_is_reported(tmp_path: Path) -> None:
+    model, diagnostics = _read_with(tmp_path, _ENVIRONMENTS, "HOT")
+    assert model.get_item("P").thermal_mesh.side1_optical.emissivity_ir == pytest.approx(0.8)
+    assert "ERG_PROPERTY_ENVIRONMENT_MISSING" in diagnostics.codes()
+
+
+def test_an_optical_assigned_after_a_shell_uses_it_is_followed(tmp_path: Path) -> None:
+    model, _ = _read_with(
+        tmp_path,
+        _ENVIRONMENTS + "Paint = [0.35, 0.65, 0.0, 0.2, 0.8, 0.0, 0.0, 0.0];\n",
+        None,
+    )
+    assert model.get_item("P").thermal_mesh.side1_optical.emissivity_ir == pytest.approx(0.35)
+
+
+# -- names from another model, empty geometries, the file of a diagnostic ------
+
+
+def test_a_name_may_carry_the_model_it_came_from(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        "GEOMETRY VG:Face_0;\n"
+        "VG:Face_0 = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 100);\n"
+        "GEOMETRY M;\nM = VG:Face_0;",
+    )
+    assert _built_items(model) == {"VG:Face_0"}
+
+
+def test_including_another_model_is_reported(tmp_path: Path) -> None:
+    _, diagnostics = build(tmp_path, 'GEOMETRY Z;\nINCLUDE_MODEL(model_name = "OTHER", as = Z);')
+    (note,) = [d for d in diagnostics if d.code == "ERG_INCLUDE_MODEL"]
+    assert "'Z' stays empty" in note.message
+
+
+def test_a_declared_geometry_never_defined_counts_as_empty(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _plate("P1", 0.0, 1.0, 1.0, 100) + "GEOMETRY Dummy;\nGEOMETRY M;\nM = P1 + Dummy;"
+    )
+    assert _built_items(model) == {"P1"}
+    assert "ERG_EMPTY_GEOMETRY" in diagnostics.codes()
+    assert "ERG_UNKNOWN_GEOMETRY" not in diagnostics.codes()
+
+
+def test_a_diagnostic_names_the_file_it_comes_from(tmp_path: Path) -> None:
+    (tmp_path / "part.gmm").write_text(
+        "GEOMETRY T;\nT = SHELL_SCS_TORUS(radius = 1.0);\n"
+        "GEOMETRY B;\nB = SHELL_SCS_BOX(xmax = 1.0, ymax = 1.0, height = 1.0);\n",
+        encoding="utf-8",
+    )
+    root = tmp_path / "model.erg"
+    root.write_text(
+        'BEGIN_MODEL M\nINCLUDE "part.gmm"\nGEOMETRY X;\nX = Q;\nEND_MODEL\n', encoding="utf-8"
+    )
+    report = GeometryModel("M").io.read_esatan_erg(root)
+    by_code = {d.code: d for d in report}
+    torus = by_code["ERG_UNSUPPORTED_PRIMITIVE"]
+    assert (Path(torus.source).name, torus.line) == ("part.gmm", 2)
+    # Reported at the end of the read, still from where the box was defined.
+    box = by_code["ERG_BOX_DECOMPOSED"]
+    assert (Path(box.source).name, box.line) == ("part.gmm", 4)
+    unknown = by_code["ERG_UNKNOWN_GEOMETRY_VALUE"]
+    assert (Path(unknown.source).name, unknown.line) == ("model.erg", 4)

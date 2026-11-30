@@ -242,9 +242,13 @@ class CallStmt(Positioned):
 
 @dataclass(frozen=True)
 class Include(Positioned):
-    """``INCLUDE "path"`` -- no trailing semicolon, and the path is not escaped."""
+    """``INCLUDE "path"`` -- no trailing semicolon, and the path is not escaped.
+
+    ``use_relative_path`` is the flag of ``INCLUDE use_relative_path "path"``.
+    """
 
     path: str
+    use_relative_path: bool = False
 
 
 @dataclass(frozen=True)

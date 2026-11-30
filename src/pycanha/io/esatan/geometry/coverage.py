@@ -113,10 +113,14 @@ _INVENTORY: Mapping[str, _Entry] = {
     "combine (+)": _Entry("structure", status="supported"),
     "cut (-), sense = -1": _Entry("structure", status="supported"),
     "cut (-), sense = +1": _Entry(
-        "structure", "keeps what the cutter encloses", status="unsupported"
+        "structure",
+        "keeps what a closed cutter encloses; a flat shell cuts with either sense",
+        status="unsupported",
     ),
     "cut with a planar cutter": _Entry(
-        "structure", "cutters must bound a solid", status="unsupported"
+        "structure",
+        "SHELL_HALF_SPACE is not read; a flat shell cuts as the plane it lies in",
+        status="unsupported",
     ),
     "cut with a box": _Entry(
         "structure", "re-read as a closed solid when it appears after a -", status="supported"
@@ -193,7 +197,11 @@ _INVENTORY: Mapping[str, _Entry] = {
         "material", "the two diffuse reflectivities are derived", status="supported"
     ),
     "DEFINE_OPTICAL": _Entry("material", status="supported"),
-    "[BOL] / [EOL] rows": _Entry("material", "the default row is used", status="dropped"),
+    "[BOL] / [EOL] rows": _Entry(
+        "material",
+        "selected with prop_env; an optical without the selected row uses its default",
+        status="supported",
+    ),
     # -- statements
     "POINT declaration": _Entry("statement", status="supported"),
     "REAL / INTEGER / CONST": _Entry("statement", status="supported"),
@@ -232,8 +240,26 @@ _INVENTORY: Mapping[str, _Entry] = {
     "REMOVE_FACE / RESTORE_FACES": _Entry(
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
-    "PROPERTY / DEFINE_PROPERTY": _Entry("statement", status="unsupported"),
-    "GROUP": _Entry("statement", status="unsupported"),
+    "PROPERTY / DEFINE_PROPERTY": _Entry(
+        "statement", "kept as a record of the read, not applied", status="unsupported"
+    ),
+    "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
+    "DEFINE_CONDUCTIVE_INTERFACE": _Entry(
+        "conductor",
+        "kept as a record of the read; no conductors are generated",
+        status="unsupported",
+    ),
+    "DEFINE_CONTACT_ZONE": _Entry(
+        "conductor",
+        "kept as a record of the read; no conductors are generated",
+        status="unsupported",
+    ),
+    "CONDUCTIVE_CONDUCTOR": _Entry(
+        "conductor", "kept as a record of the read, not applied", status="unsupported"
+    ),
+    "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": _Entry(
+        "boundary condition", "kept as a record of the read, not applied", status="unsupported"
+    ),
     "CAVITY": _Entry("statement", status="unsupported"),
 }
 
@@ -319,6 +345,10 @@ _PATTERNS: Mapping[str, str] = {
     "expressions and functions": r"=\s*(TAN|SQRT|SIN|COS)\s*\(",
     "dotted attribute assignment": r"^\w+\.\w+\s*=",
     "REMOVE_FACE / RESTORE_FACES": r"REMOVE_FACE\s*\(",
+    "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": (
+        r"\b(TOTAL_AREA_HEAT_LOAD|TOTAL_VOLUME_HEAT_LOAD|HEAT_LOAD_PER_\w+|TEMPERATURE"
+        r"|INITIAL_TEMPERATURE)\s*\("
+    ),
 }
 
 

@@ -261,3 +261,42 @@ def test_a_shape_that_encloses_nothing_cannot_cut(tmp_path: Path) -> None:
         child for child in model.children_recursive() if isinstance(child, GeometryGroupCutted)
     ]
     assert model.get_item("P").primitive.surface_area() == pytest.approx(16.0)
+
+
+# -- cutters moved after their definition ------------------------------------
+
+_PLATE_1M = (
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 4, nodes2 = 4);\n"
+)
+
+
+def test_a_box_cutter_moved_after_its_definition_cuts_where_it_was_moved(tmp_path: Path) -> None:
+    # A 0.2 x 0.2 box around the origin, turned and then moved to the middle of
+    # the plate: unmoved it would take 0.01 off the corner instead.
+    model, _ = build(
+        tmp_path,
+        _PLATE_1M + "GEOMETRY K;\nK = SHELL_BOX(point1 = [-0.1, -0.1, -0.5], "
+        "point2 = [0.1, -0.1, -0.5], point3 = [-0.1, 0.1, -0.5], point4 = [-0.1, -0.1, 0.5], "
+        "sense = -1);\n"
+        "K = ROTATE(object_name = K, z_ang = 30.0);\n"
+        "K = TRANSLATE(object_name = K, x_dist = 0.5, y_dist = 0.5);\n"
+        "GEOMETRY X;\nX = P - K;",
+    )
+    area = float(mesh_ops.compute_areas(model.get_cut_group("X").mesh).sum())
+    assert area == pytest.approx(1.0 - 0.2 * 0.2)
+
+
+def test_a_prism_cutter_moved_after_its_definition_cuts_where_it_was_moved(
+    tmp_path: Path,
+) -> None:
+    # Defined far from the plate, so unmoved it would cut nothing.
+    model, _ = build(
+        tmp_path,
+        _PLATE_1M + "GEOMETRY K;\nK = SHELL_TRIANGULAR_PRISM(point1 = [5.0, 5.0, -0.5], "
+        "point2 = [5.2, 5.0, -0.5], point3 = [5.0, 5.2, -0.5], point4 = [5.0, 5.0, 0.5], "
+        "sense = -1);\n"
+        "K = TRANSLATE(object_name = K, x_dist = -4.6, y_dist = -4.6);\n"
+        "GEOMETRY X;\nX = P - K;",
+    )
+    area = float(mesh_ops.compute_areas(model.get_cut_group("X").mesh).sum())
+    assert area == pytest.approx(1.0 - 0.5 * 0.2 * 0.2)

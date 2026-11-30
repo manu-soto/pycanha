@@ -51,8 +51,9 @@ subscript_suffix: "[" expr ("," expr)* "]"
 
 call_stmt: NAME "(" arglist? ")" ";"
 
-// INCLUDE and DEFINE take no trailing semicolon.
-include_stmt: _INCLUDE STRING
+// INCLUDE and DEFINE take no trailing semicolon.  `use_relative_path` makes the
+// path relative to the folder of the last INCLUDE given by an absolute path.
+include_stmt: _INCLUDE USE_RELATIVE_PATH? STRING
 define_stmt: _DEFINE NAME STRING
 delete_stmt: _DELETE dotted_name ("," dotted_name)* ";"
 
@@ -115,6 +116,7 @@ _MODEL_END.6: /END_MODEL(?![A-Za-z_0-9])/i
 
 CONST.5: /CONST(?![A-Za-z_0-9])/i
 _INCLUDE.5: /INCLUDE(?![A-Za-z_0-9])/i
+USE_RELATIVE_PATH.5: /use_relative_path(?![A-Za-z_0-9])/i
 _DEFINE.5: /DEFINE(?![A-Za-z_0-9])/i
 _DELETE.5: /DELETE(?![A-Za-z_0-9])/i
 _IF.5: /IF(?![A-Za-z_0-9])/i
@@ -140,7 +142,10 @@ BOOL.5: /(TRUE|FALSE)(?![A-Za-z_0-9])/i
 STRING: /"[^"]*"/
 COMMENT: /\/\*(\*(?!\/)|[^*])*\*\//
 NUMBER: /\d+(\.\d*)?([eE][+-]?\d+)?|\.\d+([eE][+-]?\d+)?/
-NAME: /[A-Za-z_][A-Za-z_0-9]*/
+// A name may carry the names of the models it was included from, `model:name`,
+// as the models a model includes write theirs.  The colon must be followed by a
+// name at once, so `CASE x: ...` still reads as a case label.
+NAME: /[A-Za-z_][A-Za-z_0-9]*(:[A-Za-z_][A-Za-z_0-9]*)*/
 
 OR_OP: "||"
 AND_OP: "&&"

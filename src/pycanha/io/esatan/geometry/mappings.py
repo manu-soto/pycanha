@@ -746,8 +746,7 @@ def box_faces(axes: BoxAxes) -> list[SolidFace]:
     faces w = 1, v = 0, u = 1, v = 1, u = 0, w = 0, one node sequence across
     all six, each face with its first direction varying fastest.  On the faces
     v = 1, u = 0 and w = 0 one direction runs backwards (-u, -v, -v), which is
-    what keeps every face's surface 1 outward.  Checked against the node
-    positions ESATAN-TMS 2026 writes for meshed boxes, ratios included.
+    what keeps every face's surface 1 outward.
 
     A closed shell has its *inside* as surface 2, so each face is built with its
     edges ordered to put the outward normal on surface 1.
@@ -953,9 +952,9 @@ UNSUPPORTED_CONSTRUCTS: dict[str, str] = {
 #: reason, and separately from the catch-all summary.
 GEOMETRY_ALTERING_PROCEDURES: dict[str, str] = {
     "REMOVE_FACE": (
-        "the face pair is one cell of a meshed face (or the face was not found), which the "
-        "scene tree cannot remove; it stays in place, so the surface keeps area the source "
-        "model does not have"
+        "the face pair is one cell of a meshed face or part of a cut group (or the face was "
+        "not found), which the scene tree cannot remove; it stays in place, so the surface "
+        "keeps area the source model does not have"
     ),
     "RESTORE_FACE": "no face was ever removed here, so there is nothing to restore",
     "RESTORE_FACES": "no face was ever removed here, so there is nothing to restore",
@@ -976,7 +975,7 @@ ACTIVITY: dict[str, tuple[bool, bool]] = {
     "conductive": (False, True),
 }
 
-#: Other activity names ESATAN reads, and the :data:`ACTIVITY` entry each one
+#: Other activity names of the format, and the :data:`ACTIVITY` entry each one
 #: is: "THM_ACTIVE" is a surface that only conducts.
 ACTIVITY_ALIASES: dict[str, str] = {"thm_active": "conductive"}
 
