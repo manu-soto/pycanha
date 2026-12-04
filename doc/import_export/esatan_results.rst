@@ -121,6 +121,16 @@ lookup tables on ``model.tmm.thermal_data.tables``.
 
 Submodels raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
 
+A TMM holds diffusive and boundary thermal nodes and GL and GR conductors.
+One-way (``GF``) conductors, the fluid-loop links ``M`` and ``GP``, fluid nodes
+(``F``, ``J``, ``K``, ``R``, ``H``) with the conductors that reach them, a node
+entity it has no place for and a definition it cannot read are dropped with an
+error diagnostic each; view-factor (``GV``) conductors too when an operations
+block calls ``VFAC``, and with an info record otherwise, since they then carry
+no heat in ESATAN-TMS either. The incident fluxes ``QAI``, ``QEI`` and ``QSI``,
+which do not enter the heat balance, and undefined values (``U``) get a
+warning.
+
 What the file expresses and the model does not hold is reported, never left
 out silently: one :class:`~pycanha.io.diagnostics.Diagnostic` per construct,
 with a stable code (``DECK_...``) and a severity -- ``error`` when the model

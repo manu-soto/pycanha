@@ -186,7 +186,10 @@ EXAMPLES: dict[str, Example] = {
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.5),
     ),
     "GF (one-way fluidic)": Example(_TWO_NODES + "$CONDUCTORS\nGF(1, 2) = 1.0;\n"),
-    "GV (view factor)": Example(_TWO_NODES + "$CONDUCTORS\nGV(1, 2) = 0.5;\n"),
+    "GV (view factor), VFAC called": Example(
+        _TWO_NODES + "$CONDUCTORS\nGV(1, 2) = 0.5;\n$INITIAL\n      CALL VFAC\n"
+    ),
+    "GV (view factor), no VFAC call": Example(_TWO_NODES + "$CONDUCTORS\nGV(1, 2) = 0.5;\n"),
     "M, GP (fluid loop)": Example(_TWO_NODES + "$CONDUCTORS\nM(1, 2) = 0.5;\nGP(1, 2) = 2.0;\n"),
     "unrecognised conductor definition": Example(_TWO_NODES + "$CONDUCTORS\nGX(1, 2) = 0.5;\n"),
     "conductor to a submodel node, GL(SUB:n, m)": Example(

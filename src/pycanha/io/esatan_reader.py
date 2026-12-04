@@ -157,6 +157,23 @@ _ARRAY_1D_RE = re.compile(
     re.DOTALL,
 )
 _TABLE_KEYWORD_RE = re.compile(r"^\s*\$TABLE\b", re.MULTILINE)
+# A fluid node (ESATAN-TMS fluid loops): F, J, K, R or H and its number.
+_FLUID_NODE_HEAD_RE = re.compile(r"([FJKRH])\s*(\d+)\b", re.IGNORECASE)
+# Incident fluxes: node entities that do not enter the heat balance.
+_INCIDENT_FLUXES: Final[frozenset[str]] = frozenset({"QAI", "QEI", "QSI"})
+# Node entities that do not enter the solution of the network (area, optical
+# properties, position).
+_GEOMETRIC_ENTITIES: Final[frozenset[str]] = frozenset({"A", "ALP", "EPS", "FX", "FY", "FZ"})
+# A call of VFAC, which turns GV conductors into GR ones, outside a comment.
+_VFAC_CALL_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*\bCALL\s+VFAC\b", re.MULTILINE)
+_OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
+    "$SUBROUTINES",
+    "$INITIAL",
+    "$EXECUTION",
+    "$VARIABLES1",
+    "$VARIABLES2",
+    "$OUTPUTS",
+)
 
 
 @dataclass(frozen=True)
@@ -263,6 +280,9 @@ class ESATANReader:
         # Best-effort Python translation of the imperative blocks, keyed by
         # block keyword (e.g. "$INITIAL"); emitted to <basename>.py on request.
         self._translated_blocks: dict[str, list[str]] = {}
+        # Fluid nodes met in $NODES: not in the model, so neither are the
+        # conductors that reach them.
+        self._fluid_nodes: set[int] = set()
 
     # --------------------------------------------------- public accessors
 
@@ -733,7 +753,10 @@ class ESATANReader:
 
         ``conductor_type`` filters which conductor kinds to ingest.  Pass a
         single string (``"GL"``, ``"GR"``) or a sequence (``("GL", "GR")``).
-        Conductors of types not listed are silently dropped.
+        A conductor it leaves out gets an info diagnostic.  One the model
+        cannot hold -- GF, GV, M, GP, one to a fluid node, a definition that
+        cannot be read -- gets an error (a GV is only info when no operations
+        block calls VFAC, as it then carries no heat in ESATAN-TMS either).
         """
         if isinstance(conductor_type, str):
             wanted = {conductor_type.upper()}
@@ -869,6 +892,16 @@ class ESATANReader:
             return
         head_match = _NODE_HEAD_RE.match(text)
         if head_match is None:
+            fluid = _FLUID_NODE_HEAD_RE.match(text)
+            if fluid is not None:
+                number = int(fluid.group(2))
+                self._fluid_nodes.add(number)
+                self._diagnostics.error(
+                    "DECK_FLUID_NODE",
+                    f"{fluid.group(1)}{number}: fluid nodes are not supported; dropped, with "
+                    "the conductors that reach it",
+                )
+                return
             self._diagnostics.error(
                 "DECK_NODE_NOT_READ", f"$NODES: cannot parse node head in {text[:60]!r}; skipped"
             )
@@ -898,7 +931,18 @@ class ESATANReader:
             node.type = pcc.NodeType.BOUNDARY
 
         for attr_name, expr in _node_entity_assignments(node_num, rest, self._diagnostics):
+            if attr_name in _INCIDENT_FLUXES:
+                self._diagnostics.warning(
+                    "DECK_INCIDENT_FLUX",
+                    f"{attr_name}{node_num}: incident fluxes have no place in the model "
+                    "(they do not enter the heat balance); dropped",
+                )
+                continue
             if attr_name not in ESATAN_NODE_ATTRS:
+                self._diagnostics.error(
+                    "DECK_UNKNOWN_ENTITY",
+                    f"{attr_name}{node_num}: not a thermal-node entity the model holds; dropped",
+                )
                 continue
             python_attr = ESATAN_NODE_ATTRS[attr_name]
             value = self._resolve_node_attribute_value(node_num, attr_name, expr)
@@ -924,6 +968,19 @@ class ESATANReader:
         applied.
         """
         clean = sanitise_d_notation(expr).strip().rstrip(";").strip()
+        if clean.upper() == "U":
+            # ESATAN-TMS's undefined value: the entity keeps its default here.
+            # Area, optical and position entities do not enter the network's
+            # solution (an info record); the others do (a warning).
+            report = (
+                self._diagnostics.info
+                if attr_name in _GEOMETRIC_ENTITIES
+                else self._diagnostics.warning
+            )
+            report(
+                "DECK_UNDEFINED_VALUE", f"{attr_name}{node_num} = U (undefined): left at default"
+            )
+            return None
         try:
             return esatan_float(clean)
         except ValueError:
@@ -954,14 +1011,7 @@ class ESATANReader:
         gl_match = _GL_RE.match(text)
         gr_match = _GR_RE.match(text)
         if gl_match is None and gr_match is None:
-            other = _OTHER_COND_RE.match(text)
-            if other is not None:
-                kind = other.group(1).upper()
-                if kind in wanted:
-                    self._diagnostics.error(
-                        "DECK_CONDUCTOR_NOT_READ",
-                        f"$CONDUCTORS: unsupported syntax {text[:60]!r}; skipped",
-                    )
+            self._report_unread_conductor(text)
             return
 
         if gl_match is not None:
@@ -981,7 +1031,14 @@ class ESATANReader:
         else:
             return
 
+        label = f"{kind}({n1},{n2})"
         if kind not in wanted:
+            self._diagnostics.info(
+                "DECK_CONDUCTOR_TYPE_FILTER", f"{label}: left out by conductor_type"
+            )
+            return
+        if n1 in self._fluid_nodes or n2 in self._fluid_nodes:
+            self._diagnostics.error("DECK_FLUID_NODE", f"{label}: reaches a fluid node; dropped")
             return
 
         # Fast path: pure number or constant arithmetic -> set value directly.
@@ -995,6 +1052,47 @@ class ESATANReader:
                 value = None
 
         self._add_conductor(kind, n1, n2, clean_expr, value)
+
+    def _report_unread_conductor(self, text: str) -> None:
+        """Report a ``$CONDUCTORS`` definition that is not a GL or GR of two node numbers."""
+        label = text.split("=", 1)[0].strip()[:40]
+        other = _OTHER_COND_RE.match(text)
+        kind = other.group(1).upper() if other is not None else ""
+        if kind == "GF":
+            self._diagnostics.error(
+                "DECK_GF_CONDUCTOR", f"{label}: one-way (fluidic) conductors are not supported"
+            )
+        elif kind == "GV" and self._vfac_called():
+            self._diagnostics.error(
+                "DECK_GV_CONDUCTOR",
+                f"{label}: view-factor conductors are not supported (VFAC derives radiative "
+                "conductors from them)",
+            )
+        elif kind == "GV":
+            self._diagnostics.info(
+                "DECK_GV_NO_VFAC",
+                f"{label}: no operations block calls VFAC, so it carries no heat; dropped",
+            )
+        elif kind in ("M", "GP"):
+            self._diagnostics.error(
+                "DECK_FLUID_CONDUCTOR", f"{label}: fluid networks are not supported"
+            )
+        elif kind:
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_NOT_READ",
+                f"{label}: the node pair is not two node numbers (submodel references are "
+                "not supported)",
+            )
+        else:
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_NOT_READ", f"{label}: not a conductor definition"
+            )
+
+    def _vfac_called(self) -> bool:
+        """Whether an operations block of the file calls VFAC."""
+        return any(
+            _VFAC_CALL_RE.search(self._block_texts.get(block, "")) for block in _OPERATIONS_BLOCKS
+        )
 
     def _add_conductor(
         self,
