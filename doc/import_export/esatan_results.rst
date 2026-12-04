@@ -148,3 +148,35 @@ Four accessors expose what the last parse produced: ``reader.locals``,
 ``reader.arrays``, ``reader.block_texts``, holding the raw text of every block
 found, and ``reader.diagnostics``. A reader forgets what an earlier file left
 when it parses the next one.
+
+
+Analysis-file construct coverage
+--------------------------------
+
+The table lists the constructs of an analysis file, what the reader does with
+each and the code of the diagnostic that reports it. It is generated from
+:mod:`pycanha.io.esatan.deck_coverage` when this page is built, and the test
+suite reads a small deck for every row to check that the reader does what the
+row says.
+
+``supported``
+   Read with the meaning it has in ESATAN-TMS.
+
+``lossy``
+   Read, but part of it is dropped, and a diagnostic says so.
+
+``dropped``
+   Skipped with a diagnostic. The model loads without it.
+
+``unsupported``
+   Refused. The read stops with an error.
+
+``ignored``
+   Skipped, or read with another meaning, without a diagnostic. These rows are
+   known gaps.
+
+.. csv-table:: ESATAN-TMS analysis-file constructs
+   :file: esatan-deck-coverage.csv
+   :header-rows: 1
+   :widths: 26 12 11 18 33
+   :class: longtable

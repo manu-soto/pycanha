@@ -1,0 +1,251 @@
+"""What the ``.d`` reader does with every construct of an ESATAN analysis file.
+
+This is the inventory behind the analysis-file coverage table in the
+documentation, which is regenerated from here on every docs build.
+
+The statuses are written by hand, so they are checked rather than trusted:
+:mod:`tests.io.esatan.test_deck_coverage_table` reads a small deck for every
+row and fails when the reader and the row disagree -- a construct called
+supported that draws a warning, one called dropped that is skipped without the
+diagnostic the row names, one called unsupported that does not stop the read.
+A change in the reader therefore changes its row, or the suite goes red.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+__all__ = ["COLUMNS", "STATUSES", "Row", "rows", "to_csv"]
+
+COLUMNS = ("construct", "block", "pycanha_status", "code", "note")
+
+#: What the reader does with a construct.
+#:
+#: ``supported``   -- read with the meaning it has in ESATAN-TMS
+#: ``lossy``       -- read, but part of it is dropped, and a diagnostic says so
+#: ``dropped``     -- skipped with a diagnostic; the model loads without it
+#: ``unsupported`` -- refused: the read stops with an error
+#: ``ignored``     -- skipped, or read with another meaning, without a diagnostic
+STATUSES = ("supported", "lossy", "dropped", "unsupported", "ignored")
+
+
+@dataclass(frozen=True)
+class Row:
+    """One construct's disposition, and the diagnostic code that reports it."""
+
+    construct: str
+    block: str
+    pycanha_status: str
+    code: str = ""
+    note: str = ""
+
+    def as_dict(self) -> dict[str, str]:
+        return {column: getattr(self, column) for column in COLUMNS}
+
+
+_ROWS: tuple[Row, ...] = (
+    # -- model header and file structure
+    Row("$MODEL name", "header", "supported", note="names the thermal model"),
+    Row(
+        "$MODEL ..., TEMP = unit",
+        "header",
+        "dropped",
+        "DECK_MODEL_OPTION",
+        "the unit of the literal temperatures of $NODES is not applied",
+    ),
+    Row(
+        "$MODEL ..., ACDFILE",
+        "header",
+        "dropped",
+        "DECK_MODEL_OPTION",
+        "the analysis case definition file is not read",
+    ),
+    Row("second $MODEL (submodel)", "header", "unsupported", note="submodels are not supported"),
+    Row(
+        "$ELEMENT / $EXTERNAL / $REPEAT / $VIRTUAL",
+        "header",
+        "unsupported",
+        note="a model copied from another one",
+    ),
+    Row("$INCLUDE", "any", "supported", note="commented-out includes are not opened"),
+    Row("unknown $keyword", "any", "ignored", note="read as part of the block before it"),
+    # -- $LOCALS and $CONSTANTS
+    Row("$LOCALS", "$LOCALS", "supported", note="substituted as text into the data blocks"),
+    Row(
+        "$REAL / $INTEGER / $CHARACTER constants",
+        "$CONSTANTS",
+        "supported",
+        note="stored as parameters; an expression is folded to its value",
+    ),
+    Row(
+        "$CONTROL constants",
+        "$CONSTANTS",
+        "ignored",
+        note="stored as parameters; TABS, STEFAN and the solver settings are not applied",
+    ),
+    Row(
+        "repeated $CONSTANTS or $ARRAYS block",
+        "$CONSTANTS, $ARRAYS",
+        "ignored",
+        note="only the last block of each kind is read",
+    ),
+    Row(
+        "repeated $LOCALS, $NODES, $ALIAS, $CONDUCTORS or $EVENTS block",
+        "any",
+        "ignored",
+        note="only the last block of each kind is read",
+    ),
+    Row(
+        "$ALIAS",
+        "$ALIAS",
+        "dropped",
+        "DECK_NODE_NOT_READ",
+        "not a known block: read as part of the block before it",
+    ),
+    # -- data-block arithmetic
+    Row(
+        "arithmetic of literals, 1 / 2 * 10.0",
+        "data blocks",
+        "supported",
+        note="real arithmetic, as ESATAN-TMS's preprocessor folds it (5.0)",
+    ),
+    Row(
+        "INTEGER constant in an expression, NI / 2 * 1.0",
+        "$NODES, $CONDUCTORS",
+        "dropped",
+        "DECK_FORMULA_NOT_BUILT",
+        "the core's formulas take no integer parameter",
+    ),
+    Row(
+        "TABS or STEFAN in an expression",
+        "$NODES, $CONDUCTORS",
+        "dropped",
+        "DECK_FORMULA_NOT_BUILT",
+        "unknown unless $CONTROL sets them",
+    ),
+    # -- $NODES
+    Row("D and B nodes", "$NODES", "supported", note="entities by name or by position"),
+    Row(
+        "node temperature T",
+        "$NODES",
+        "ignored",
+        note="stored as written (degC by default) where pycanha expects kelvin",
+    ),
+    Row(
+        "unit designator on a literal, 72.5[K]",
+        "data blocks",
+        "dropped",
+        "DECK_FORMULA_NOT_BUILT",
+        "the value is not read",
+    ),
+    Row("QAI / QEI / QSI", "$NODES", "ignored", note="skipped"),
+    Row("unknown node entity", "$NODES", "ignored", note="skipped"),
+    Row("inactive X nodes", "$NODES", "dropped", "DECK_INACTIVE_NODE", "their conductors stay"),
+    Row("fluid nodes F, J, K, R, H", "$NODES", "dropped", "DECK_NODE_NOT_READ"),
+    Row("supernode (= SUB:n + ...)", "$NODES", "dropped", "DECK_SUBMODEL_REFERENCE"),
+    Row("FOR ... DO loop", "$NODES, $CONDUCTORS", "dropped", "DECK_NODE_NOT_READ"),
+    Row(
+        "undefined value U",
+        "data blocks",
+        "dropped",
+        "DECK_FORMULA_NOT_BUILT",
+        "the entity keeps its default",
+    ),
+    Row(
+        "expression of constants and node entities",
+        "$NODES, $CONDUCTORS",
+        "supported",
+        note="a formula of the core; A, ALP, EPS, FX, FY, FZ enter by value",
+    ),
+    Row(
+        "interpolation and other intrinsic functions",
+        "$NODES, $CONDUCTORS",
+        "dropped",
+        "DECK_FORMULA_NOT_BUILT",
+        "no formula is attached; the entity keeps its other value",
+    ),
+    # -- $CONDUCTORS
+    Row("GL, GR", "$CONDUCTORS", "supported"),
+    Row(
+        "parallel conductors",
+        "$CONDUCTORS",
+        "supported",
+        "DECK_PARALLEL_CONDUCTORS",
+        "added into one coupling (an info record)",
+    ),
+    Row("GF (one-way fluidic)", "$CONDUCTORS", "ignored", note="skipped"),
+    Row("GV (view factor)", "$CONDUCTORS", "ignored", note="skipped"),
+    Row("M, GP (fluid loop)", "$CONDUCTORS", "ignored", note="skipped"),
+    Row("unrecognised conductor definition", "$CONDUCTORS", "ignored", note="skipped"),
+    Row(
+        "conductor to a submodel node, GL(SUB:n, m)",
+        "$CONDUCTORS",
+        "dropped",
+        "DECK_CONDUCTOR_NOT_READ",
+        "submodels are not supported",
+    ),
+    # -- $ARRAYS
+    Row(
+        "two-dimensional real array",
+        "$ARRAYS",
+        "supported",
+        note="also registered as a lookup table",
+    ),
+    Row("one-dimensional array", "$ARRAYS", "dropped", "DECK_ARRAY_NOT_READ"),
+    Row("character array", "$ARRAYS", "dropped", "DECK_ARRAY_NOT_READ"),
+    Row("/SIZE = n/", "$ARRAYS", "ignored", note="the array is skipped"),
+    Row(
+        "unit designators on an array, (2, n)[K, .]",
+        "$ARRAYS",
+        "ignored",
+        note="the array is skipped",
+    ),
+    Row("$TABLE", "$ARRAYS", "dropped", "DECK_ARRAY_NOT_READ"),
+    Row("/DEFERRED/ array", "$ARRAYS", "ignored", note="the array is skipped"),
+    Row(
+        "array element in an expression, KVEC(2)",
+        "$NODES, $CONDUCTORS",
+        "dropped",
+        "DECK_FORMULA_NOT_BUILT",
+        "no formula is attached",
+    ),
+    # -- operations blocks
+    Row("$EVENTS", "$EVENTS", "dropped", "DECK_BLOCK_NOT_APPLIED", "stored as text"),
+    Row(
+        "$INITIAL",
+        "$INITIAL",
+        "dropped",
+        "DECK_OPERATIONS_NOT_APPLIED",
+        "translated to a Python sketch, not applied",
+    ),
+    Row(
+        "$EXECUTION, $VARIABLES1, $VARIABLES2, $SUBROUTINES",
+        "operations",
+        "dropped",
+        "DECK_OPERATIONS_NOT_APPLIED",
+        "translated to a Python sketch, not applied",
+    ),
+    Row("$OUTPUTS", "$OUTPUTS", "dropped", "DECK_BLOCK_NOT_APPLIED", "stored as text"),
+)
+
+
+def rows() -> list[Row]:
+    """Every construct, in the order the table presents them."""
+    return list(_ROWS)
+
+
+def to_csv(table: Iterable[Row], columns: Sequence[str] = COLUMNS) -> str:
+    """Render the inventory as CSV, which is what the documentation renders."""
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(columns), lineterminator="\n")
+    writer.writeheader()
+    for row in table:
+        full = row.as_dict()
+        writer.writerow({column: full[column] for column in columns})
+    return buffer.getvalue()

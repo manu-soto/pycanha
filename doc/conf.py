@@ -14,6 +14,7 @@ import pyvista
 from pyvista.plotting.utilities.sphinx_gallery import DynamicScraper
 
 import pycanha as pc
+from pycanha.io.esatan import deck_coverage
 from pycanha.io.esatan.geometry import coverage
 
 # -- Logging during the build ------------------------------------------------
@@ -253,4 +254,16 @@ def _write_esatan_coverage() -> None:
     target.write_text(coverage.to_csv(coverage.rows(fixtures)), encoding="utf-8")
 
 
+def _write_esatan_deck_coverage() -> None:
+    """Regenerate the table of what the ``.d`` reader does with each construct.
+
+    Written on every build for the same reason as the geometry table; its rows
+    are checked against the reader by ``tests/io/esatan/test_deck_coverage_table.py``.
+    """
+    here = Path(__file__).resolve().parent
+    target = here / "import_export" / "esatan-deck-coverage.csv"
+    target.write_text(deck_coverage.to_csv(deck_coverage.rows()), encoding="utf-8")
+
+
 _write_esatan_coverage()
+_write_esatan_deck_coverage()
