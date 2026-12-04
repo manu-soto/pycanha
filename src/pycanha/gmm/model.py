@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from .nongeometric import NonGeometricNode
+
 
 def _item_node_numbers(item: pcc.gmm.GeometryItem) -> list[int]:
     """All tmm node numbers referenced by an item's ThermalMesh (both sides)."""
@@ -101,6 +103,18 @@ class GeometryModel(pcc.gmm.GeometryModel):
         self.default_mesh_options = pcc.gmm.MeshOptions(
             deviation_tolerance=DEFAULT_DEVIATION_TOLERANCE
         )
+
+    @property
+    def non_geometric_nodes(self) -> list[NonGeometricNode]:
+        """Thermal nodes with no geometry, held beside the scene tree.
+
+        The conduction build (``build_tmm_from_gmm``) adds each one to the
+        network with its capacity and position and no area.
+        """
+        # Kept in the instance dict and created on first use, so the list is
+        # there however the model was constructed.
+        nodes: list[NonGeometricNode] = self.__dict__.setdefault("_non_geometric_nodes", [])
+        return nodes
 
     # ── import / export ───────────────────────────────────────────────────
     @property

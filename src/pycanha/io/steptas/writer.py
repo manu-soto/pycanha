@@ -771,6 +771,14 @@ def write_steptas_from(
     )
     model_name = name or model.name or target.stem or "MODEL"
     lines = _Writer(model, diagnostics, model_name).run()
+    nodes = getattr(model, "non_geometric_nodes", ())
+    if nodes:
+        diagnostics.unsupported(
+            "TAS_WRITE_NON_GEOMETRIC_NODE",
+            f"{len(nodes)} node(s) without geometry were not written: "
+            + ", ".join(node.name for node in nodes[:5])
+            + (" ..." if len(nodes) > 5 else ""),
+        )
     write_part21(target, header=_header(model_name), data=lines)
     diagnostics.report()
     return diagnostics

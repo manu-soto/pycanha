@@ -49,6 +49,12 @@ Groups and items
    :inherited-members: pycanha_core.gmm.GeometryGroupCutted
    :exclude-members: __dict__, __weakref__, __module__
 
+Nodes without geometry
+----------------------
+
+.. autoclass:: NonGeometricNode
+   :members:
+
 Primitives
 ----------
 

@@ -24,6 +24,7 @@ import pycanha_core as pcc
 from . import mesh, ops
 from .materials import BulkMaterial, Color, OpticalMaterial
 from .model import GeometryModel
+from .nongeometric import NonGeometricNode
 from .primitives import (
     Cone,
     Cube,
@@ -78,6 +79,7 @@ __all__ = [
     "GeometryItem",
     "GeometryModel",
     "MeshOptions",
+    "NonGeometricNode",
     "OpticalMaterial",
     "Paraboloid",
     "Quadrilateral",
