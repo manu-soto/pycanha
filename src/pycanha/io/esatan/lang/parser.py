@@ -21,6 +21,7 @@ and a source excerpt.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from functools import lru_cache
 from importlib import resources
@@ -35,7 +36,7 @@ from ..includes import IncludeResolver
 from . import ast
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from .diagnostics import DiagnosticCollector
 
@@ -530,32 +531,58 @@ def parse_file(
         resolver.set_root_includes(
             statement.path for statement in parsed.statements if isinstance(statement, ast.Include)
         )
-    statements: list[ast.Statement] = []
-    for statement in parsed.statements:
-        statements.append(statement)
-        if not isinstance(statement, ast.Include):
-            continue
-        target = resolver.resolve(
-            statement.path,
-            resolved,
-            line=statement.line,
-            use_relative_path=statement.use_relative_path,
-        )
-        if target in _seen or target == resolved:
-            msg = f"{statement.source}:{statement.line}: include cycle at {statement.path!r}"
-            raise EsatanParseError(msg)
-        included = parse_file(
-            target, collector=collector, resolver=resolver, _seen=_seen | {resolved}
-        )
-        statements.extend(included.statements)
+
+    def splice(body: Iterable[ast.Statement]) -> tuple[ast.Statement, ...]:
+        """*body* with every INCLUDE followed by the statements it brings in.
+
+        An INCLUDE inside a construct is spliced into that construct's body, so
+        that it is read only when its branch runs, as the source format does.
+        """
+        statements: list[ast.Statement] = []
+        for statement in body:
+            statements.append(_with_spliced_bodies(statement, splice))
+            if not isinstance(statement, ast.Include):
+                continue
+            target = resolver.resolve(
+                statement.path,
+                resolved,
+                line=statement.line,
+                use_relative_path=statement.use_relative_path,
+            )
+            if target in _seen or target == resolved:
+                msg = f"{statement.source}:{statement.line}: include cycle at {statement.path!r}"
+                raise EsatanParseError(msg)
+            included = parse_file(
+                target, collector=collector, resolver=resolver, _seen=_seen | {resolved}
+            )
+            statements.extend(included.statements)
+        return tuple(statements)
+
     return ast.ModelFile(
         parsed.name,
         parsed.markers,
-        tuple(statements),
+        splice(parsed.statements),
         line=parsed.line,
         end_line=parsed.end_line,
         source=parsed.source,
     )
+
+
+def _with_spliced_bodies(
+    statement: ast.Statement,
+    splice: Callable[[Iterable[ast.Statement]], tuple[ast.Statement, ...]],
+) -> ast.Statement:
+    """*statement* with *splice* applied to every statement list it holds."""
+    if isinstance(statement, ast.IfBlock):
+        return dataclasses.replace(
+            statement, body=splice(statement.body), orelse=splice(statement.orelse)
+        )
+    if isinstance(statement, ast.ForBlock | ast.WhileBlock | ast.RepeatBlock):
+        return dataclasses.replace(statement, body=splice(statement.body))
+    if isinstance(statement, ast.SwitchBlock):
+        cases = tuple(dataclasses.replace(case, body=splice(case.body)) for case in statement.cases)
+        return dataclasses.replace(statement, cases=cases)
+    return statement
 
 
 def _blank_stray_comment_ends(text: str) -> tuple[str, list[int]]:
