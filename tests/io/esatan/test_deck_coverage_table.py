@@ -215,6 +215,10 @@ EXAMPLES: dict[str, Example] = {
         "$NODES\nD1 = 'a', T = 20.0, C = 1.0, QI = 1.0E-3 * TABS;\n",
         probe=lambda tm, _r: tm.tmm.nodes.get_qi(1) == pytest.approx(0.27315),
     ),
+    "node label": Example(
+        "$NODES\nD1 = 'PANEL''S TOP', T = 20.0;\nX2 = 'OFF', T = 0.0;\nD3, 1.0;\n",
+        probe=lambda _tm, r: r.node_labels == {1: "PANEL'S TOP", 2: "OFF"},
+    ),
     "D and B nodes": Example(
         "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\nB2 = 'b', 30.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.get_type(2) == pc.NodeType.BOUNDARY,

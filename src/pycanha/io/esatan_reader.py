@@ -389,6 +389,8 @@ class ESATANReader:
         self._control: dict[str, float | int | str] = {}
         # Whether a radiative conductor was read.
         self._radiative_read = False
+        # Node labels of $NODES: node number -> label.
+        self._node_labels: dict[int, str] = {}
 
     # --------------------------------------------------- public accessors
 
@@ -420,6 +422,15 @@ class ESATANReader:
         entries on ``tm.thermal_data.tables``.
         """
         return dict(self._arrays)
+
+    @property
+    def node_labels(self) -> dict[int, str]:
+        """The label of every node of ``$NODES`` that has one, by node number.
+
+        ESATAN-TMS uses labels to name nodes in its outputs and to select
+        them in group strings; the model has no place for them.
+        """
+        return dict(self._node_labels)
 
     @property
     def tables(self) -> dict[str, deck_arrays.DeckTable]:
@@ -1790,6 +1801,8 @@ class ESATANReader:
         node = pcc.tmm.Node(node_num)
         if prefix == "B":
             node.type = pcc.NodeType.BOUNDARY
+        if head_match.group(3) is not None:
+            self._node_labels[node_num] = head_match.group(3).replace("''", "'")
 
         pending = len(self._pending_formulas)
         self._read_node_entities(node, rest)

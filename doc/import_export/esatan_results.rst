@@ -227,6 +227,8 @@ no heat in ESATAN-TMS either. The incident fluxes ``QAI``, ``QEI`` and ``QSI``,
 which do not enter the heat balance, and undefined values (``U``) get a
 warning.
 
+Node labels are kept on ``reader.node_labels``, by node number.
+
 Inactive (``X``) nodes are kept aside, outside the network, as ESATAN-TMS leaves
 them out of its solution: ``reader.inactive_nodes`` holds them with their
 entities, ``reader.inactive_conductors`` the conductors that reach them. An

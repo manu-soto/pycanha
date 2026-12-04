@@ -247,6 +247,7 @@ _ROWS: tuple[Row, ...] = (
     ),
     # -- $NODES
     Row("D and B nodes", "$NODES", "supported", note="entities by name or by position"),
+    Row("node label", "$NODES", "supported", note="on reader.node_labels"),
     Row(
         "node temperature T",
         "$NODES",
