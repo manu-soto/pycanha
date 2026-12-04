@@ -187,6 +187,16 @@ yet, and an info diagnostic (``DECK_LITERAL_INTEGER_DIVISION``) says so. A
 definition may run over several lines. The arithmetic lives in
 :mod:`pycanha.io.esatan.fortran`.
 
+The control constants of ``$CONTROL`` are kept on ``reader.control_constants``,
+and those with a counterpart in pycanha's solvers on ``reader.solver_settings``
+(``RELXCA``, ``NLOOP``, ``TIMEO``, ``TIMEND``, ``DTIMEI``, ``OUTINT``, ``TABS``
+and ``STEFAN``, the last two with the defaults of ESATAN-TMS when the file does
+not set them), for the caller to apply: none is applied to a solver. The others
+get a warning. ESATAN-TMS's Stefan-Boltzmann constant, the file's or its
+default 5.6686E-8, is not pycanha's: a model with radiative conductors gets a
+warning, and ``reader.solver_settings.stefan_scale()`` is the factor by which to
+multiply them to exchange as the file does.
+
 When the ``$MODEL`` line names ``ACDFILE``, the analysis case definition file
 beside the deck (``<MODEL>.acd``, an HDF5 file) is read for its static
 radiative results, as ESATAN-TMS combines them with the deck: its radiative

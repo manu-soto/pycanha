@@ -223,6 +223,8 @@ _GEOMETRIC_ENTITIES: Final[frozenset[str]] = frozenset({"A", "ALP", "EPS", "FX",
 _VFAC_CALL_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*\bCALL\s+VFAC\b", re.MULTILINE)
 # An assignment to TABS in an operations block (a comment line excluded).
 _OPERATIONS_TABS_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bTABS\s*=", re.MULTILINE)
+# An assignment to STEFAN in an operations block (a comment line excluded).
+_OPERATIONS_STEFAN_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bSTEFAN\s*=", re.MULTILINE)
 # A node temperature read in an expression (``T12``), not part of a longer name.
 _NODE_T_REF_RE = re.compile(r"(?<![A-Za-z0-9_.:])T(\d+)\b")
 # ``TEMP = unit`` on the $MODEL line.
@@ -236,6 +238,8 @@ _CONTROL_TABS_RE = re.compile(r"^\s*\$CONTROL\b[^$]*?\bTABS\s*=", re.MULTILINE |
 _ARRAY_ELEMENT_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_]\w*)\s*\(([^()]*)\)")
 # How deep an element may be nested in the index of another one.
 _MAX_ELEMENT_NESTING: Final[int] = 8
+# A STEFAN within this relative difference of pycanha's is the same one.
+_STEFAN_REL_TOL: Final[float] = 1e-9
 # A name of :data:`control.DEFAULTS` read in an expression.
 _CONTROL_REF_RE = re.compile(r"\b(TABS|STEFAN)\b")
 _OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
@@ -381,6 +385,10 @@ class ESATANReader:
         self._designator_tabs_reported = False
         # Whether the $MODEL line announces an analysis case definition file.
         self._acd_announced = False
+        # $CONTROL constants of $CONSTANTS, by name.
+        self._control: dict[str, float | int | str] = {}
+        # Whether a radiative conductor was read.
+        self._radiative_read = False
 
     # --------------------------------------------------- public accessors
 
@@ -682,6 +690,7 @@ class ESATANReader:
         self._check_designator_order(body)
         if self._acd_announced:
             self._read_model_acd(path, self._tmm.name)
+        self._report_control_constants()
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
@@ -711,6 +720,61 @@ class ESATANReader:
             emit_script(target, path.stem, self._translated_blocks)
         self._diagnostics.report()
         return self._diagnostics
+
+    def _report_control_constants(self) -> None:
+        """Say what becomes of the control constants: none is applied to a solver.
+
+        TABS is applied when the temperatures are read.  The others with a
+        counterpart in pycanha's solvers are on :attr:`solver_settings`; the
+        rest are only stored.  STEFAN, the file's or ESATAN-TMS's default,
+        differs from pycanha's constant: a model with radiative conductors
+        gets a warning with the factor that reproduces the file.
+        """
+        settings = self.solver_settings
+        unmapped = sorted(settings.others)
+        if unmapped:
+            self._diagnostics.warning(
+                "DECK_CONTROL_NOT_APPLIED",
+                f"$CONTROL {', '.join(unmapped)}: no counterpart in pycanha's solvers; stored "
+                "as parameters, not applied",
+            )
+        mapped = sorted(set(self._control) & set(control.CONTROL_NAMES) - {"TABS"})
+        if mapped:
+            self._diagnostics.info(
+                "DECK_SOLVER_SETTINGS",
+                f"$CONTROL {', '.join(mapped)}: on reader.solver_settings, not applied to a solver",
+            )
+        scale = settings.stefan_scale()
+        if self._radiative_read and abs(scale - 1.0) > _STEFAN_REL_TOL:
+            origin = "the file's" if "STEFAN" in self._control else "ESATAN-TMS's default"
+            assigned = [
+                block
+                for block in _OPERATIONS_BLOCKS
+                if _OPERATIONS_STEFAN_RE.search(self._block_texts.get(block, ""))
+            ]
+            later = (
+                f"; {', '.join(assigned)} assigns another, which is not applied" if assigned else ""
+            )
+            self._diagnostics.warning(
+                "DECK_STEFAN",
+                f"STEFAN = {settings.stefan!r} ({origin}{later}) is not pycanha's "
+                f"Stefan-Boltzmann constant {control.PYCANHA_STEFAN!r}: multiply the radiative "
+                f"conductors by {scale!r} to exchange as the file does "
+                "(reader.solver_settings.stefan_scale())",
+            )
+
+    @property
+    def control_constants(self) -> dict[str, float | int | str]:
+        """The control constants of ``$CONTROL``, by name."""
+        return dict(self._control)
+
+    @property
+    def solver_settings(self) -> control.SolverSettings:
+        """The control constants that have a counterpart in pycanha's solvers.
+
+        Not applied to any solver: see :class:`~pycanha.io.esatan.control.SolverSettings`.
+        """
+        return control.SolverSettings.from_constants(self._control)
 
     def _read_model_acd(self, deck: Path, model: str) -> None:
         """Read the analysis case definition file that ``$MODEL ..., ACDFILE`` announces."""
@@ -1156,11 +1220,18 @@ class ESATANReader:
                         continue
                     params.add_parameter(name, string)
                     continue
+                if type_name == "CONTROL" and _character_literal(expr) is not None:
+                    # A character control (HEADER, FORMAT...): kept, not applied.
+                    self._control[name] = expr
+                    params.add_parameter(name, _character_literal(expr))
+                    continue
                 value = self._safe_constant_value(name, expr)
                 if value is None:
                     continue
-                if type_name == "CONTROL" and name.upper() == "TABS" and not params.contains(name):
-                    self._set_tabs(float(value))
+                if type_name == "CONTROL" and not params.contains(name):
+                    self._control[name] = value
+                    if name.upper() == "TABS":
+                        self._set_tabs(float(value))
                 if kind == "INTEGER":
                     params.add_parameter(name, int(value))
                 else:
@@ -2046,6 +2117,7 @@ class ESATANReader:
         if kind == "GL":
             self._tmm.conductive_couplings.add_coupling(n1, n2, value)
         else:
+            self._radiative_read = True
             self._tmm.radiative_couplings.add_coupling(n1, n2, value)
 
     def _apply_pending_formulas(self) -> None:

@@ -187,11 +187,16 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "$CONTROL constants",
         "$CONSTANTS",
-        "ignored",
-        note=(
-            "stored as parameters; TABS gives the unit of the temperatures, STEFAN and the "
-            "solver settings are not applied"
-        ),
+        "dropped",
+        "DECK_CONTROL_NOT_APPLIED",
+        "those without a counterpart in pycanha (ARITH, DTMIN, HEADER...): stored, a warning",
+    ),
+    Row(
+        "solver control constants: RELXCA, NLOOP, TIMEO, TIMEND, DTIMEI, OUTINT",
+        "$CONSTANTS",
+        "supported",
+        "DECK_SOLVER_SETTINGS",
+        "on reader.solver_settings for the caller to apply (an info record)",
     ),
     Row(
         "repeated $CONSTANTS or $ARRAYS block",
@@ -328,6 +333,13 @@ _ROWS: tuple[Row, ...] = (
     ),
     # -- $CONDUCTORS
     Row("GL, GR", "$CONDUCTORS", "supported"),
+    Row(
+        "STEFAN other than pycanha's constant, the default included",
+        "$CONSTANTS",
+        "lossy",
+        "DECK_STEFAN",
+        "the GR are read as written; reader.solver_settings.stefan_scale() gives the factor",
+    ),
     Row(
         "parallel conductors",
         "$CONDUCTORS",

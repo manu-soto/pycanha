@@ -122,6 +122,7 @@ def test_static_results_are_read(tmp_path: Path) -> None:
         "DECK_ACD_READ",
         "DECK_ACD_REPLACES",
         "DECK_PARALLEL_CONDUCTORS",
+        "DECK_STEFAN",
     }
 
 
@@ -145,7 +146,7 @@ def test_a_file_with_more_is_not_used_at_all(tmp_path: Path, variant: dict[str, 
     arguments: dict[str, Any] = {"pairs": _PAIRS, "gr": _GR, **variant}
     _write_acd(tmp_path / "PROBE_CASE.acd", **arguments)
     tm, _, diagnostics = _read_deck(tmp_path)
-    assert diagnostics.codes() == {"DECK_ACD_NOT_READ"}
+    assert diagnostics.codes() == {"DECK_ACD_NOT_READ", "DECK_STEFAN"}
     # Nothing of it: the deck's values stand.
     assert tm.tmm.nodes.get_qs(1) == pytest.approx(7.0)
     assert tm.tmm.radiative_couplings.get_coupling_value(1, 99) == pytest.approx(0.05)
@@ -161,7 +162,7 @@ def test_a_strict_reader_raises(tmp_path: Path) -> None:
 
 def test_a_missing_file_is_reported(tmp_path: Path) -> None:
     tm, _, diagnostics = _read_deck(tmp_path)
-    assert diagnostics.codes() == {"DECK_ACD_MISSING"}
+    assert diagnostics.codes() == {"DECK_ACD_MISSING", "DECK_STEFAN"}
     assert tm.tmm.nodes.get_qs(1) == pytest.approx(7.0)
 
 

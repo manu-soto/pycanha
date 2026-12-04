@@ -58,8 +58,10 @@ def test_integer_constants_are_folded_into_node_and_conductor_expressions(
     assert tm.tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(1.0)
     # A REAL constant divides as a real.
     assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == pytest.approx(1.5)
-    assert diagnostics.codes() == {"DECK_INTEGER_FOLDED"}
-    assert {d.severity for d in diagnostics} == {Severity.INFO}
+    # The GR draws the note on pycanha's Stefan-Boltzmann constant.
+    assert diagnostics.codes() == {"DECK_INTEGER_FOLDED", "DECK_STEFAN"}
+    folded = [d for d in diagnostics if d.code == "DECK_INTEGER_FOLDED"]
+    assert {d.severity for d in folded} == {Severity.INFO}
 
 
 def test_a_division_of_literals_beside_a_name_is_read_one_way(tmp_path: Path) -> None:

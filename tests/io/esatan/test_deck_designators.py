@@ -138,7 +138,7 @@ class TestUnitDesignators:
             "$CONSTANTS\n$CONTROL\nSTEFAN = 5.67E-8;\n$NODES\nD1 = 'a', T = 300.0[K];\n",
         )
         assert tm.tmm.nodes.get_T(1) == pytest.approx(300.0)
-        assert not diagnostics.codes()
+        assert diagnostics.codes() == {"DECK_SOLVER_SETTINGS"}
 
 
 class TestModelTemperatureUnit:

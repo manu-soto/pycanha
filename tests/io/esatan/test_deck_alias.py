@@ -40,7 +40,7 @@ def test_conductor_pairs_and_entity_references(tmp_path: Path) -> None:
     assert gl.get_coupling_value(2, 3) == pytest.approx(3.0)
     assert tm.tmm.radiative_couplings.get_coupling_value(1, 3) == pytest.approx(0.1)
     assert tm.tmm.nodes.get_qi(1) == pytest.approx(8.0)
-    assert not diagnostics.codes()
+    assert diagnostics.codes() == {"DECK_STEFAN"}
 
 
 def test_aliases_are_case_sensitive(reader_with_alias: ESATANReader) -> None:

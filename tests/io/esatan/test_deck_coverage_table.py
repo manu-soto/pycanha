@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 _TWO_NODES = "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\nD2 = 'b', T = 30.0, C = 1.0;\n"
 _CX_ARRAY = "$ARRAYS\n$REAL\nCX(2, 2) = 0.0, 1.0, 100.0, 2.0;\n"
 _KVEC_ARRAY = "$ARRAYS\n$REAL\nKVEC(3) = 1.0, 2.0, 3.0;\n"
+# pycanha's Stefan-Boltzmann constant: the radiative conductors draw no warning.
+_PYCANHA_STEFAN = "$CONSTANTS\n$CONTROL\nSTEFAN = 5.670374419E-8;\n"
 
 
 @dataclass(frozen=True)
@@ -99,7 +101,7 @@ EXAMPLES: dict[str, Example] = {
         probe=lambda tm, _r: _t(tm, 1) == pytest.approx(293.15),
     ),
     "$MODEL ..., ACDFILE": Example(
-        _TWO_NODES,
+        _PYCANHA_STEFAN + _TWO_NODES,
         options="ACDFILE",
         setup=_acd,
         probe=lambda tm, _r: tm.tmm.radiative_couplings.get_coupling_value(1, 2) == 0.25,
@@ -174,7 +176,9 @@ EXAMPLES: dict[str, Example] = {
             and _param(tm, "S1") == "ON"
         ),
     ),
-    "$CONTROL constants": Example("$CONSTANTS\n$CONTROL\nRELXCA = 0.001;\n" + _TWO_NODES),
+    "$CONTROL constants": Example(
+        "$CONSTANTS\n$CONTROL\nDTMIN = 0.01;\nHEADER = 'RUN';\n" + _TWO_NODES
+    ),
     "repeated $CONSTANTS or $ARRAYS block": Example(
         # The second $CONSTANTS starts in the default type again.
         "$CONSTANTS\n$CHARACTER\nS1 = 'A';\n" + _TWO_NODES + "$CONSTANTS\nK2 = 2.0;\n"
@@ -268,11 +272,21 @@ EXAMPLES: dict[str, Example] = {
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.2),
     ),
     "GL, GR": Example(
-        _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = 1.5;\nGR(1, 2) = 0.25;\n",
+        _PYCANHA_STEFAN + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = 1.5;\nGR(1, 2) = 0.25;\n",
         probe=lambda tm, _r: (
             _gl(tm, 1, 2) == pytest.approx(1.5)
             and tm.tmm.radiative_couplings.get_coupling_value(1, 2) == pytest.approx(0.25)
         ),
+    ),
+    "STEFAN other than pycanha's constant, the default included": Example(
+        _TWO_NODES + "$CONDUCTORS\nGR(1, 2) = 0.25;\n",
+        probe=lambda _tm, r: (
+            r.solver_settings.stefan_scale() == pytest.approx(5.6686e-8 / 5.670374419e-8)
+        ),
+    ),
+    "solver control constants: RELXCA, NLOOP, TIMEO, TIMEND, DTIMEI, OUTINT": Example(
+        "$CONSTANTS\n$CONTROL\nRELXCA = 0.001;\nNLOOP = 500;\n" + _TWO_NODES,
+        probe=lambda _tm, r: r.solver_settings.max_iterations == 500,
     ),
     "parallel conductors": Example(
         _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = 1.0;\nGL(2, 1) = 0.5;\n",
