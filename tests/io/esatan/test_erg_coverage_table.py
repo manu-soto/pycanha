@@ -112,10 +112,16 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
         assert row.pycanha_status in ("unsupported", "n/a", "supported"), row.construct
     # `supported` is allowed above only for INCLUDE, which resolves paths
     # relative to the working directory and so is covered by its own tests,
-    # and for the half space, whose tests are inline models
-    # (tests/io/esatan/test_erg_features.py) until FEATURES.erg carries one.
+    # and for the half space and the cutters that keep their inside, whose tests
+    # are inline models (tests/io/esatan/test_erg_features.py) until
+    # FEATURES.erg carries them.
     supported = {row.construct for row in unexercised if row.pycanha_status == "supported"}
-    assert supported == {"INCLUDE", "SHELL_HALF_SPACE", "cut with a planar cutter"}
+    assert supported == {
+        "INCLUDE",
+        "SHELL_HALF_SPACE",
+        "cut with a planar cutter",
+        "cut (-), sense = +1, box or prism",
+    }
 
 
 def test_the_one_sided_activities_are_no_longer_a_reduction(table: list[coverage.Row]) -> None:

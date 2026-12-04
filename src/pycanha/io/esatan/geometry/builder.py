@@ -136,6 +136,9 @@ _FLAT_PRIMITIVES = (pcc.gmm.Rectangle, pcc.gmm.Triangle, pcc.gmm.Quadrilateral, 
 #: only has to reach past every model this reads.
 _HALF_SPACE_SIZE = 1.0e3
 
+#: Largest cosine between two box edges read as a right angle.
+_RIGHT_ANGLE_TOL = 1.0e-9
+
 
 #: The environment of an optical row that names none.
 _DEFAULT_ENVIRONMENT = "default"
@@ -2033,6 +2036,27 @@ class _Builder:
         cutters: list[GeometryItem] = list(kept)
         for term, candidate in candidates:
             cutter_name = term.name if isinstance(term, ast.Ref) else "<expression>"
+            planes = self._enclosing_planes(cutter_name)
+            if not isinstance(candidate, GeometryItem) and planes is None:
+                self.diagnostics.unsupported(
+                    "ERG_CUTTER_POINTS",
+                    f"'{cutter_name}' keeps what it encloses, but its points are not a "
+                    "right-handed set (a box's edges also at right angles), which ESATAN "
+                    f"rearranges and this reader does not; the cut of '{name}' by it was skipped",
+                    line=line,
+                )
+                continue
+            if not isinstance(candidate, GeometryItem) and planes:
+                # A box or a prism keeping what it encloses: everything outside
+                # it is what lies outside one of its faces, so it cuts as the
+                # half spaces beyond its faces.  It is a tool from here on.
+                self._solid_form(cutter_name, line)
+                cutters.extend(
+                    self._half_space_item(cutter_name, point, outward, candidate.transform)
+                    for point, outward in planes
+                )
+                self._plane_cutters.add(cutter_name)
+                continue
             # A box arrives here as its six faces and a prism as its three walls;
             # a group cannot cut, so it is re-read as the closed solid the same
             # statement describes.
@@ -2054,12 +2078,14 @@ class _Builder:
                 continue
             if self.senses.get(cutter_name, 1) != -1:
                 # sense = +1 keeps what the cutter encloses -- an intersection,
-                # which the scene tree has no operation for.  It is also the
-                # ESATAN default, so an omitted `sense` lands here.
+                # which the scene tree has no operation for, and which only a
+                # box or a prism can be written as with half spaces.  It is also
+                # the ESATAN default, so an omitted `sense` lands here.
                 self.diagnostics.error(
                     "ERG_CUTTER_SENSE",
                     f"'{cutter_name}' cuts with sense = 1 (keep what is enclosed), which is "
-                    f"not representable; the cut of '{name}' by it was skipped",
+                    f"not representable for this cutter; the cut of '{name}' by it was "
+                    "skipped",
                     line=line,
                 )
                 self.deferred.keep_inside_cuts.append(
@@ -2102,15 +2128,66 @@ class _Builder:
         point = np.asarray(primitive.to_cartesian(middle), dtype=np.float64)
         normal = np.asarray(primitive.normal_at_uv(middle), dtype=np.float64)
         removed = normal if self.senses.get(name, 1) != -1 else -normal
+        return self._half_space_item(flat.name, point, removed, flat.transform)
+
+    def _half_space_item(
+        self,
+        base: str,
+        point: npt.NDArray[np.float64],
+        removed: npt.NDArray[np.float64],
+        transform: pcc.gmm.CoordinateTransformation,
+    ) -> GeometryItem:
+        """The half space beyond the plane through *point*, on the side *removed* points to.
+
+        A closed solid -- a box far larger than any model, with one face in the
+        plane -- given in the cutter's own frame and placed by its *transform*.
+        """
         placement = _transformation(
             point + removed * (0.5 * _HALF_SPACE_SIZE), _frame_with_z(removed)
         )
         return GeometryItem(
-            self._fresh_name(f"{flat.name}_half_space"),
+            self._fresh_name(f"{base}_half_space"),
             pcc.gmm.Cube(np.zeros(3), np.full(3, _HALF_SPACE_SIZE)),
             ThermalMesh(),
-            placement.compose(flat.transform),
+            placement.compose(transform),
         )
+
+    def _enclosing_planes(
+        self, name: str
+    ) -> list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]] | None:
+        """The faces of the box or prism *name* keeping its inside, as (point, outward normal).
+
+        Empty for anything else -- a cutter with ``sense = -1``, or one whose
+        inside is not bounded by planes -- and None for a box or prism whose
+        points are not a right-handed set (a box's edges also orthogonal):
+        ESATAN rearranges such points before use, which is not reproduced.
+        """
+        if self.senses.get(name, 1) == -1:
+            return []
+        axes = self.box_axes.get(name)
+        if axes is not None:
+            units = [edge / float(np.linalg.norm(edge)) for edge in axes.edges]
+            skew = max(abs(float(np.dot(units[i], units[j]))) for i, j in ((0, 1), (0, 2), (1, 2)))
+            if skew > _RIGHT_ANGLE_TOL or float(np.dot(np.cross(units[0], units[1]), units[2])) < 0:
+                return None
+            planes: list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]] = []
+            for edge, outward in zip(axes.edges, units, strict=True):
+                planes += [(axes.origin, -outward), (axes.origin + edge, outward)]
+            return planes
+        corners = self.prism_corners.get(name)
+        if corners is None:
+            return []
+        first, second, third, top = corners
+        up = np.cross(second - first, third - first)
+        up /= float(np.linalg.norm(up))
+        height = float(np.dot(top - first, up))
+        if height <= 0.0:
+            return None
+        walls = [
+            (start, np.cross(end - start, up) / float(np.linalg.norm(end - start)))
+            for start, end in ((first, second), (second, third), (third, first))
+        ]
+        return [(first, -up), (first + height * up, up), *walls]
 
     def _fresh_name(self, base: str) -> str:
         """A name nothing in the model has, for an object the file does not name."""

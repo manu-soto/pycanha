@@ -642,6 +642,85 @@ def test_a_half_space_moved_after_its_cut_is_refused(tmp_path: Path) -> None:
     assert area == pytest.approx(0.25, rel=1e-9)
 
 
+_FLAT_PLATE = (
+    "GEOMETRY FLAT;\nFLAT = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], point2 = [1.0, 0.0, 0.0], "
+    "point4 = [0.0, 1.0, 0.0], nodes1 = 4, nodes2 = 4, nbase1 = 1);\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("tool", "kept"),
+    [
+        # A 0.4 x 0.5 box through the plate: what it encloses is kept.
+        (
+            "TOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1]);",
+            0.4 * 0.5,
+        ),
+        # The same box moved half off the plate.
+        (
+            "TOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1]);\n"
+            "TOOL = TRANSLATE(object_name = TOOL, x_dist = 0.6);",
+            0.2 * 0.5,
+        ),
+        # With sense = -1 the box punches a hole instead.
+        (
+            "TOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1], sense = -1);",
+            1.0 - 0.4 * 0.5,
+        ),
+        # An upright prism on a right triangle with legs 0.5 and 0.4.
+        (
+            "TOOL = SHELL_TRIANGULAR_PRISM(point1 = [0.1, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.1, 0.5, -0.1], point4 = [0.1, 0.1, 0.1]);",
+            0.5 * 0.5 * 0.4,
+        ),
+    ],
+)
+def test_a_box_or_a_prism_keeps_what_it_encloses(tmp_path: Path, tool: str, kept: float) -> None:
+    """``sense = 1`` keeps the inside, written as the half spaces beyond the faces."""
+    body = f"{_FLAT_PLATE}GEOMETRY TOOL;\n{tool}\nGEOMETRY CUT;\nCUT = FLAT - TOOL;\n"
+    model, diagnostics = build(tmp_path, body, "CUT")
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_cut_group("CUT").mesh)))
+    assert area == pytest.approx(kept, rel=1e-9)
+    assert "ERG_CUTTER_SENSE" not in diagnostics.codes()
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        # The prism's points listed the other way round: the top is below the base.
+        "TOOL = SHELL_TRIANGULAR_PRISM(point1 = [0.1, 0.1, -0.1], point2 = [0.1, 0.5, -0.1], "
+        "point3 = [0.6, 0.1, -0.1], point4 = [0.1, 0.1, 0.1]);",
+        # The box's third edge points down: a left-handed set.
+        "TOOL = SHELL_BOX(point1 = [0.2, 0.1, 0.1], point2 = [0.6, 0.1, 0.1], "
+        "point3 = [0.2, 0.6, 0.1], point4 = [0.2, 0.1, -0.1]);",
+    ],
+    ids=["prism", "box"],
+)
+def test_a_keeping_cutter_given_left_handed_is_refused_and_cuts_nothing(
+    tmp_path: Path, tool: str
+) -> None:
+    body = f"{_FLAT_PLATE}GEOMETRY TOOL;\n{tool}\nGEOMETRY CUT;\nCUT = FLAT - TOOL;\n"
+    model, diagnostics = build(tmp_path, body, "CUT")
+    assert "ERG_CUTTER_POINTS" in diagnostics.codes()
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_group("CUT").mesh)))
+    assert area == pytest.approx(1.0)
+
+
+def test_a_keeping_box_moved_after_its_cut_is_refused(tmp_path: Path) -> None:
+    body = (
+        f"{_FLAT_PLATE}GEOMETRY TOOL;\nTOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], "
+        "point2 = [0.6, 0.1, -0.1], point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1]);\n"
+        "GEOMETRY CUT;\nCUT = FLAT - TOOL;\nTOOL = TRANSLATE(object_name = TOOL, x_dist = 0.6);\n"
+    )
+    model, diagnostics = build(tmp_path, body, "CUT")
+    assert "ERG_CUTTER_MOVED" in diagnostics.codes()
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_cut_group("CUT").mesh)))
+    assert area == pytest.approx(0.4 * 0.5, rel=1e-9)
+
+
 def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -> None:
     """A `sense = 1` cut inverts what a cut means, and there is no way to say it."""
     model, diagnostics = build(tmp_path, KEEPING_CUT, "KEEPER + PUNCHED")

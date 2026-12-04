@@ -120,8 +120,14 @@ _INVENTORY: Mapping[str, _Entry] = {
     "cut (-), sense = -1": _Entry("structure", status="supported"),
     "cut (-), sense = +1": _Entry(
         "structure",
-        "keeps what a closed cutter encloses; a flat shell cuts with either sense",
+        "keeping what a curved closed cutter encloses is refused; a box or a prism keeps it "
+        "(next row), and a flat shell cuts with either sense",
         status="unsupported",
+    ),
+    "cut (-), sense = +1, box or prism": _Entry(
+        "structure",
+        "keeps what the box or prism encloses, cut as the half spaces beyond its faces",
+        status="supported",
     ),
     "cut with a planar cutter": _Entry(
         "structure",
