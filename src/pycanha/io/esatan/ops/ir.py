@@ -1,25 +1,47 @@
-"""The tree an operations block is read into.
+"""The statement tree an operations block is read into.
 
-Frozen dataclasses, one per expression form.  Names are kept as written:
-whether ``T12`` is a node temperature, a user constant or a local variable,
-and whether ``F(2)`` is an array element or a function, is decided when the
-block runs against a model, not here.
+Frozen dataclasses, one per expression form and per statement form.  Names are
+kept as written: whether ``T12`` is a node temperature, a user constant or a
+local variable, and whether ``F(2)`` is an array element or a function, is
+decided when the block runs against a model, not here.
+
+Every statement carries the file ``line`` it starts on and its Fortran
+``label``; both are keyword-only so the forms keep natural positional fields.
+A construct the parser recognises but this package does not run is kept as a
+:class:`Refused` statement, so one read can report every such construct of a
+block; running the block raises when it reaches one.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 __all__ = [
     "Apply",
+    "Assign",
     "Binary",
+    "Block",
+    "Call",
     "CharConst",
+    "Continue",
     "Expr",
+    "Genmor",
+    "GoTo",
     "IntConst",
+    "Io",
     "LogicalConst",
     "Name",
     "RealConst",
+    "Refused",
+    "Return",
     "Slice",
+    "Stmt",
+    "Stop",
     "Unary",
 ]
 
@@ -103,3 +125,133 @@ class Binary:
 
 
 Expr = IntConst | RealConst | LogicalConst | CharConst | Name | Apply | Unary | Binary
+
+# -- statements ----------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Stmt:
+    line: int = field(default=0, kw_only=True)
+    label: int | None = field(default=None, kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class Assign(_Stmt):
+    """``target = value``; the target is a :class:`Name` or an :class:`Apply`."""
+
+    target: Name | Apply
+    value: Expr
+
+
+@dataclass(frozen=True, slots=True)
+class Call(_Stmt):
+    """``CALL name(args)``."""
+
+    name: str
+    args: tuple[Expr, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class GoTo(_Stmt):
+    """``GOTO label``."""
+
+    target: int
+
+
+@dataclass(frozen=True, slots=True)
+class Continue(_Stmt):
+    """``CONTINUE``; also stands for a labelled ``END IF`` / ``END DO``."""
+
+
+@dataclass(frozen=True, slots=True)
+class Return(_Stmt):
+    """``RETURN``: leave the block."""
+
+
+@dataclass(frozen=True, slots=True)
+class Stop(_Stmt):
+    """``STOP [code]``: end the run."""
+
+    code: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Genmor(_Stmt):
+    """``GENMOR``: where ESATAN runs the code it generates from the data blocks."""
+
+
+@dataclass(frozen=True, slots=True)
+class Io(_Stmt):
+    """A listing-output statement: ``PRINT``, ``WRITE`` to a numbered unit,
+    ``FORMAT``, ``OPEN``, ``CLOSE``.
+
+    They produce reports, not model values; ``verb`` names the statement.
+    Input, and output to an internal file, are :class:`Refused` instead.
+    """
+
+    verb: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Refused(_Stmt):
+    """A construct recognised but not run; ``construct`` names it.
+
+    ``executable`` is false for a specification (``COMMON``, ``DATA``...),
+    which changes the meaning of the whole block, so the block cannot run at
+    all; an executable one only fails if it is reached.
+    """
+
+    construct: str
+    text: str
+    executable: bool = True
+
+
+Stmt = Assign | Call | GoTo | Continue | Return | Stop | Genmor | Io | Refused
+
+
+@dataclass(frozen=True, slots=True)
+class Block:
+    """One operations block: its keyword, its statements and where it came from."""
+
+    name: str
+    body: tuple[Stmt, ...]
+    source: str = ""
+
+    def statements(self) -> Iterator[Stmt]:
+        """Every statement, nested ones included, in source order."""
+        yield from _walk(self.body)
+
+    def refused(self) -> list[Refused]:
+        """Every :class:`Refused` statement, nested ones included, in order."""
+        return [stmt for stmt in self.statements() if isinstance(stmt, Refused)]
+
+    def census(self) -> Counter[str]:
+        """How many statements of each form the block holds.
+
+        Keys are the statement class names, ``"Refused <construct>"`` for a
+        refused construct and ``"CALL <name>"`` for each called routine, so a
+        caller can sum what a set of models needs.
+        """
+        counts: Counter[str] = Counter()
+        for stmt in self.statements():
+            if isinstance(stmt, Refused):
+                counts[f"Refused {stmt.construct}"] += 1
+            else:
+                counts[type(stmt).__name__] += 1
+            if isinstance(stmt, Call):
+                counts[f"CALL {stmt.name.upper()}"] += 1
+        return counts
+
+
+def _walk(body: tuple[Stmt, ...]) -> Iterator[Stmt]:
+    for stmt in body:
+        yield stmt
+        for inner in _bodies(stmt):
+            yield from _walk(inner)
+
+
+def _bodies(stmt: Stmt) -> list[tuple[Stmt, ...]]:
+    """The statement lists nested in ``stmt`` (none for a simple statement)."""
+    del stmt
+    return []
