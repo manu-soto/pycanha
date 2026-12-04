@@ -44,6 +44,19 @@ def test_a_strict_collector_raises_when_run() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("statement", "code"),
+    [
+        ("CALL SOLVIT", "OPS_UNSUPPORTED_ROUTINE"),
+        ("X = GETT(3)", "OPS_UNSUPPORTED_ROUTINE"),
+        ("X = LEN_TRIM('A ')", "OPS_UNSUPPORTED_INTRINSIC"),
+    ],
+)
+def test_known_names_not_implemented_are_refused_by_name(statement: str, code: str) -> None:
+    diagnostics = _lenient(Constants(X=0.0), statement)
+    assert diagnostics.codes() == {code}
+
+
 def test_parse_reports_refused_statements() -> None:
     diagnostics = DiagnosticCollector()
     text = "      X = T:PANEL:10\n  Y = 1\n      Z = 1; W = 2\n"

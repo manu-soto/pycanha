@@ -2,7 +2,8 @@
 
 Names resolve in this order: a ``PARAMETER`` or a variable of the block; a
 name of the model (:class:`~.model.ModelView`: node and conductor entities,
-constants, arrays); a Fortran intrinsic.  A name found nowhere is a new local variable
+constants, arrays); a Fortran intrinsic; a library routine
+(:class:`~.library.Library`).  A name found nowhere is a new local variable
 of its implicit type (I-N INTEGER, otherwise DOUBLE PRECISION), with a
 warning, as ESATAN's preprocessor does.  Every run of a block starts with no
 local values: the compiled blocks keep nothing between calls, so a value read
@@ -18,12 +19,12 @@ or an enclosing statement list, forwards or backwards.  ``.AND.`` and
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..lang.diagnostics import DiagnosticCollector as EsatanCollector
 from . import ir
 from .errors import OpsError, OpsRuntimeError, OpsSyntaxError, OpsUnsupportedError
-from .fortran_intrinsics import INTRINSICS
+from .fortran_intrinsics import INTRINSICS, UNSUPPORTED_INTRINSICS
 from .ftypes import (
     FType,
     Value,
@@ -38,10 +39,12 @@ from .ftypes import (
     real_literal,
     type_of,
 )
-from .storage import Constant, FArray, Ref, Substring, Variable
+from .library import CallContext, Library, Param, Routine
+from .library_names import ESATAN_LIBRARY
+from .storage import CName, Constant, FArray, Ref, Substring, Variable
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from ...diagnostics import DiagnosticCollector
     from .model import ModelView
@@ -58,6 +61,8 @@ _TYPES = {
     "LOGICAL": FType.LOGICAL,
     "CHARACTER": FType.CHARACTER,
 }
+#: Submodel designators passed to library routines by name.
+_CNAMES = frozenset({"CURRENT", "ONLY"})
 
 
 class OpsStop(Exception):  # noqa: N818 - it ends a run; it is not an error
@@ -86,6 +91,17 @@ def _literal(text: str, double: bool) -> Value:
     return real_literal(text)
 
 
+def _refuse_known_name(name: str) -> None:
+    """Refuse by name an ESATAN routine or Fortran intrinsic not implemented here."""
+    key = name.upper()
+    if key in ESATAN_LIBRARY:
+        msg = f"the ESATAN library routine {key} is not implemented yet"
+        raise OpsUnsupportedError(key, msg, code="OPS_UNSUPPORTED_ROUTINE")
+    if key in UNSUPPORTED_INTRINSICS:
+        msg = f"the intrinsic function {key} is not implemented"
+        raise OpsUnsupportedError(key, msg, code="OPS_UNSUPPORTED_INTRINSIC")
+
+
 class _Frame:
     """The local state of one run of one block."""
 
@@ -96,28 +112,51 @@ class _Frame:
         self.declared: set[int] = set()
 
 
+class _Converted(Ref):
+    """An argument of another type than the parameter, converted both ways."""
+
+    def __init__(self, place: Ref, ftype: FType) -> None:
+        self.place = place
+        self.ftype = ftype
+
+    def describe(self) -> str:
+        return self.place.describe()
+
+    def get(self) -> Value:
+        return convert(self.place.get(), self.ftype)
+
+    def _store(self, value: Value) -> None:
+        self.place.set(value)
+
+
 class Interpreter:
     """Runs operations blocks.
 
     ``model`` gives the model's names (``None``: a block of local variables
-    only).  ``genmor`` runs the data-block code where a block says
-    ``GENMOR``; without it, reaching ``GENMOR`` is refused.  Warnings go to
-    ``diagnostics``.
+    only).  ``library`` holds the routines a block may call.  ``genmor`` runs
+    the data-block code where a block says ``GENMOR``; without it, reaching
+    ``GENMOR`` is refused.  ``argument_mismatch`` says what to do when an
+    argument's type differs from the routine's parameter (see
+    :mod:`.library`).  Warnings go to ``diagnostics``.
     """
 
     def __init__(
         self,
         model: ModelView | None = None,
         *,
+        library: Library | None = None,
         diagnostics: DiagnosticCollector | None = None,
         genmor: Callable[[], None] | None = None,
+        argument_mismatch: Literal["refuse", "convert"] = "refuse",
         loop_limit: int = LOOP_LIMIT,
     ) -> None:
         if diagnostics is None:
             diagnostics = EsatanCollector(operation="Run ESATAN operations blocks")
         self.model = model
+        self.library = library if library is not None else Library()
         self.diagnostics = diagnostics
         self.genmor = genmor
+        self.argument_mismatch = argument_mismatch
         self.loop_limit = loop_limit
         self._labels: dict[int, tuple[tuple[ir.Stmt, ...], dict[int, int]]] = {}
         self._warned: set[tuple[str, str, int, str]] = set()
@@ -194,14 +233,6 @@ class Interpreter:
                 raise error.at(stmt.line, frame.source) from None
             i += 1
 
-    def _label_index(self, body: tuple[ir.Stmt, ...]) -> dict[int, int]:
-        cached = self._labels.get(id(body))
-        if cached is not None and cached[0] is body:
-            return cached[1]
-        index = {stmt.label: i for i, stmt in enumerate(body) if stmt.label is not None}
-        self._labels[id(body)] = (body, index)
-        return index
-
     def _refuse(self, error: OpsUnsupportedError, frame: _Frame) -> None:
         """Report a refused construct once, or raise it under a strict collector."""
         if getattr(self.diagnostics, "strict", False):
@@ -219,11 +250,29 @@ class Interpreter:
                 source=frame.source,
             )
 
-    def _warn(self, code: str, message: str, frame: _Frame, line: int, key: str = "") -> None:
+    def _label_index(self, body: tuple[ir.Stmt, ...]) -> dict[int, int]:
+        cached = self._labels.get(id(body))
+        if cached is not None and cached[0] is body:
+            return cached[1]
+        index = {stmt.label: i for i, stmt in enumerate(body) if stmt.label is not None}
+        self._labels[id(body)] = (body, index)
+        return index
+
+    def _warn(
+        self,
+        code: str,
+        message: str,
+        frame: _Frame,
+        line: int,
+        key: str = "",
+        *,
+        info: bool = False,
+    ) -> None:
         token = (code, frame.source, line, key)
         if token not in self._warned:
             self._warned.add(token)
-            self.diagnostics.warning(code, message, line=line, source=frame.source)
+            record = self.diagnostics.info if info else self.diagnostics.warning
+            record(code, message, line=line, source=frame.source)
 
     # -- statements ----------------------------------------------------------
 
@@ -231,9 +280,13 @@ class Interpreter:
         value = self._eval(stmt.value, frame, stmt.line)
         self._target(stmt.target, frame, stmt.line).set(value)
 
-    def _call(self, stmt: ir.Call, _frame: _Frame) -> None:
-        msg = f"CALL {stmt.name}: no library routines are attached yet"
-        raise OpsRuntimeError(msg, code="OPS_UNKNOWN_ROUTINE")
+    def _call(self, stmt: ir.Call, frame: _Frame) -> None:
+        routine = self.library.get(stmt.name)
+        if routine is None:
+            _refuse_known_name(stmt.name)
+            msg = f"CALL {stmt.name}: no such routine in the library or the model"
+            raise OpsRuntimeError(msg, code="OPS_UNKNOWN_ROUTINE")
+        self._invoke(routine, stmt.args, frame, stmt.line, as_function=False)
 
     def _if_block(self, stmt: ir.IfBlock, frame: _Frame) -> None:
         for branch in stmt.branches:
@@ -527,9 +580,119 @@ class Interpreter:
         intrinsic = INTRINSICS.get(key)
         if intrinsic is not None:
             return intrinsic(self._values(expr, frame, line))
+        routine = self.library.get(key)
+        if routine is not None:
+            result = self._invoke(routine, expr.args, frame, line, as_function=True)
+            if result is None:  # pragma: no cover - _invoke returns a function's value
+                raise OpsRuntimeError(f"{expr.name} returned no value")
+            return result
         if self.model is not None:
             found = self.model.lookup_applied(expr.name, self._values(expr, frame, line))
             if found is not None:
                 return found.get()
+        _refuse_known_name(expr.name)
         msg = f"{expr.name}(...) is not an array, a function or a model reference"
         raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
+
+    # -- library calls -------------------------------------------------------
+
+    def _invoke(
+        self,
+        routine: Routine,
+        args: Sequence[ir.Expr | ir.Slice],
+        frame: _Frame,
+        line: int,
+        *,
+        as_function: bool,
+    ) -> Value | None:
+        if routine.is_function != as_function:
+            kind = "a FUNCTION" if routine.is_function else "a SUBROUTINE"
+            raise OpsRuntimeError(f"{routine.name} is {kind}", code="OPS_CALL")
+        most = len(routine.params)
+        least = most - routine.optional
+        if not least <= len(args) <= most:
+            msg = f"{routine.name} takes {least} to {most} arguments, got {len(args)}"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
+        actuals = [
+            self._argument(routine, i, arg, param, frame, line)
+            for i, (arg, param) in enumerate(zip(args, routine.params, strict=False))
+        ]
+
+        def warn(code: str, message: str) -> None:
+            self._warn(code, f"{routine.name}: {message}", frame, line, message)
+
+        def note(code: str, message: str) -> None:
+            self._warn(code, f"{routine.name}: {message}", frame, line, message, info=True)
+
+        context = CallContext(routine.name, line, frame.source, self.model, warn, note)
+        result = routine.run(context, actuals)
+        if routine.result is None:
+            return None
+        if result is None:
+            raise OpsRuntimeError(f"{routine.name} returned no value", code="OPS_CALL")
+        return convert(result, routine.result)
+
+    def _argument(
+        self,
+        routine: Routine,
+        index: int,
+        arg: ir.Expr | ir.Slice,
+        param: FType | Param,
+        frame: _Frame,
+        line: int,
+    ) -> Ref | FArray | CName:
+        where = f"argument {index + 1} of {routine.name}"
+        if isinstance(arg, ir.Slice):
+            raise OpsRuntimeError(f"{where} cannot be a range", code="OPS_CALL")
+        if param is Param.CNAME:
+            if isinstance(arg, ir.Name) and arg.name.upper() in _CNAMES:
+                return CName(arg.name.upper())
+            msg = f"{where} must be a submodel designator such as CURRENT"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
+        place = self._argument_place(arg, frame, line)
+        if param is Param.ARRAY or param is Param.ANY:
+            if param is Param.ARRAY and not isinstance(place, FArray):
+                raise OpsRuntimeError(f"{where} must be an array", code="OPS_CALL")
+            return place
+        if isinstance(place, FArray):
+            raise OpsRuntimeError(f"{where} must not be a whole array", code="OPS_CALL")
+        if place.ftype is param:
+            return place
+        if not (place.ftype.numeric and param.numeric):
+            msg = f"{where} must be {param.value}, not {place.ftype.value}"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
+        if self.argument_mismatch == "refuse":
+            hint = (
+                " (write a D exponent for a double-precision constant)"
+                if place.ftype is FType.REAL and param is FType.DOUBLE
+                else ""
+            )
+            raise OpsUnsupportedError(
+                f"{place.ftype.value} argument for a {param.value} parameter",
+                f"{where} is {place.ftype.value} where the routine takes {param.value}; "
+                f"the compiled program would read it as another type{hint}",
+                code="OPS_UNSUPPORTED_ARGUMENT",
+            )
+        msg = f"{where}: {place.ftype.value} value converted to {param.value}"
+        self._warn("OPS_ARGUMENT_CONVERTED", msg, frame, line, where)
+        return _Converted(place, param)
+
+    def _argument_place(self, arg: ir.Expr, frame: _Frame, line: int) -> Ref | FArray:
+        if isinstance(arg, ir.Name):
+            key = arg.name.upper()
+            if key in frame.parameters:
+                value = frame.parameters[key]
+                return Constant(value, type_of(value))
+            return self._place(arg.name, frame, line)
+        if isinstance(arg, ir.Apply):
+            element = self._element(arg, frame, line)
+            if element is not None:
+                return element
+            if self.model is not None and not (
+                arg.name.upper() in INTRINSICS or arg.name in self.library
+            ):
+                found = self.model.lookup_applied(arg.name, self._values(arg, frame, line))
+                if found is not None:
+                    return found
+        value = self._eval(arg, frame, line)
+        return Constant(value, type_of(value))

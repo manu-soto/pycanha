@@ -6,7 +6,8 @@ package reads them -- :mod:`.source` splits the fixed-form text into
 statements, :mod:`.lexer` cuts each statement into tokens,
 :mod:`.expressions` and :mod:`.parser` build the statement tree of
 :mod:`.ir` -- and runs them: :class:`Interpreter` executes a block with the
-Fortran 77 rules of :mod:`.ftypes` against a :class:`~.model.ModelView`.
+Fortran 77 rules of :mod:`.ftypes` against a :class:`~.model.ModelView`,
+calling ESATAN's library routines through a :class:`Library`.
 """
 
 from __future__ import annotations
@@ -16,17 +17,22 @@ from .errors import OpsError, OpsRuntimeError, OpsSyntaxError, OpsUnsupportedErr
 from .expressions import parse_expression
 from .interpreter import Interpreter, OpsStop
 from .lexer import Token, TokenKind, tokenize
+from .library import CallContext, Library, Param, Routine
 from .parser import parse_block
 from .source import LogicalLine, logical_lines
 
 __all__ = [
+    "CallContext",
     "Interpreter",
+    "Library",
     "LogicalLine",
     "OpsError",
     "OpsRuntimeError",
     "OpsStop",
     "OpsSyntaxError",
     "OpsUnsupportedError",
+    "Param",
+    "Routine",
     "Token",
     "TokenKind",
     "ir",
