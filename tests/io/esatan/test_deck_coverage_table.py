@@ -15,7 +15,9 @@ the row says:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import h5py
@@ -23,6 +25,7 @@ import numpy as np
 import pytest
 
 import pycanha as pc
+import pycanha.io.esatan_reader as reader_module
 from pycanha.io import ESATANReader
 from pycanha.io.diagnostics import Severity
 from pycanha.io.esatan import deck_coverage
@@ -30,7 +33,6 @@ from pycanha.io.esatan.errors import EsatanParseError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pycanha.io.diagnostics import DiagnosticCollector
 
@@ -439,6 +441,12 @@ def test_the_row_states_what_the_reader_does(row: deck_coverage.Row, tmp_path: P
         assert read_as_in_esatan is not False
     else:
         assert read_as_in_esatan is not True
+
+
+def test_every_code_the_reader_reports_is_described() -> None:
+    source = Path(reader_module.__file__).read_text(encoding="utf-8")
+    reported = set(re.findall(r'"(DECK_[A-Z0-9_]+)"', source))
+    assert reported <= deck_coverage.codes(), sorted(reported - deck_coverage.codes())
 
 
 def test_the_csv_has_one_line_per_construct() -> None:

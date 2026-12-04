@@ -287,7 +287,9 @@ The table lists the constructs of an analysis file, what the reader does with
 each and the code of the diagnostic that reports it. It is generated from
 :mod:`pycanha.io.esatan.deck_coverage` when this page is built, and the test
 suite reads a small deck for every row to check that the reader does what the
-row says.
+row says. The codes that have no construct of their own are described in
+``deck_coverage.OTHER_CODES``; the test suite checks that every code the reader
+can report is described in one place or the other.
 
 ``supported``
    Read with the meaning it has in ESATAN-TMS.

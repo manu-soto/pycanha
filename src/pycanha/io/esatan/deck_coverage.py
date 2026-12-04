@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-__all__ = ["COLUMNS", "STATUSES", "Row", "rows", "to_csv"]
+__all__ = ["COLUMNS", "OTHER_CODES", "STATUSES", "Row", "codes", "rows", "to_csv"]
 
 COLUMNS = ("construct", "block", "pycanha_status", "code", "note")
 
@@ -511,6 +511,36 @@ _ROWS: tuple[Row, ...] = (
     ),
     Row("$OUTPUTS", "$OUTPUTS", "dropped", "DECK_BLOCK_NOT_APPLIED", "stored as text"),
 )
+
+
+#: The other codes the reader reports, which have no construct of their own
+#: in the table: what each says.
+OTHER_CODES: dict[str, str] = {
+    "DECK_ACD_REPLACES": "a flux formula of $NODES replaced by the analysis case definition file",
+    "DECK_ACD_UNKNOWN_NODE": "a conductor or flux of that file to a node the deck lacks",
+    "DECK_ALIAS_NOT_READ": "an $ALIAS definition that is not 'name = D|F n'",
+    "DECK_CONDUCTOR_TYPE_FILTER": "a conductor kind the caller left out with conductor_type",
+    "DECK_CONSTANT_NOT_READ": "a constant whose expression cannot be computed",
+    "DECK_DESIGNATOR_NOT_READ": "a unit designator that cannot be converted",
+    "DECK_EMPTY_VALUE": "an empty position in a node definition",
+    "DECK_EXECUTION_OPTION": "options on the $EXECUTION line",
+    "DECK_FORMULAS_NOT_APPLIED": "the formulas could not be evaluated after the read",
+    "DECK_INACTIVE_CONDUCTOR": "a conductor kept aside with its inactive node",
+    "DECK_INACTIVE_FORMULA": "an expression of an inactive node's entity, not evaluated",
+    "DECK_INITIAL_OVERWRITTEN": "a $INITIAL assignment that the entity's expression overrides",
+    "DECK_LOCAL_TYPE_MISMATCH": "a local constant given a value of another type",
+    "DECK_LOOKUP_TABLE": "an array that could not be registered as a lookup table",
+    "DECK_MODEL_OPTION": "a $MODEL option the reader does not apply",
+    "DECK_POSITIONAL_AFTER_NAMED": "a value by position after an entity given by name",
+    "DECK_TABS": "a TABS other than 273.15",
+    "DECK_TEMP_OPTION_EXPRESSION": "TEMP = unit beside a temperature given by an expression",
+    "DECK_TEMP_UNIT": "TEMP = names no temperature unit",
+}
+
+
+def codes() -> set[str]:
+    """Every code the table and :data:`OTHER_CODES` describe."""
+    return {row.code for row in _ROWS if row.code} | set(OTHER_CODES)
 
 
 def rows() -> list[Row]:
