@@ -161,7 +161,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     'meshType "positions" + meshPositions': _Entry("mesh", status="supported"),
     "nbase / ndelta": _Entry("nodes", status="supported"),
     "nbase absent or zero": _Entry(
-        "nodes", "auto-numbering cannot be reconstructed", status="dropped"
+        "nodes",
+        "numbered as ESATAN does once the file is read: model order, one run per surface",
+        status="supported",
     ),
     "ndeltaY_X (per direction)": _Entry(
         "nodes", "a single scalar step; the first value is used", status="lossy"

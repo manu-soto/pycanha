@@ -24,7 +24,7 @@ _PAINT = "OPTICAL Paint;\nDEFINE_OPTICAL (optical = Paint, ir_emiss = 0.8, solar
 _TRIANGLE = """
 GEOMETRY T;
 T = SHELL_TRIANGLE(point1 = {p1}, point2 = {p2}, point3 = {p3},
-    nodes1 = 1, nodes2 = 1, nbase1 = 1000, ndelta1 = 1, opt1 = Paint, opt2 = Paint);
+    nodes1 = 1, nodes2 = 1, nbase1 = 1000, nbase2 = 2000, ndelta1 = 1, opt1 = Paint, opt2 = Paint);
 M = T;
 """
 
@@ -163,7 +163,7 @@ def test_an_array_is_still_usable_whole(tmp_path: Path, declaration: str) -> Non
 GEOMETRY R;
 R = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], point2 = [1.0, 0.0, 0.0],
     point4 = [0.0, 1.0, 0.0], meshType2 = "positions", meshPositions2 = cuts,
-    nodes1 = 1, nbase1 = 1000, ndelta1 = 1, opt1 = Paint, opt2 = Paint);
+    nodes1 = 1, nbase1 = 1000, nbase2 = 2000, ndelta1 = 1, opt1 = Paint, opt2 = Paint);
 M = R;
 """
     )

@@ -52,7 +52,6 @@ EXPECTED_CODES = {
     "ERG_DROPPED_SUBMODEL",
     "ERG_FINITE_ELEMENT",
     "ERG_KINEMATIC_ASSEMBLY",
-    "ERG_NO_NODE_NUMBERS",
     "ERG_ORTHOTROPIC_BULK",
     "ERG_PER_DIRECTION_NDELTA",
     "ERG_PRISM_DECOMPOSED",
@@ -549,7 +548,12 @@ def test_a_skipped_name_is_not_reported_twice_when_it_is_referred_to(tmp_path: P
     """The reason is already recorded; a second error would double-count it."""
     _, diagnostics = build(tmp_path, SCS_TORUS, "KEEPER + SCS_TORUS")
     skipped = {note.code for note in diagnostics if "SCS_TORUS" in note.message}
-    assert skipped == {"ERG_UNSUPPORTED_PRIMITIVE", "ERG_SKIPPED_OPERAND"}
+    # The torus is also named among what ESATAN would number and this read did not.
+    assert skipped == {
+        "ERG_UNSUPPORTED_PRIMITIVE",
+        "ERG_SKIPPED_OPERAND",
+        "ERG_AUTO_NUMBERS_UNCERTAIN",
+    }
     assert "ERG_UNKNOWN_GEOMETRY" not in diagnostics.codes()
 
 

@@ -48,6 +48,7 @@ class GeometryIo:
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
         prop_env: str | None = None,
         relocate_includes: bool = False,
+        number_automatically: bool = True,
     ) -> DiagnosticCollector:
         """Load ESATAN geometry into this model, in place.
 
@@ -57,6 +58,11 @@ class GeometryIo:
         ``prop_env`` selects the property environment (``"EOL"``, say) whose
         optical rows are used, as a radiative case selects it; an optical with
         no row for it, and every optical when it is None, uses its default row.
+
+        A surface given no node number is numbered as ESATAN numbers it, in the
+        order of the model (``ERG_AUTO_NODE_NUMBERS``); those numbers are ESATAN's
+        only for a file read whole.  ``number_automatically=False`` leaves such
+        surfaces unnumbered instead.
 
         An included file that cannot be found raises.  A model often names its
         files by absolute paths on the machine it was written on;
@@ -77,6 +83,7 @@ class GeometryIo:
             on_diagnostic=on_diagnostic,
             prop_env=prop_env,
             relocate_includes=relocate_includes,
+            number_automatically=number_automatically,
         )
 
     def write_esatan_erg(

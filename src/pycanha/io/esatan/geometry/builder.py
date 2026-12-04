@@ -234,7 +234,6 @@ class _Builder:
         self.consumed: set[str] = set()
         self.unhandled: list[ast.Statement] = []
         self._order: list[str] = []
-        self._unnumbered: list[str] = []
         self._boxes: dict[str, tuple[int, bool, str | None]] = {}
         """Boxes still read as geometry, as (definition line, is meshed, file)."""
         self._prisms: dict[str, tuple[int, int, bool, str | None]] = {}
@@ -269,14 +268,14 @@ class _Builder:
 
     # -- entry point -------------------------------------------------------
 
-    def run(self, parsed: ast.ModelFile) -> None:
+    def run(self, parsed: ast.ModelFile, *, number_automatically: bool = True) -> None:
         """Interpret every statement, then attach whatever ended up at the top."""
         for statement in parsed.statements:
             # Diagnostics name the file each statement comes from.
             self.diagnostics.current_source = statement.source or None
             self._statement(statement)
         self.diagnostics.current_source = None
-        self._attach_roots(parsed.name)
+        self._number_automatically(self._attach_roots(parsed.name), apply=number_automatically)
         for name, (line, _meshed, source) in self._boxes.items():
             # Reported here rather than where the box was built, because until
             # every statement has been seen it is not known whether the box was
@@ -300,16 +299,6 @@ class _Builder:
                 "with no end caps -- the prism has none",
                 line=line,
                 source=source,
-            )
-        if self._unnumbered:
-            # ESATAN would number these itself, continuing from the last
-            # automatically numbered primitive.  Inventing numbers here would
-            # produce a model that looks correlated with the source and is not.
-            self.diagnostics.warning(
-                "ERG_NO_NODE_NUMBERS",
-                f"{len(self._unnumbered)} surface(s) have no base node number and were left "
-                f"unnumbered: {', '.join(self._unnumbered[:5])}"
-                + (" ..." if len(self._unnumbered) > 5 else ""),
             )
         self._report_environments()
         self.deferred.apply(self.diagnostics)
@@ -349,8 +338,10 @@ class _Builder:
             f"{', '.join(kinds)}",
         )
 
-    def _attach_roots(self, model_name: str) -> None:
-        """Register the model's geometry.
+    def _attach_roots(
+        self, model_name: str
+    ) -> list[GeometryItem | GeometryGroup | GeometryGroupCutted]:
+        """Register the model's geometry; return what was attached, in order.
 
         That is the geometry named like the model, when the file defines one.
         A file without it gets every geometry nothing else took ownership of.
@@ -391,19 +382,85 @@ class _Builder:
                     f"and left out: {', '.join(unreached[:5])}"
                     + (" ..." if len(unreached) > 5 else ""),
                 )
-            return
-        attached: set[int] = set()
+            return [main]
+        attached: dict[int, GeometryItem | GeometryGroup | GeometryGroupCutted] = {}
         for name in roots:
             geometry = self.geometries[name]
             if id(geometry) in attached or self._is_removed(geometry):
                 continue
-            attached.add(id(geometry))
+            attached[id(geometry)] = geometry
             self.model.add(geometry)
         if len(roots) > 1:
             self.diagnostics.info(
                 "ERG_MULTIPLE_ROOTS",
                 f"{model_name or 'the model'} has {len(roots)} unreferenced top-level "
                 f"geometries, all attached to the root: {', '.join(roots)}",
+            )
+        return list(attached.values())
+
+    def _number_automatically(
+        self,
+        roots: Sequence[GeometryItem | GeometryGroup | GeometryGroupCutted],
+        *,
+        apply: bool = True,
+    ) -> None:
+        """Number every active side that has no ``nbase``, as ESATAN does.
+
+        ESATAN walks the model hierarchy in order -- the operands of each
+        combination as written, depth first -- and gives such a side one number
+        per face pair, from 1 and then on from the last number it gave.  A
+        surface's numbers are one unbroken run: when the next numbers are
+        broken by one a side of the model states, the run starts after it, and
+        the numbers it passed over stay unused.  A shell with neither side
+        numbered takes the same numbers on both.  The numbers are not in the
+        file, so they are ESATAN's only for a file read whole, and only when
+        nothing ESATAN would number too was left out of the read: both are
+        reported.  Without *apply* the sides stay unnumbered, and are reported.
+        """
+        items: list[GeometryItem] = []
+        seen: set[int] = set()
+        for item in (item for root in roots for item in _surfaces(root)):
+            if id(item) not in seen:
+                seen.add(id(item))
+                items.append(item)
+        pending = [(item, _unnumbered_sides(item.thermal_mesh)) for item in items]
+        pending = [(item, sides) for item, sides in pending if sides]
+        if not pending:
+            return
+        if not apply:
+            self.diagnostics.warning(
+                "ERG_NO_NODE_NUMBERS",
+                f"{len(pending)} surface(s) have no base node number and were left unnumbered: "
+                + ", ".join(item.name for item, _ in pending[:5])
+                + (" ..." if len(pending) > 5 else ""),
+            )
+            return
+        stated = {number for item in items for number in _stated_numbers(item.thermal_mesh)}
+        following = 1
+        for item, sides in pending:
+            count = item.thermal_mesh.num_face_pairs
+            start = following
+            clash = [number for number in range(start, start + count) if number in stated]
+            while clash:
+                start = clash[-1] + 1
+                clash = [number for number in range(start, start + count) if number in stated]
+            for side in sides:
+                setattr(item.thermal_mesh, f"node{side}_start", start)
+                setattr(item.thermal_mesh, f"node{side}_step", 1)
+            following = start + count
+        self.diagnostics.info(
+            "ERG_AUTO_NODE_NUMBERS",
+            f"{len(pending)} surface(s) have no base node number and were numbered as ESATAN "
+            f"numbers them, from 1 to {following - 1} in the order of the model; the numbers "
+            "are ESATAN's for this file read whole",
+        )
+        if self._skipped:
+            self.diagnostics.warning(
+                "ERG_AUTO_NUMBERS_UNCERTAIN",
+                "ESATAN numbers what this read left out too, in its place in the model, so the "
+                "automatic numbers after it may differ: "
+                + ", ".join(f"{name} ({kind})" for name, kind in list(self._skipped.items())[:5])
+                + (" ..." if len(self._skipped) > 5 else ""),
             )
 
     # -- statement dispatch ------------------------------------------------
@@ -1711,20 +1768,15 @@ class _Builder:
     ) -> None:
         """Map ``nbase`` / ``ndelta`` onto the per-side start and step.
 
-        A missing or zero ``nbase`` asks ESATAN to number the surface itself,
-        continuing from whatever it numbered last.  That sequence cannot be
-        reconstructed from the file, so the surface is left unnumbered and
-        listed in one summary diagnostic instead.
+        A missing or zero ``nbase`` asks ESATAN to number the surface itself;
+        it is numbered once the whole file is read (:meth:`_number_automatically`).
         """
         for side in sides:
             base_key = f"nbase{side}" if f"nbase{side}" in args else "nbase"
             if base_key not in args:
-                if f"opt{side}" in args or f"side{side}" in args:
-                    self._unnumbered.append(f"{name}:surface{side}")
                 continue
             base = args.integer(base_key, 0)
             if base == 0:
-                self._unnumbered.append(f"{name}:surface{side}")
                 setattr(mesh, f"node{side}_start", -1)
                 continue
             setattr(mesh, f"node{side}_start", base)
@@ -2524,6 +2576,41 @@ def _items_of(
             yield from _items_of(child)
 
 
+def _surfaces(geometry: object) -> Iterable[GeometryItem]:
+    """Every surface under *geometry*, in the model's order, depth first.
+
+    The order is the operands of each combination as written; a cut contributes
+    its targets, never its cutters, which have no surfaces of their own.
+    """
+    if isinstance(geometry, GeometryItem):
+        yield geometry
+        return
+    children: list[object] = []
+    if isinstance(geometry, GeometryGroupCutted):
+        children = list(geometry.targets)
+    elif isinstance(geometry, GeometryGroup):
+        children = list(geometry.children)
+    for child in children:
+        yield from _surfaces(child)
+
+
+def _unnumbered_sides(mesh: pcc.gmm.ThermalMesh) -> list[int]:
+    """The active sides of a mesh that no node number was given to."""
+    return [
+        side
+        for side in _BOTH_SIDES
+        if getattr(mesh, f"node{side}_start") < 0 and mesh.is_side_active(side)
+    ]
+
+
+def _stated_numbers(mesh: pcc.gmm.ThermalMesh) -> Iterable[int]:
+    """The node numbers a mesh's numbered sides give its faces."""
+    cells = [(i, j) for j in range(len(mesh.dir2_mesh) - 1) for i in range(len(mesh.dir1_mesh) - 1)]
+    for side in _BOTH_SIDES:
+        if getattr(mesh, f"node{side}_start") >= 0:
+            yield from (int(mesh.node_of(i, j, side)) for i, j in cells)
+
+
 def _subtree(geometry: object) -> Iterable[object]:
     """*geometry* and every group, cut and item under it."""
     pending = [geometry]
@@ -2594,12 +2681,16 @@ def read_erg_into(
     on_diagnostic: Callable[[Diagnostic], None] | None = None,
     prop_env: str | None = None,
     relocate_includes: bool = False,
+    number_automatically: bool = True,
 ) -> DiagnosticCollector:
     """Read ESATAN geometry from *path* into an existing model.
 
     *prop_env* selects the property environment (``"EOL"``, say) whose optical
     rows are used; an optical without a row for it, and every optical when it
     is None, uses its default row.
+
+    A side given no node number is numbered as ESATAN numbers it, unless
+    *number_automatically* is False, which leaves it unnumbered.
 
     An included file that cannot be found raises.  With *relocate_includes*,
     include paths written for another folder are moved to this one: see
@@ -2631,7 +2722,7 @@ def read_erg_into(
             f"the file declares model '{parsed.name}'; it was read into '{model.name}'",
         )
     builder = _Builder(model, collector, prop_env=prop_env)
-    builder.run(parsed)
+    builder.run(parsed, number_automatically=number_automatically)
     collector._deferred = builder.deferred
     collector.report()
     return collector

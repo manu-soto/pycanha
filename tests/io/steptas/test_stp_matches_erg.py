@@ -86,7 +86,12 @@ def items(model: GeometryModel) -> dict[str, GeometryItem]:
 @pytest.fixture(scope="module")
 def both() -> tuple[dict[str, GeometryItem], dict[str, GeometryItem]]:
     in_erg = GeometryModel("in_erg")
-    in_erg.io.read_esatan_erg(CORPUS_ERG, on_diagnostic=lambda _note: None)
+    # The corpus has grown since the `.stp` was made, so the numbers ESATAN would
+    # give its unnumbered sides now are not the ones the `.stp` holds: those
+    # sides are left unnumbered here, and only the stated numbers are compared.
+    in_erg.io.read_esatan_erg(
+        CORPUS_ERG, on_diagnostic=lambda _note: None, number_automatically=False
+    )
     in_steptas = GeometryModel("in_steptas")
     in_steptas.io.read_steptas(CORPUS_STP, on_diagnostic=lambda _note: None)
     return items(in_erg), items(in_steptas)
