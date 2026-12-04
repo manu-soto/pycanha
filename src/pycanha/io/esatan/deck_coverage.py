@@ -152,7 +152,13 @@ _ROWS: tuple[Row, ...] = (
         "incident fluxes: not used by the heat balance (a warning)",
     ),
     Row("unknown node entity", "$NODES", "dropped", "DECK_UNKNOWN_ENTITY"),
-    Row("inactive X nodes", "$NODES", "dropped", "DECK_INACTIVE_NODE", "their conductors stay"),
+    Row(
+        "inactive X nodes",
+        "$NODES",
+        "supported",
+        "DECK_INACTIVE_NODE",
+        "kept aside with their conductors, outside the network, as out of ESATAN's solution",
+    ),
     Row(
         "fluid nodes F, J, K, R, H",
         "$NODES",

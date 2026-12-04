@@ -131,6 +131,11 @@ no heat in ESATAN-TMS either. The incident fluxes ``QAI``, ``QEI`` and ``QSI``,
 which do not enter the heat balance, and undefined values (``U``) get a
 warning.
 
+Inactive (``X``) nodes are kept aside, outside the network, as ESATAN-TMS leaves
+them out of its solution: ``reader.inactive_nodes`` holds them with their
+entities, ``reader.inactive_conductors`` the conductors that reach them. An
+expression that reads an entity of an inactive node takes its value.
+
 What the file expresses and the model does not hold is reported, never left
 out silently: one :class:`~pycanha.io.diagnostics.Diagnostic` per construct,
 with a stable code (``DECK_...``) and a severity -- ``error`` when the model

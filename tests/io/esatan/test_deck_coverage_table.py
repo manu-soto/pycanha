@@ -149,7 +149,8 @@ EXAMPLES: dict[str, Example] = {
     "QAI / QEI / QSI": Example("$NODES\nD1 = 'a', T = 20.0, QAI = 2.0, QEI = 1.0, QSI = 3.0;\n"),
     "unknown node entity": Example("$NODES\nD1 = 'a', T = 20.0, NOSUCH = 2.0;\n"),
     "inactive X nodes": Example(
-        _TWO_NODES + "X3 = 'x', T = 5.0, C = 2.0;\n$CONDUCTORS\nGL(1, 3) = 1.0;\n"
+        _TWO_NODES + "X3 = 'x', T = 5.0, C = 2.0;\n$CONDUCTORS\nGL(1, 3) = 1.0;\n",
+        probe=lambda tm, r: 3 in r.inactive_nodes and not tm.tmm.nodes.is_node(3),
     ),
     "fluid nodes F, J, K, R, H": Example(
         "$NODES\nF5 = 'f', A = 0.1, FD = 0.01, FL = 1.0, P = 1.0E5, T = 20.0;\n"

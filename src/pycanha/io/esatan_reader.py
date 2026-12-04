@@ -148,6 +148,10 @@ _OTHER_COND_RE = re.compile(r"\b(GL|GR|GF|GV|GP|M)\s*\([^)]*\)\s*=", re.IGNORECA
 # A geometric node entity in an expression (``A12``, ``EPS3``): the formula
 # engine has no entity for it, but in a deck its value is fixed data.
 _NODE_ATTR_REF_RE = re.compile(r"\b(ALP|EPS|FX|FY|FZ|A)(\d+)\b", re.IGNORECASE)
+# Any entity of a node in an expression (``T12``, ``QI3``), for inactive nodes.
+_INACTIVE_ENTITY_REF_RE = re.compile(
+    r"\b(ALP|EPS|FX|FY|FZ|QA|QE|QI|QS|QR|A|C|T)(\d+)\b", re.IGNORECASE
+)
 _ARRAY_DEF_RE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.*?);",
     re.DOTALL,
@@ -283,6 +287,10 @@ class ESATANReader:
         # Fluid nodes met in $NODES: not in the model, so neither are the
         # conductors that reach them.
         self._fluid_nodes: set[int] = set()
+        # Inactive (X) nodes and the conductors that reach them: outside the
+        # network, as ESATAN-TMS leaves them out of the solution.
+        self._inactive_nodes: dict[int, Any] = {}
+        self._inactive_conductors: list[tuple[str, int, int, float | str]] = []
 
     # --------------------------------------------------- public accessors
 
@@ -314,6 +322,20 @@ class ESATANReader:
         entries on ``tm.thermal_data.tables``.
         """
         return dict(self._arrays)
+
+    @property
+    def inactive_nodes(self) -> dict[int, Any]:
+        """Inactive (``X``) nodes by number, as :class:`pycanha_core.tmm.Node` objects.
+
+        Not in the model's network: ESATAN-TMS leaves them out of the
+        solution, but their entities hold what the file gave them.
+        """
+        return dict(self._inactive_nodes)
+
+    @property
+    def inactive_conductors(self) -> list[tuple[str, int, int, float | str]]:
+        """Conductors that reach an inactive node: ``(kind, n1, n2, value or expression)``."""
+        return list(self._inactive_conductors)
 
     @property
     def block_texts(self) -> dict[str, str]:
@@ -907,12 +929,6 @@ class ESATANReader:
             )
             return
         prefix = head_match.group(1).upper()
-        if prefix == "X":
-            self._diagnostics.error(
-                "DECK_INACTIVE_NODE",
-                f"$NODES: inactive (X) nodes not supported yet; skipped {head_match.group(0)!r}",
-            )
-            return
         node_num = int(head_match.group(2))
 
         rest = text[head_match.end() :]
@@ -930,6 +946,36 @@ class ESATANReader:
         if prefix == "B":
             node.type = pcc.NodeType.BOUNDARY
 
+        pending = len(self._pending_formulas)
+        self._read_node_entities(node, rest)
+        if prefix == "X":
+            self._keep_inactive(node, pending)
+            return
+        self._tmm.add_node(node)
+
+    def _keep_inactive(self, node: Any, pending: int) -> None:
+        """Keep an inactive node aside, without the formulas recorded for it since ``pending``.
+
+        ESATAN-TMS leaves an inactive node out of the solution, while its
+        entities may still be read; outside the network there is no entity a
+        formula could set.
+        """
+        for formula in self._pending_formulas[pending:]:
+            self._diagnostics.warning(
+                "DECK_INACTIVE_FORMULA",
+                f"{formula.label} = {formula.expr!r}: node {formula.node1} is inactive; the "
+                "expression is not evaluated and the entity keeps its default",
+            )
+        del self._pending_formulas[pending:]
+        self._inactive_nodes[node.node_num] = node
+        self._diagnostics.info(
+            "DECK_INACTIVE_NODE",
+            f"X{node.node_num}: inactive, kept aside on reader.inactive_nodes, outside the network",
+        )
+
+    def _read_node_entities(self, node: Any, rest: str) -> None:
+        """Set the entities of a node definition, after its head, on ``node``."""
+        node_num = node.node_num
         for attr_name, expr in _node_entity_assignments(node_num, rest, self._diagnostics):
             if attr_name in _INCIDENT_FLUXES:
                 self._diagnostics.warning(
@@ -950,8 +996,6 @@ class ESATANReader:
                 setattr(node, python_attr, value)
                 if attr_name == "T":
                     self._initial_temps[node_num] = value
-
-        self._tmm.add_node(node)
 
     def _resolve_node_attribute_value(
         self,
@@ -1051,6 +1095,15 @@ class ESATANReader:
             except SafeEvalError:
                 value = None
 
+        if n1 in self._inactive_nodes or n2 in self._inactive_nodes:
+            # Out of the solution with its inactive node; kept as written.
+            self._inactive_conductors.append((kind, n1, n2, clean_expr if value is None else value))
+            self._diagnostics.info(
+                "DECK_INACTIVE_CONDUCTOR",
+                f"{kind}({n1},{n2}): reaches an inactive node; kept aside on "
+                "reader.inactive_conductors",
+            )
+            return
         self._add_conductor(kind, n1, n2, clean_expr, value)
 
     def _report_unread_conductor(self, text: str) -> None:
@@ -1215,8 +1268,9 @@ class ESATANReader:
 
         The formula engine has entities for T, C, the heat sources and the
         conductors only. These geometric entities are fixed data in a deck,
-        so their value can stand in for them. A user constant of the same
-        name is left alone.
+        so their value can stand in for them; so is every entity of an
+        inactive node, which is not in the network. A user constant of the
+        same name is left alone.
         """
         nodes = self._tmm.nodes
         params = self._tmm.parameters
@@ -1230,7 +1284,15 @@ class ESATANReader:
             # In parentheses: a negative value must stay one operand (-0.5**2).
             return f"({float(getter(num))!r})"
 
-        return _NODE_ATTR_REF_RE.sub(value, expr)
+        def inactive(match: re.Match[str]) -> str:
+            # Every entity of an inactive node is fixed data: it is not solved.
+            node = self._inactive_nodes.get(int(match.group(2)))
+            if node is None or params.contains(match.group(0)):
+                return match.group(0)
+            entity = getattr(node, ESATAN_NODE_ATTRS[match.group(1).upper()])
+            return f"({float(entity)!r})"
+
+        return _NODE_ATTR_REF_RE.sub(value, _INACTIVE_ENTITY_REF_RE.sub(inactive, expr))
 
 
 # ---------------------------------------------------------- module helpers
