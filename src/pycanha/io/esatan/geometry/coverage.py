@@ -281,7 +281,16 @@ _INVENTORY: Mapping[str, _Entry] = {
         status="lossy",
     ),
     "SET_ATTRIBUTE_RECURSIVE": _Entry("statement", status="supported"),
-    "dotted attribute assignment": _Entry("statement", status="supported"),
+    "dotted attribute assignment": _Entry(
+        "statement",
+        "a shell's surface attributes; a bulk's, a point's, a coordinate's or an optical's fields",
+        status="supported",
+    ),
+    "shape parameter edited after definition": _Entry(
+        "statement",
+        "XMAX, POINT2 ...: the shell keeps its first shape; reported",
+        status="unsupported",
+    ),
     "REMOVE_FACE / RESTORE_FACES": _Entry(
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
@@ -389,6 +398,9 @@ _PATTERNS: Mapping[str, str] = {
     "array element read": r"=\s*\w+\s*\[[^]]+\]\s*[,;)]",
     "expressions and functions": r"=\s*(TAN|SQRT|SIN|COS)\s*\(",
     "dotted attribute assignment": r"^\w+\.\w+\s*=",
+    "shape parameter edited after definition": (
+        r"(?im)^\w+\.(?:point\d|[xyz]m(?:in|ax)|radius\w*|[hr]m(?:in|ax)|semi_ang|height)\s*="
+    ),
     "REMOVE_FACE / RESTORE_FACES": r"REMOVE_FACE\s*\(",
     "IF / SWITCH": r"^\s*(IF|SWITCH)\s*\(",
     "FOR / WHILE / REPEAT": r"^\s*(FOR\s*\(|WHILE\s*\(|REPEAT\b)",

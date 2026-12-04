@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -43,7 +44,7 @@ from pycanha.gmm.transformations import CoordinateTransformation
 from ..includes import IncludeResolver
 from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
-from ..lang.evaluate import EvaluationError, as_int, as_vector, evaluate
+from ..lang.evaluate import EvaluationError, as_float, as_int, as_vector, evaluate
 from ..lang.interpreter import Interpreter
 from ..lang.parser import INCLUDE_SUFFIXES as _INCLUDE_SUFFIXES
 from ..lang.parser import parse_file
@@ -116,6 +117,21 @@ _TRANSFORMS = frozenset({"ROTATE", "TRANSLATE"})
 
 #: Both surfaces, in the order ESATAN numbers them.
 _BOTH_SIDES = (1, 2)
+
+#: Where each attribute sits in a POINT's and a COORDINATE's value, lower-cased.
+#: A COORDINATE holds its three angles first, then its origin.
+_VALUE_PARTS: dict[str, dict[str, int]] = {
+    "POINT": {"x": 0, "y": 1, "z": 2},
+    "COORDINATE": {"angle_1": 0, "angle_2": 1, "angle_3": 2, "x": 3, "y": 4, "z": 5},
+}
+
+#: The attributes an edit of a built shell applies (or reports as dropped);
+#: any other one -- a shape parameter such as XMAX or POINT2 -- is not applied.
+_SHELL_ATTRIBUTE = re.compile(
+    r"(?:nodes|ratio|meshtype|meshpositions)[123]|(?:side|opt|colour|label|model|criticality"
+    r"|insulation)[12]|(?:bulk|thick|nbase|ndelta)[12]?|ndelta[12]_[12]|composition"
+    r"|analysis_type|through_cond|conductance|emittance"
+)
 
 #: The two per-calculation activity selectors, in the order ACTIVITY pairs them.
 _ACTIVITY_ATTRIBUTES = ("radiative_active_side", "conductive_active_side")
@@ -1207,7 +1223,7 @@ class _Builder:
         sandwich's properties from those of its layers.
         """
         if isinstance(expr, ast.Ref):
-            return self._bulk_field_number(expr) or expr
+            return self._bulk_field_number(expr) or self._value_part(expr) or expr
         result: ast.Expr = expr
         if isinstance(expr, ast.BinOp):
             left, right = self._with_bulk_fields(expr.left), self._with_bulk_fields(expr.right)
@@ -1239,6 +1255,18 @@ class _Builder:
         if value == UNSET_VALUE:
             return None
         return ast.Num(value, line=ref.line, end_line=ref.end_line, source=ref.source)
+
+    def _value_part(self, ref: ast.Ref) -> ast.Num | None:
+        """``p.X`` as a number, when p is a POINT or a COORDINATE holding a value."""
+        parts = _VALUE_PARTS.get(self.declared.get(ref.path[0], ""), {})
+        value = self.variables.get(ref.path[0])
+        if len(ref.path) != 2 or ref.path[1].lower() not in parts or not isinstance(value, tuple):
+            return None
+        place = parts[ref.path[1].lower()]
+        part = value[place] if place < len(value) else None
+        if isinstance(part, bool) or not isinstance(part, int | float):
+            return None
+        return ast.Num(part, line=ref.line, end_line=ref.end_line, source=ref.source)
 
     def _report_unassigned_reads(self, expr: ast.Expr, line: int) -> None:
         """Name array elements read before anything assigned them.
@@ -2688,8 +2716,23 @@ class _Builder:
         if geometry is None:
             if self.declared.get(target.name) == "BULK" or target.name in self.bulk_values:
                 self._bulk_field(target.name, attribute, statement.value, statement.line)
-                return
-            self._store_value(".".join(target.path), statement.value, statement.line)
+            elif not self._edit_value(target.name, attribute, statement):
+                self.diagnostics.unsupported(
+                    "ERG_ATTRIBUTE_TARGET",
+                    f"'{'.'.join(target.path)}' was not applied: '{target.name}' has no "
+                    "attribute of that name read here",
+                    line=statement.line,
+                )
+            return
+        if not _SHELL_ATTRIBUTE.fullmatch(attribute):
+            # A shape parameter (XMAX, POINT2, RADIUS ...) edited after the
+            # shell was built: the shape is not rebuilt.
+            self.diagnostics.unsupported(
+                "ERG_SHAPE_EDIT",
+                f"'{'.'.join(target.path)}' was not applied: a shape edited after it was built "
+                "keeps its first shape",
+                line=statement.line,
+            )
             return
         call = ast.Call(
             "attribute assignment",
@@ -2699,6 +2742,49 @@ class _Builder:
             source=statement.source,
         )
         self._override_objects([geometry], call, _BOTH_SIDES, statement.line)
+
+    def _edit_value(self, name: str, attribute: str, statement: ast.Assignment) -> bool:
+        """``p.X = 1.0;`` on a POINT or COORDINATE, ``o.IR_EMISS = 0.8;`` on an OPTICAL.
+
+        Edits that part of the value, and returns False for an attribute this
+        does not know.  A shell given the optical earlier follows the edit, as
+        it follows a whole new row; a shell built from the point keeps it as it
+        was, where the source format would follow it, and that is reported.
+        """
+        parts = _VALUE_PARTS.get(self.declared.get(name, ""), {})
+        rows = self._optical_rows.get(name, {})
+        old = self.variables.get(name)
+        point = old if attribute in parts and isinstance(old, tuple) else None
+        if point is None and not (attribute in OPTICAL_PROPERTIES and _DEFAULT_ENVIRONMENT in rows):
+            return False
+        value = self._evaluate(statement.value, statement.line)
+        if value is None:
+            return True
+        try:
+            number = as_float(value)
+        except EvaluationError as exc:
+            self.diagnostics.error(
+                "ERG_BAD_VALUE",
+                f"'{name}.{attribute}' was not given {value!r}: {exc}",
+                line=statement.line,
+            )
+            return True
+        if point is not None:
+            values: list[Value] = list(point)
+            values[parts[attribute]] = number
+            if name in self._shell_inputs and tuple(values) != point:
+                self.diagnostics.warning(
+                    "ERG_REBOUND_VARIABLE",
+                    f"'{name}.{attribute}' is set to {number}; geometry already built from "
+                    f"'{name}' keeps its earlier value, where the source model would follow it",
+                    line=statement.line,
+                )
+            self.variables[name] = tuple(values)
+        else:
+            row = list(rows[_DEFAULT_ENVIRONMENT])
+            row[OPTICAL_PROPERTIES.index(attribute)] = number
+            self._set_optical_row(name, None, row)
+        return True
 
     def _override(self, call: ast.Call) -> None:
         """``DEFINE_GEOMETRY_ATTRIBUTES`` / ``SET_ATTRIBUTE_RECURSIVE``."""
