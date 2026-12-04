@@ -6,13 +6,15 @@ package reads them -- :mod:`.source` splits the fixed-form text into
 statements, :mod:`.lexer` cuts each statement into tokens,
 :mod:`.expressions` and :mod:`.parser` build the statement tree of
 :mod:`.ir` -- and runs them: :class:`Interpreter` executes a block with the
-Fortran 77 rules of :mod:`.ftypes` against a :class:`~.model.ModelView`,
-calling ESATAN's library routines through a :class:`Library`.
+Fortran 77 rules of :mod:`.ftypes` against a :class:`~.model.ModelView`
+(:class:`ThermalModelView` for a pycanha model), calling ESATAN's library
+routines through a :class:`Library`.
 """
 
 from __future__ import annotations
 
 from . import ir
+from .entities import ThermalModelView
 from .errors import OpsError, OpsRuntimeError, OpsSyntaxError, OpsUnsupportedError
 from .expressions import parse_expression
 from .interpreter import Interpreter, OpsStop
@@ -33,6 +35,7 @@ __all__ = [
     "OpsUnsupportedError",
     "Param",
     "Routine",
+    "ThermalModelView",
     "Token",
     "TokenKind",
     "ir",

@@ -41,7 +41,7 @@ from .ftypes import (
 )
 from .library import CallContext, Library, Param, Routine
 from .library_names import ESATAN_LIBRARY
-from .storage import CName, Constant, FArray, Ref, Substring, Variable
+from .storage import ArrayElement, CName, Constant, FArray, Ref, Substring, Variable
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -278,7 +278,32 @@ class Interpreter:
 
     def _assign(self, stmt: ir.Assign, frame: _Frame) -> None:
         value = self._eval(stmt.value, frame, stmt.line)
-        self._target(stmt.target, frame, stmt.line).set(value)
+        target = self._target(stmt.target, frame, stmt.line)
+        if isinstance(target, ArrayElement) and target.array.name.upper() not in frame.names:
+            self._check_array_value(target, value, frame, stmt.line)
+        target.set(value)
+
+    def _check_array_value(
+        self, target: ArrayElement, value: Value, frame: _Frame, line: int
+    ) -> None:
+        """A model array element is set by a library call taking its own type.
+
+        ESATAN turns the assignment into a call whose argument must have the
+        array's type; another type is read as that type by the compiled
+        program, as with a routine's argument, so it is refused the same way.
+        """
+        kind = type_of(value)
+        if kind is target.ftype or not (kind.numeric and target.ftype.numeric):
+            return
+        if self.argument_mismatch == "refuse":
+            raise OpsUnsupportedError(
+                f"{kind.value} value assigned to a {target.ftype.value} model array",
+                f"{target.describe()} takes a {target.ftype.value} value, not {kind.value}; the "
+                "compiled program would read it as another type",
+                code="OPS_UNSUPPORTED_ARGUMENT",
+            )
+        msg = f"{target.describe()}: {kind.value} value converted to {target.ftype.value}"
+        self._warn("OPS_ARGUMENT_CONVERTED", msg, frame, line, target.describe())
 
     def _call(self, stmt: ir.Call, frame: _Frame) -> None:
         routine = self.library.get(stmt.name)
