@@ -111,6 +111,17 @@ values that are expressions instead of numbers become parameters and formulas,
 attached once the whole network exists. ``$ARRAYS`` are also registered as
 lookup tables on ``model.tmm.thermal_data.tables``.
 
+A line whose first non-blank character is ``$`` holds a keyword, as in
+ESATAN-TMS. A model may hold several ``$CONSTANTS`` and ``$ARRAYS`` blocks: each
+is read, in order, from its own start; repeated operations blocks are joined.
+A second ``$LOCALS``, ``$NODES``, ``$CONDUCTORS`` or ``$EVENTS``, which
+ESATAN-TMS refuses, is an error (the last one is read, as before), and so is a
+keyword the reader does not know, whose text is skipped rather than read as part
+of another block. One-line ``FUNCTION`` definitions in a data block are reported
+and removed. In a data block only ``#`` starts a comment: ``C = 1.0`` in column
+1 is data, and a Fortran comment line (``C`` or ``!`` and a blank in column 1)
+is skipped with a warning. The title block is kept on ``reader.title``.
+
 ``$EVENTS``, ``$SUBROUTINES``, ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1``,
 ``$VARIABLES2`` and ``$OUTPUTS`` are translated to Python.
 ``emit_python_script=True`` writes the translation next to the source file:

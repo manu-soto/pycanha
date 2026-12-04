@@ -84,9 +84,40 @@ EXAMPLES: dict[str, Example] = {
         files={"coverage.nodes": "D1 = 'a', T = 20.0, C = 1.0;\n"},
         probe=lambda tm, _r: tm.tmm.nodes.is_node(1),
     ),
+    "title block": Example(
+        "  A TITLE LINE\n" + _TWO_NODES, probe=lambda _tm, r: r.title == "A TITLE LINE"
+    ),
+    "$ENDMODEL naming another model": Example(_TWO_NODES + "$ENDMODEL OTHER\n"),
+    "line longer than 255 characters": Example(
+        "$NODES\nD1 = 'a', T = 20.0," + " " * 260 + "C = 1.0;\n",
+        probe=lambda tm, _r: tm.tmm.nodes.get_C(1) == pytest.approx(1.0),
+    ),
+    "character string continued with //": Example(
+        "$NODES\nD1 = 'PANEL'//\n'TOP', T = 20.0, C = 1.0;\n",
+        probe=lambda tm, _r: tm.tmm.nodes.is_node(1),
+    ),
+    "C = value or * continuation in column 1 of a data block": Example(
+        "$NODES\nD1 = 'a', T = 20.0,\nC = 2.0\n* 3.0;\nD2 = 'b', T = 30.0, C = 1.0;\n",
+        probe=lambda tm, _r: tm.tmm.nodes.get_C(1) == pytest.approx(6.0),
+    ),
+    "Fortran comment line (C or ! in column 1) in a data block": Example(
+        "$NODES\nC the first node\nD1 = 'a', T = 20.0, C = 1.0;\nD2 = 'b', T = 30.0, C = 1.0;\n"
+    ),
+    "one-line FUNCTION in a data block": Example(
+        "$CONSTANTS\nREAL*FUNCTION*TWICE(X) = 2.0 * X;\n" + _TWO_NODES
+    ),
     "unknown $keyword": Example(
-        "$CONSTANTS\n$REAL\nK1 = 1.0;\n$NOSUCHBLOCK\nK2 = 2.0;\n" + _TWO_NODES,
-        probe=lambda tm, _r: _param(tm, "K2") is None,
+        "$CONSTANTS\n$REAL\nK1 = 1.0;\n$NOSUCHBLOCK\nK2 = 2.0;\n" + _TWO_NODES
+    ),
+    "$FLUID, $USER_... keywords": Example(_TWO_NODES + "$USER_LIBRARY\n"),
+    "$PARAMETERS": Example(_TWO_NODES + "$PARAMETERS\nOLD = 1.0;\n"),
+    "$CONDUCTORS before $NODES": Example(
+        "$CONDUCTORS\nGL(1, 2) = 1.5;\n" + _TWO_NODES,
+        probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.5),
+    ),
+    "repeated operations block": Example(
+        _TWO_NODES + "$SUBROUTINES\nC first\n$SUBROUTINES\nC second\n",
+        probe=lambda _tm, r: r.block_texts["$SUBROUTINES"].split() == ["C", "first", "C", "second"],
     ),
     "$LOCALS": Example(
         "$LOCALS\n$REAL\nCP = 2.0;\n$NODES\nD1 = 'a', T = 20.0, C = CP * 3.0;\n",
@@ -114,7 +145,7 @@ EXAMPLES: dict[str, Example] = {
             and _array(r, "CB") is not None
         ),
     ),
-    "repeated $LOCALS, $NODES, $ALIAS, $CONDUCTORS or $EVENTS block": Example(
+    "repeated $LOCALS, $NODES, $CONDUCTORS or $EVENTS block": Example(
         _TWO_NODES + "$NODES\nD3 = 'c', T = 1.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.num_nodes == 3,
     ),

@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 _INCLUDE_RE = re.compile(r"""\$INCLUDE\s+["']([^"']+)["']""")
+# ``C = ...`` in column 1 of a data block: an assignment, not a comment (but
+# ``C =====`` is a separator line).
+_C_ASSIGNMENT_RE = re.compile(r"[Cc]\s*=(?!=)")
 
 # Match a Fortran double-precision literal:
 #   - digits with optional decimal point and decimal digits
@@ -90,15 +93,24 @@ def is_fortran_comment_line(line: str) -> bool:
     return tail == "" or tail.isspace()
 
 
-def strip_data_comments(text: str) -> str:
-    """Strip ESATAN ``#`` end-of-line comments and Fortran column-1 ``C``.
+def strip_data_comments(text: str, skipped: list[str] | None = None) -> str:
+    """Strip ESATAN ``#`` end-of-line comments and Fortran column-1 comment lines.
 
     Use this only on data blocks (LOCALS, CONSTANTS, ARRAYS, NODES,
     CONDUCTORS).  Operations blocks must keep their text verbatim.
+
+    In a data block only ``#`` starts a comment in ESATAN-TMS.  A line with
+    ``C``, ``c`` or ``!`` and a blank in column 1, which cannot be data, is
+    skipped all the same, and appended to ``skipped`` for the caller to
+    report.  ``C = 1.0`` (the capacitance of a node, or a constant named C)
+    and a line that starts with ``*`` (a product continued from the line
+    before) are data.
     """
     lines: list[str] = []
     for raw in text.splitlines():
-        if is_fortran_comment_line(raw):
+        if raw[:1] != "*" and is_fortran_comment_line(raw) and not _C_ASSIGNMENT_RE.match(raw):
+            if skipped is not None:
+                skipped.append(raw)
             continue
         # ESATAN end-of-line comment; a '#' inside a string is kept.
         idx = comment_start(raw)

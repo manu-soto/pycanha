@@ -104,9 +104,51 @@ _BLOCK_KEYWORDS: Final[tuple[str, ...]] = (
 _DATA_BLOCKS: Final[frozenset[str]] = frozenset(
     {"$LOCALS", "$NODES", "$CONDUCTORS", "$CONSTANTS", "$ARRAYS"}
 )
+# Blocks a model may hold several of: $CONSTANTS and $ARRAYS (ESATAN User
+# Manual, data format rules), each read from its own start, and the
+# operations blocks, joined in order.
+_REPEATABLE_BLOCKS: Final[frozenset[str]] = frozenset(
+    {
+        "$CONSTANTS",
+        "$ARRAYS",
+        "$SUBROUTINES",
+        "$INITIAL",
+        "$EXECUTION",
+        "$VARIABLES1",
+        "$VARIABLES2",
+        "$OUTPUTS",
+    }
+)
+# Keywords that open a section inside a block rather than a block.
+_SECTION_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {"$REAL", "$INTEGER", "$CHARACTER", "$TABLE", "$CONTROL", "$TIMESTEP", "$OUTPUT"}
+)
+# Blocks of an analysis file this reader does not read yet.
+_UNREAD_BLOCKS: Final[frozenset[str]] = frozenset({"$ALIAS"})
+# An obsolete block ESATAN-TMS still accepts with a warning.
+_OBSOLETE_BLOCKS: Final[frozenset[str]] = frozenset({"$PARAMETERS"})
+# Keywords of the other inputs of ESATAN-TMS: global and fluid-property files.
+_FOREIGN_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {"$USER_LIBRARY", "$USER_NODE_ENTITIES", "$USER_ELEMENTS", "$FLUID", "$END_FLUID"}
+)
+# A line whose first non-blank character is '$' holds a keyword.
+_ANY_KEYWORD_RE = re.compile(r"^[ \t]*(\$[A-Za-z][A-Za-z0-9_]*)", re.MULTILINE)
+# Options on the $EXECUTION line (``$EXECUTION, DYSTOR = 5000``).
+_LINE_OPTIONS_RE = re.compile(r"\A[ \t]*,([^\n]*)")
 
 _MODEL_RE = re.compile(r"\$MODEL\s+([A-Za-z_][A-Za-z0-9_]*)([^\n]*)")
 _ENDMODEL_RE = re.compile(r"\$ENDMODEL\b[^\n]*")
+# The name an $ENDMODEL line gives (in text with its comments removed).
+_ENDMODEL_NAME_RE = re.compile(r"\$ENDMODEL[ \t]+([A-Za-z_][A-Za-z0-9_]*)")
+# The width of an input line ESATAN-TMS reads.
+_LINE_WIDTH: Final[int] = 255
+# A one-line function definition of a data block: [type*]FUNCTION*name(args) = ...;
+_FUNCTION_DEF_RE = re.compile(
+    r"(?:\b[A-Z][A-Z ]*(?:\*\s*\d+\s*)?\*\s*)?\bFUNCTION\s*\*\s*[A-Za-z]\w*[^=;]*=[^;]*;",
+    re.IGNORECASE,
+)
+# A character string continued on the next line with '//'.
+_STRING_CONTINUATION_RE = re.compile(r"//[ \t]*$|^[ \t]*//", re.MULTILINE)
 # Keywords that make a model a copy of another one (a template, a preprocessed
 # model file, an earlier submodel or a virtual model) instead of defining it.
 _IMPLICIT_MODEL_RE = re.compile(
@@ -261,6 +303,8 @@ class ESATANReader:
         )
         # Block text cache populated by parse_analysis_file.
         self._block_texts: dict[str, str] = {}
+        # The lines between $MODEL and the first block keyword.
+        self._title = ""
         # Locals dict from the most recent parse_locals call.
         self._locals: dict[str, str] = {}
         # Initial node temperatures (recorded as nodes are parsed).
@@ -322,6 +366,11 @@ class ESATANReader:
         entries on ``tm.thermal_data.tables``.
         """
         return dict(self._arrays)
+
+    @property
+    def title(self) -> str:
+        """The title block: the lines between ``$MODEL`` and the first block, comments removed."""
+        return self._title
 
     @property
     def inactive_nodes(self) -> dict[int, Any]:
@@ -552,23 +601,14 @@ class ESATANReader:
             # ThermalModel.name is a read-only property that proxies the owned
             # TMM, so set the name on the TMM (which always has a setter).
             self._tmm.name = model_match.group(1)
+            self._read_envelope(raw, sanitised, uncommented, model_match)
 
         # Strip the $MODEL/$ENDMODEL envelope before splitting blocks.
         body = _ENDMODEL_RE.sub("", _MODEL_RE.sub("", sanitised))
 
-        self._block_texts = self._split_into_blocks(body)
-
-        # Process in fixed order regardless of file order.
-        if "$LOCALS" in self._block_texts:
-            self.parse_locals(self._block_texts["$LOCALS"])
-        if "$CONSTANTS" in self._block_texts:
-            self.parse_constants(self._block_texts["$CONSTANTS"])
-        if "$ARRAYS" in self._block_texts:
-            self.parse_arrays(self._block_texts["$ARRAYS"])
-        if "$NODES" in self._block_texts:
-            self.parse_nodes(self._block_texts["$NODES"])
-        if "$CONDUCTORS" in self._block_texts:
-            self.parse_conductors(self._block_texts["$CONDUCTORS"])
+        parts = self._split_into_blocks(body)
+        self._block_texts = {keyword: "\n".join(texts) for keyword, texts in parts.items()}
+        self._parse_data_blocks(parts)
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
@@ -598,34 +638,174 @@ class ESATANReader:
         self._diagnostics.report()
         return self._diagnostics
 
-    @staticmethod
-    def _split_into_blocks(text: str) -> dict[str, str]:
-        """Split a model body into ``{$BLOCK: text}`` pairs.
+    def _read_envelope(
+        self, raw: str, sanitised: str, uncommented: str, model: re.Match[str]
+    ) -> None:
+        """The title block, the ``$ENDMODEL`` name and the line widths of the file."""
+        following = _ANY_KEYWORD_RE.search(sanitised, model.end())
+        title = sanitised[model.end() : following.start() if following else len(sanitised)]
+        self._title = strip_data_comments(title).strip()
+        end = _ENDMODEL_NAME_RE.search(uncommented)
+        if end is not None and end.group(1).upper() != model.group(1).upper():
+            self._diagnostics.warning(
+                "DECK_ENDMODEL_NAME",
+                f"$ENDMODEL {end.group(1)} does not name the model, {model.group(1)}",
+            )
+        long_lines = sum(len(line) > _LINE_WIDTH for line in raw.splitlines())
+        if long_lines:
+            self._diagnostics.warning(
+                "DECK_LONG_LINE",
+                f"{long_lines} lines are longer than the {_LINE_WIDTH} characters ESATAN-TMS "
+                "reads; they were read whole",
+            )
+
+    def _strip_comments(self, text: str) -> str:
+        """A data block's ``text`` without its comments; a Fortran comment line is reported."""
+        skipped: list[str] = []
+        text = strip_data_comments(text, skipped)
+        for line in skipped:
+            self._diagnostics.warning(
+                "DECK_COLUMN1_COMMENT",
+                f"{line.strip()[:40]!r}: only '#' starts a comment in an ESATAN-TMS data "
+                "block; the line is skipped as a Fortran comment",
+            )
+        return text
+
+    def _drop_functions(self, text: str) -> str:
+        """``text`` without its one-line FUNCTION definitions, each reported."""
+
+        def drop(match: re.Match[str]) -> str:
+            self._diagnostics.error(
+                "DECK_FUNCTION_NOT_READ",
+                f"{match.group(0).split('=', 1)[0].strip()}: one-line functions are not read; "
+                "an expression that calls it gets no formula",
+            )
+            return ""
+
+        return _FUNCTION_DEF_RE.sub(drop, text)
+
+    def _parse_data_blocks(self, parts: dict[str, list[str]]) -> None:
+        """Parse the data blocks in a fixed order, whatever order the file uses.
+
+        Repeated ``$CONSTANTS`` and ``$ARRAYS`` blocks are read one by one,
+        each from its own start (its own default type).
+        """
+        if "$LOCALS" in parts:
+            self.parse_locals(parts["$LOCALS"][-1])
+        for part in parts.get("$CONSTANTS", []):
+            self.parse_constants(part)
+        for part in parts.get("$ARRAYS", []):
+            self.parse_arrays(part)
+        if "$NODES" in parts:
+            self.parse_nodes(parts["$NODES"][-1])
+        if "$CONDUCTORS" in parts:
+            self.parse_conductors(parts["$CONDUCTORS"][-1])
+
+    def _split_into_blocks(self, text: str) -> dict[str, list[str]]:
+        """Split a model body into ``{$BLOCK: [text, ...]}``, one text per occurrence.
 
         Keeps the original text per block so operations blocks can be
-        retained verbatim for later phases.
+        retained verbatim for later phases.  A line whose first non-blank
+        character is ``$`` holds a keyword, as in ESATAN-TMS.  One the reader
+        does not know, or knows but does not read, gets a diagnostic and its
+        text is skipped, rather than read as part of the block before it.
         """
-        # Find all block-keyword positions at line start.
-        block_re = re.compile(
-            r"(?m)^\s*(" + "|".join(re.escape(k) for k in _BLOCK_KEYWORDS) + r")\b"
-        )
-        matches = list(block_re.finditer(text))
-        out: dict[str, str] = {}
-        for i, match in enumerate(matches):
-            keyword = match.group(1)
-            start = match.end()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            block_text = text[start:end]
+        found = [
+            (match.group(1).upper(), match)
+            for match in _ANY_KEYWORD_RE.finditer(text)
+            if match.group(1).upper() not in _SECTION_KEYWORDS
+            and match.group(1).upper() != "$INCLUDE"
+        ]
+        out: dict[str, list[str]] = {}
+        for i, (keyword, match) in enumerate(found):
+            end = found[i + 1][1].start() if i + 1 < len(found) else len(text)
+            block_text = text[match.end() : end]
+            if not self._is_read(keyword, text, match):
+                continue
             if keyword in _DATA_BLOCKS:
-                block_text = strip_data_comments(block_text)
-            out[keyword] = block_text
+                block_text = self._strip_comments(block_text)
+                if _STRING_CONTINUATION_RE.search(block_text):
+                    self._diagnostics.warning(
+                        "DECK_STRING_CONTINUATION",
+                        f"{keyword}: a character string continued with '//' is read as "
+                        "written, not joined",
+                    )
+            if keyword == "$EXECUTION":
+                block_text = self._without_line_options(keyword, block_text)
+            if keyword in out and keyword not in _REPEATABLE_BLOCKS:
+                self._diagnostics.error(
+                    "DECK_REPEATED_BLOCK",
+                    f"{keyword} appears more than once, which ESATAN-TMS refuses; the last "
+                    "one is read",
+                )
+            out.setdefault(keyword, []).append(block_text)
+        for keyword, texts in out.items():
+            if len(texts) > 1 and keyword not in _DATA_BLOCKS:
+                self._diagnostics.info(
+                    "DECK_OPERATIONS_JOINED",
+                    f"{keyword} appears {len(texts)} times; the blocks are joined in order",
+                )
+        self._check_block_order([keyword for keyword, _ in found])
         return out
+
+    def _is_read(self, keyword: str, text: str, match: re.Match[str]) -> bool:
+        """Whether the block a keyword opens is read; a diagnostic says why when not."""
+        if keyword in _BLOCK_KEYWORDS:
+            return True
+        line_end = text.find("\n", match.start())
+        line = text[match.start() : line_end if line_end != -1 else len(text)].strip()
+        if keyword in _OBSOLETE_BLOCKS:
+            self._diagnostics.warning(
+                "DECK_OBSOLETE_BLOCK", f"{line!r}: an obsolete block; its content is skipped"
+            )
+        elif keyword in _UNREAD_BLOCKS:
+            self._diagnostics.error(
+                "DECK_BLOCK_NOT_READ", f"{line!r}: this block is not read yet; skipped"
+            )
+        elif keyword in _FOREIGN_KEYWORDS:
+            self._diagnostics.error(
+                "DECK_FOREIGN_KEYWORD",
+                f"{line!r}: a keyword of another ESATAN-TMS input, not of an analysis file; "
+                "its text is skipped",
+            )
+        else:
+            self._diagnostics.error(
+                "DECK_UNKNOWN_KEYWORD", f"{line!r}: unknown keyword; its text is skipped"
+            )
+        return False
+
+    def _check_block_order(self, keywords: list[str]) -> None:
+        """Report a $CONDUCTORS before $NODES, which ESATAN-TMS refuses."""
+        if (
+            "$CONDUCTORS" in keywords
+            and "$NODES" in keywords
+            and keywords.index("$CONDUCTORS") < keywords.index("$NODES")
+        ):
+            self._diagnostics.error(
+                "DECK_BLOCK_ORDER",
+                "$CONDUCTORS comes before $NODES, which ESATAN-TMS refuses; both are read",
+            )
+
+    def _without_line_options(self, keyword: str, block_text: str) -> str:
+        """``block_text`` without the options written on its keyword's line.
+
+        ``$EXECUTION, DYSTOR = n`` sizes ESATAN-TMS's dynamic storage, which
+        has no counterpart here; it is reported, not taken for a statement.
+        """
+        match = _LINE_OPTIONS_RE.match(block_text)
+        if match is None:
+            return block_text
+        self._diagnostics.info(
+            "DECK_EXECUTION_OPTION",
+            f"{keyword}: options {match.group(1).strip()!r} have no effect here",
+        )
+        return block_text[match.end() :]
 
     # -------------------------------------------------------- block parsers
 
     def parse_locals(self, text: str) -> dict[str, str]:
         """Parse a ``$LOCALS`` block; returns and caches the substitution dict."""
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         # Drop any $REAL/$INTEGER/$CHARACTER subheaders.
         text = _TYPE_HEADER_RE.sub("", text)
         result: dict[str, str] = {}
@@ -642,9 +822,9 @@ class ESATANReader:
         subs: dict[str, str] | None = None,
     ) -> None:
         """Parse a ``$CONSTANTS`` block into ``tm.parameters``."""
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        text = self._drop_functions(_apply_substitutions(text, substitutions))
 
         # Walk type sections; default to REAL. A definition's own type
         # (``INTEGER*N = 9;``) overrides its section's.
@@ -687,7 +867,7 @@ class ESATANReader:
         ``tm.thermal_data.tables``.  Higher-dim and 1-D arrays are skipped
         with a log entry.
         """
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
         text = _apply_substitutions(text, substitutions)
 
@@ -758,9 +938,9 @@ class ESATANReader:
         subs: dict[str, str] | None = None,
     ) -> None:
         """Parse a ``$NODES`` block."""
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        text = self._drop_functions(_apply_substitutions(text, substitutions))
 
         for definition in _split_top_level(text, ";"):
             self._parse_one_node(definition)
@@ -785,9 +965,9 @@ class ESATANReader:
         else:
             wanted = {ct.upper() for ct in conductor_type}
 
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        text = self._drop_functions(_apply_substitutions(text, substitutions))
 
         self._parallel_counts = {}
         for definition in _split_top_level(text, ";"):
