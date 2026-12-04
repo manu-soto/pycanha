@@ -25,10 +25,13 @@ blocks from its callbacks in ESATAN-TMS's order:
   ``LOOPCT`` its iterations and ``STEPCT`` one more; ``$OUTPUTS`` every
   ``OUTINT`` and at the end.
 
-ESATAN starts the iterations of a step's end from an explicit forward step,
-pycanha from the start temperatures: the temperatures ``$VARIABLES1`` sees at
-``LOOPCT`` 1 and 2, and the number of iterations, are each solver's own; the
-converged temperatures of each step are what both compute.  A time step that
+The iterations of a step's end start, as ESATAN's do, from its forward step
+(:mod:`.forward`; ``forward_step=False`` starts them from the step's start
+temperatures): ``$VARIABLES1`` at ``LOOPCT`` 1 sees ESATAN's temperatures.
+After that ESATAN iterates node by node and pycanha solves the network
+whole, so the temperatures ``$VARIABLES1`` sees at ``LOOPCT`` 2 and the
+number of iterations are each solver's own; the converged temperatures of
+each step are what both compute.  A time step that
 would change (one that does not divide ``OUTINT`` and the run, or lies
 outside ``DTMIN`` .. ``DTMAX``; ``DTPMAX``, ``DTROCA``, ``ARITH``, ``DAMPT``
 set), ``METHOD`` other than 0 and 2, and a node status changed during the
@@ -55,6 +58,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .errors import OpsRuntimeError, OpsUnsupportedError
+from .forward import ForwardStep
 from .interpreter import Interpreter
 from .library import Library, Routine
 from .routines import default_library
@@ -92,7 +96,8 @@ class OpsRun:
     out).  ``trace``, when a list is given, receives one
     ``(block, STEPCT, LOOPCT)`` per block run.  ``stefan`` sets the solver's
     Stefan-Boltzmann constant; by default it is the model's
-    ``stefan_boltzmann`` when the core has one.
+    ``stefan_boltzmann`` when the core has one.  ``forward_step`` starts the
+    iterations of a transient step from ESATAN's forward step.
     """
 
     def __init__(
@@ -106,13 +111,16 @@ class OpsRun:
         genmor: Callable[[], None] | None = None,
         stefan: Callable[[float], None] | None = None,
         trace: list[tuple[str, int, int]] | None = None,
+        forward_step: bool = True,
     ) -> None:
         self.model = model
         self.view = view
         self.blocks = dict(blocks)
         self.stefan = stefan if stefan is not None else _stefan_setter(model)
         self.trace = trace
+        self.forward_step = forward_step
         self._progress: _Progress | None = None
+        self._forward = ForwardStep()
         library = library if library is not None else default_library()
         library.register(Routine("SOLVFM", (), self._solvfm, doc="Steady state"), replace=True)
         library.register(Routine("SLCRNC", (), self._slcrnc, doc="Crank-Nicolson"), replace=True)
@@ -322,6 +330,8 @@ class OpsRun:
         elif progress.phase == "backward":
             progress.iterations += 1
             self._set("LOOPCT", progress.iterations)
+            if progress.iterations == 1 and self.forward_step:
+                self._forward.apply(self.model, self.view, progress.grid.step)
             if progress.grid.every_iteration or progress.iterations <= 2:
                 self._block("$VARIABLES1")
                 progress.moved = progress.moved or _structure(self.model) != progress.structure
