@@ -157,6 +157,15 @@ _INVENTORY: Mapping[str, _Entry] = {
         status="supported",
     ),
     "TRANSLATE": _Entry("transform", status="supported"),
+    "moved copy (A = TRANSLATE / ROTATE of B)": _Entry(
+        "transform", "the copy is not built and B is not moved; reported", status="unsupported"
+    ),
+    "ROTATE / TRANSLATE in a configuration": _Entry(
+        "transform", "not applied to the nominal placement; reported", status="unsupported"
+    ),
+    "GEOMETRY vector": _Entry(
+        "structure", "its elements are not built; reported", status="unsupported"
+    ),
     "ASSEMBLE, static": _Entry("structure", "orientation NO_ORIENTATION", status="supported"),
     "ASSEMBLE, kinematic": _Entry(
         "structure", "imported in its initial pose; the motion is dropped", status="lossy"
@@ -356,6 +365,11 @@ _PATTERNS: Mapping[str, str] = {
     # meant, so the box has to be found as the operand of one.
     "cut with a box": r"(?s)\b(\w+)\s*=\s*SHELL_(?:SCS_)?BOX\s*\(.*?-\s*\1\b",
     "ROTATE(clear = TRUE)": r"clear\s*=\s*TRUE",
+    "moved copy (A = TRANSLATE / ROTATE of B)": (
+        r"(?m)^\s*(\w+)\s*=\s*(?:TRANSLATE|ROTATE)\s*\(\s*object_name\s*=\s*(?!\1\b)\w"
+    ),
+    "ROTATE / TRANSLATE in a configuration": r"(?:TRANSLATE|ROTATE)\s*\([^;]*configuration\s*=",
+    "GEOMETRY vector": r"^\s*(?:GEOMETRY|SHELL)\s+\w+\s*\[",
     "ASSEMBLE, static": r'orientation\s*=\s*"NO_ORIENTATION"',
     "ASSEMBLE, kinematic": r'orientation\s*=\s*"ROTATE"',
     'meshType "regular" + nodes/ratio': r'meshType\d\s*=\s*"regular"',

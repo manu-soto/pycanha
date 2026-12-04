@@ -609,6 +609,14 @@ class _Builder:
         if statement.dims and kind in _VALUE_KINDS:
             self._declare_array(statement, kind)
             return
+        if statement.dims and kind in _GEOMETRY_KINDS:
+            self.diagnostics.unsupported(
+                "ERG_GEOMETRY_VECTOR",
+                f"'{statement.name}' is a vector of geometries, which is not read: none of its "
+                "elements is in the model",
+                line=statement.line,
+            )
+            return
         if statement.init is None:
             return
         init = statement.init
@@ -691,6 +699,12 @@ class _Builder:
         target = statement.target
         if target.name in self.arrays:
             self._assign_element(statement, target.name)
+        elif self.declared.get(target.name) in _GEOMETRY_KINDS:
+            self.diagnostics.unsupported(
+                "ERG_GEOMETRY_VECTOR",
+                f"an element of '{target.name}' was not built: vectors of geometries are not read",
+                line=statement.line,
+            )
         elif target.name in self.multi_dim:
             self.diagnostics.unsupported(
                 "ERG_ARRAY_DIMENSIONS",
@@ -727,7 +741,7 @@ class _Builder:
                 line=line,
             )
         elif function in _TRANSFORMS:
-            self._apply_transform(function, call, line)
+            self._apply_transform(function, call, line, name)
         elif function == "SINGLE_COMBINATION":
             self._single_combination(name, call, line)
         elif function == "ASSEMBLE":
@@ -1549,6 +1563,7 @@ class _Builder:
         if name is None:
             return
         args = self._arguments(call)
+        self._report_unread(call, args, OPTICAL_ROW)
         row: dict[str, float] = {key: args.real(key, 0.0) for key in OPTICAL_ROW}
         environment = args.text("prop_env", "") or None
         self._set_optical_row(name, environment, [row[key] for key in OPTICAL_PROPERTIES])
@@ -1591,6 +1606,21 @@ class _Builder:
             line=call.line,
         )
         return None
+
+    def _report_unread(self, call: ast.Call, args: Arguments, keys: Iterable[str]) -> None:
+        """Name the number arguments given as a name with no value -- a property table.
+
+        They are left out of *args*, so they read as their default, 0; a value
+        that depends on time or temperature is not read here.
+        """
+        unread = [key for key in keys if key in call.args and key not in args]
+        if unread:
+            self.diagnostics.unsupported(
+                "ERG_PROPERTY_VALUE",
+                f"{call.name}: {', '.join(unread)} given by a name with no number (a property "
+                "table is not read); read as 0",
+                line=call.line,
+            )
 
     def _arguments(self, call: ast.Call) -> Arguments:
         """Evaluate a call's named arguments into typed values.
@@ -2627,6 +2657,7 @@ class _Builder:
         motion dropped.
         """
         args = self._arguments(call)
+        self._report_unread(call, args, ("xt", "yt", "zt", "xr", "yr", "zr"))
         orientation = args.text("orientation", "NO_ORIENTATION").upper()
         rotation_rate = args.real("rotation_rate", 0.0)
         if orientation != "NO_ORIENTATION" or rotation_rate != 0.0:
@@ -2659,12 +2690,34 @@ class _Builder:
 
     # -- transformations ---------------------------------------------------
 
-    def _apply_transform(self, function: str, call: ast.Call, line: int) -> None:
+    def _apply_transform(
+        self, function: str, call: ast.Call, line: int, name: str | None = None
+    ) -> None:
+        """ROTATE / TRANSLATE an object in place; *name* is the symbol assigned, if any."""
         target = call.args.get("object_name")
         if not isinstance(target, ast.Ref) or target.name not in self.geometries:
             self.diagnostics.error(
                 "ERG_TRANSFORM_TARGET",
                 f"{function} names an object that does not exist",
+                line=line,
+            )
+            return
+        if name is not None and name != target.name:
+            # `A = TRANSLATE(object_name = B)` makes A a moved copy and leaves B
+            # where it is; a copy of a geometry is not built here.
+            self.diagnostics.unsupported(
+                "ERG_TRANSFORM_COPY",
+                f"'{name}' would be a moved copy of '{target.name}', which is not built; "
+                f"'{target.name}' stays where it is",
+                line=line,
+            )
+            return
+        if "configuration" in call.args:
+            # A transformation that belongs to one configuration leaves the
+            # nominal placement alone, and configurations are not read.
+            self.diagnostics.unsupported(
+                "ERG_CONFIGURED_TRANSFORM",
+                f"{function} of '{target.name}' belongs to a configuration and was not applied",
                 line=line,
             )
             return
@@ -2679,6 +2732,10 @@ class _Builder:
             )
             return
         args = self._arguments(call)
+        keys = (
+            ("x_ang", "y_ang", "z_ang") if function == "ROTATE" else ("x_dist", "y_dist", "z_dist")
+        )
+        self._report_unread(call, args, keys)
         if function == "ROTATE":
             change = _transformation(
                 np.zeros(3),
