@@ -119,7 +119,22 @@ lookup tables on ``model.tmm.thermal_data.tables``.
 
    reader.parse_analysis_file("model.d", emit_python_script=True)
 
-Submodels and supernodes raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
+Submodels raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
+
+What the file expresses and the model does not hold is reported, never left
+out silently: one :class:`~pycanha.io.diagnostics.Diagnostic` per construct,
+with a stable code (``DECK_...``) and a severity -- ``error`` when the model
+built differs from the one ESATAN-TMS would solve. ``parse_analysis_file``
+returns them (they are also on ``reader.diagnostics``), writes them to a file
+beside the log and logs one line that sums them up, at the level of the worst.
+``ESATANReader(model, strict=True)`` raises on the first error instead:
+
+.. code-block:: python
+
+   diagnostics = reader.parse_analysis_file("model.d")
+   print(diagnostics.summary())
+   if "DECK_FORMULA_NOT_BUILT" in diagnostics.codes():
+       ...
 
 Every parsing method also accepts raw text, so one block can be reprocessed on
 its own:
@@ -129,6 +144,7 @@ its own:
    reader.parse_constants("$CONSTANTS\n$REAL\n  k = 0.5;\n")
    reader.parse_conductors("GL(1,2) = k * 2;", conductor_type="GL")
 
-Three accessors expose what the last parse produced: ``reader.locals``,
-``reader.arrays`` and ``reader.block_texts``, the last holding the raw text of
-every block found.
+Four accessors expose what the last parse produced: ``reader.locals``,
+``reader.arrays``, ``reader.block_texts``, holding the raw text of every block
+found, and ``reader.diagnostics``. A reader forgets what an earlier file left
+when it parses the next one.

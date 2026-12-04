@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import pycanha as pc
+from pycanha.io.diagnostics import Diagnostic, Severity
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan_reader import ESATANReader, _split_top_level
 
@@ -20,8 +21,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _messages(level: pc.LogLevel) -> list[str]:
-    return [r.message for r in pc.log.records(200) if r.level is level]
+def _diagnostics(reader: ESATANReader, code: str) -> list[Diagnostic]:
+    return [d for d in reader.diagnostics if d.code == code]
 
 
 @pytest.fixture
@@ -390,13 +391,12 @@ class TestIntrinsicsRejected:
 
 class TestNodeValues:
     def test_empty_position_is_left_unset(self, reader: ESATANReader) -> None:
-        pc.log.clear_records()
         reader.parse_nodes("D4, , 3.0;\n")
         node = reader._tmm.nodes.get_node_from_node_num(4)
         # The empty position is T; 3.0 keeps its own position, C.
         assert node.T == 0.0
         assert pytest.approx(3.0) == node.C
-        assert any("empty value at position 1" in m for m in _messages(pc.LogLevel.WARN))
+        assert reader.diagnostics.codes() == {"DECK_EMPTY_VALUE"}
 
     def test_negative_attribute_in_expression(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D1 = 'a', T = 1.0, FX = 0.1;\nD2 = 'b', T = 2.0, FX = -0.5;\n")
@@ -413,48 +413,41 @@ class TestParallelConductorRecord:
 
     def test_one_info_record_per_block(self, reader: ESATANReader) -> None:
         self._nodes(reader)
-        pc.log.clear_records()
         reader.parse_conductors(
             "GL(1,2) = 0.5; GL(2,1) = 0.3; GL(1,2) = 0.2;\nGR(2,3) = 0.1; GR(2,3) = 0.1;\n"
             "GL(2,3) = 1.0;\n"
         )
-        records = [m for m in _messages(pc.LogLevel.INFO) if "parallel conductors" in m]
-        assert records == [
-            "$CONDUCTORS: 2 node pairs have parallel conductors, added into one coupling "
-            "each: GL(1,2) x3, GR(2,3) x2"
-        ]
+        (record,) = _diagnostics(reader, "DECK_PARALLEL_CONDUCTORS")
+        assert record.severity is Severity.INFO
+        # The pairs and how many conductors each has.
+        assert "GL(1,2) x3, GR(2,3) x2" in record.message
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(1.0)
 
     def test_no_record_without_parallel_conductors(self, reader: ESATANReader) -> None:
         self._nodes(reader)
-        pc.log.clear_records()
         reader.parse_conductors("GL(1,2) = 0.5; GL(2,3) = 0.3;\n")
-        assert not [m for m in _messages(pc.LogLevel.INFO) if "parallel conductors" in m]
+        assert not _diagnostics(reader, "DECK_PARALLEL_CONDUCTORS")
 
     def test_symbolic_parallel_conductor_counted(self, reader: ESATANReader) -> None:
         self._nodes(reader)
         reader.parse_constants("$REAL\n  k = 2.0;\n")
-        pc.log.clear_records()
         reader.parse_conductors("GL(1,2) = k; GL(1,2) = 0.5;\n")
-        assert (
-            "$CONDUCTORS: 1 node pair has parallel conductors, added into one coupling "
-            "each: GL(1,2) x2" in _messages(pc.LogLevel.INFO)
-        )
+        (record,) = _diagnostics(reader, "DECK_PARALLEL_CONDUCTORS")
+        assert "GL(1,2) x2" in record.message
 
 
 class TestOperationsBlocks:
     def test_one_warning_per_block_with_its_count(self, reader: ESATANReader) -> None:
-        pc.log.clear_records()
         reader.parse_initial("C a comment\n      T1 = 5.0\n      QI2 = 1.0  # load\n\n")
         reader.parse_variables1("      QR4 = 0.05 * T1\n")
-        warnings = _messages(pc.LogLevel.WARN)
-        assert "$INITIAL: 2 statements not applied to the model" in " ".join(warnings)
-        assert "$VARIABLES1: 1 statement not applied to the model" in " ".join(warnings)
+        initial, variables1 = _diagnostics(reader, "DECK_OPERATIONS_NOT_APPLIED")
+        assert initial.message.startswith("$INITIAL: 2 statements")
+        assert variables1.message.startswith("$VARIABLES1: 1 statement")
+        assert initial.severity is Severity.WARNING
 
     def test_no_warning_for_a_block_of_comments(self, reader: ESATANReader) -> None:
-        pc.log.clear_records()
         reader.parse_execution("C nothing here\n# nor here\n")
-        assert not [m for m in _messages(pc.LogLevel.WARN) if "$EXECUTION" in m]
+        assert not reader.diagnostics.codes()
 
 
 class TestModelHeader:
@@ -498,8 +491,8 @@ class TestModelHeader:
         assert reader._tmm.nodes.num_nodes == 1
 
     def test_model_options_are_reported(self, reader: ESATANReader, tmp_path: Path) -> None:
-        deck = tmp_path / "acd.d"
-        deck.write_text(f"$MODEL MAIN, ACDFILE\n{self._BODY}$ENDMODEL MAIN\n")
-        pc.log.clear_records()
-        reader.parse_analysis_file(deck)
-        assert "$MODEL MAIN: options 'ACDFILE' are not applied" in _messages(pc.LogLevel.WARN)
+        deck = tmp_path / "options.d"
+        deck.write_text(f"$MODEL MAIN, GLOBALFILE = lib.gbl\n{self._BODY}$ENDMODEL MAIN\n")
+        diagnostics = reader.parse_analysis_file(deck)
+        assert diagnostics.codes() == {"DECK_MODEL_OPTION"}
+        assert "GLOBALFILE = lib.gbl" in diagnostics.items[0].message

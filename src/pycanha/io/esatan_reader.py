@@ -18,6 +18,7 @@ from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.expressions import SafeEvalError, safe_arithmetic
+from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
 from pycanha.io.esatan.preprocessor import (
     esatan_float,
     expand_includes,
@@ -27,8 +28,9 @@ from pycanha.io.esatan.preprocessor import (
 from pycanha.io.esatan.statement_translator import count_statements, translate_block
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
+    from pycanha.io.diagnostics import Diagnostic
     from pycanha.thermalmodel import ThermalModel
 
 _KELVIN_OFFSET: Final[float] = 273.15
@@ -201,9 +203,22 @@ class ESATANReader:
     or in one shot::
 
         reader.parse_analysis_file("model.d")
+
+    What a ``.d`` file expresses and the model does not hold is reported as a
+    :class:`~pycanha.io.diagnostics.Diagnostic` with a stable code, collected
+    on :attr:`diagnostics`.  ``strict=True`` raises
+    :class:`~pycanha.io.esatan.errors.EsatanParseError` on the first one of
+    severity ``unsupported`` or ``error``; ``on_diagnostic`` receives each one
+    as it is produced.
     """
 
-    def __init__(self, tm: ThermalModel | Any) -> None:
+    def __init__(
+        self,
+        tm: ThermalModel | Any,
+        *,
+        strict: bool = False,
+        on_diagnostic: Callable[[Diagnostic], None] | None = None,
+    ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
         self._tm = tm
@@ -211,7 +226,18 @@ class ESATANReader:
             self._tmm: Any = tm.tmm
         else:
             self._tmm = tm
+        self._strict = strict
+        self._on_diagnostic = on_diagnostic
+        self._reset("")
 
+    def _reset(self, source: str) -> None:
+        """Forget what an earlier file left: everything below is per file."""
+        self._diagnostics = DiagnosticCollector(
+            source=source,
+            strict=self._strict,
+            operation="Read ESATAN analysis file",
+            on_diagnostic=self._on_diagnostic,
+        )
         # Block text cache populated by parse_analysis_file.
         self._block_texts: dict[str, str] = {}
         # Locals dict from the most recent parse_locals call.
@@ -239,6 +265,15 @@ class ESATANReader:
         self._translated_blocks: dict[str, list[str]] = {}
 
     # --------------------------------------------------- public accessors
+
+    @property
+    def diagnostics(self) -> DiagnosticCollector:
+        """What the file expressed that the model does not hold, one coded record each.
+
+        Started afresh by every :meth:`parse_analysis_file`; the block parsers
+        add to it.
+        """
+        return self._diagnostics
 
     @property
     def locals(self) -> dict[str, str]:
@@ -419,7 +454,7 @@ class ESATANReader:
         emit_python_script: bool = False,
         python_script_path: str | Path | None = None,
         relocate_includes: bool = False,
-    ) -> None:
+    ) -> DiagnosticCollector:
         """Parse a complete ESATAN ``.d`` file end-to-end.
 
         The declarative blocks populate the model.  The imperative blocks
@@ -432,8 +467,14 @@ class ESATANReader:
         An ``$INCLUDE`` that cannot be found raises.  ``relocate_includes=True``
         reads include paths written for another folder from this deck's folder
         (or one above it), with one old -> new folder pair for the whole read.
+
+        Returns the diagnostics of this file (also on :attr:`diagnostics`); one
+        log line sums them up, at the level of the worst, and names the file
+        that lists them all.  What an earlier file left on this reader is
+        forgotten first.
         """
         path = Path(filepath)
+        self._reset(str(path))
         raw = expand_includes(path, relocate_includes=relocate_includes)
         sanitised = sanitise_d_notation(raw)
 
@@ -462,7 +503,10 @@ class ESATANReader:
         if model_match is not None:
             options = (model_match.group(2) or "").strip().lstrip(",").strip()
             if options:
-                log.warning(f"$MODEL {model_match.group(1)}: options {options!r} are not applied")
+                self._diagnostics.warning(
+                    "DECK_MODEL_OPTION",
+                    f"$MODEL {model_match.group(1)}: options {options!r} are not applied",
+                )
             # ThermalModel.name is a read-only property that proxies the owned
             # TMM, so set the name on the TMM (which always has a setter).
             self._tmm.name = model_match.group(1)
@@ -509,6 +553,8 @@ class ESATANReader:
                 else path.with_suffix(".py")
             )
             emit_script(target, path.stem, self._translated_blocks)
+        self._diagnostics.report()
+        return self._diagnostics
 
     @staticmethod
     def _split_into_blocks(text: str) -> dict[str, str]:
@@ -571,8 +617,9 @@ class ESATANReader:
                     # Character constants are literal strings only.
                     string = _character_literal(expr)
                     if string is None:
-                        log.warning(
-                            f"$CONSTANTS '{name}': {expr!r} is not a character literal; skipping"
+                        self._diagnostics.error(
+                            "DECK_CONSTANT_NOT_READ",
+                            f"$CONSTANTS '{name}': {expr!r} is not a character literal; skipped",
                         )
                         continue
                     params.add_parameter(name, string)
@@ -603,9 +650,8 @@ class ESATANReader:
         text = _apply_substitutions(text, substitutions)
 
         if _TABLE_KEYWORD_RE.search(text):
-            log.error(
-                "$TABLE blocks are not supported yet; skipping. "
-                "# TODO: support $TABLE multi-axis arrays."
+            self._diagnostics.warning(
+                "DECK_ARRAY_NOT_READ", "$TABLE arrays are not supported yet; skipped"
             )
 
         for match in _ARRAY_DEF_RE.finditer(text):
@@ -616,25 +662,33 @@ class ESATANReader:
             try:
                 values = _parse_array_values(body, cols * rows)
             except ValueError as exc:
-                log.warning(f"$ARRAYS '{name}': could not parse values ({exc}); skipping")
+                self._diagnostics.warning(
+                    "DECK_ARRAY_NOT_READ", f"$ARRAYS '{name}': could not parse values ({exc})"
+                )
                 continue
             if cols < 2:
-                log.warning(
-                    f"$ARRAYS '{name}': only 2-D+ arrays are supported in this phase; skipping"
+                self._diagnostics.warning(
+                    "DECK_ARRAY_NOT_READ",
+                    f"$ARRAYS '{name}': only 2-D+ arrays are supported in this phase",
                 )
                 continue
             try:
                 table = np.array(values, dtype=float).reshape((rows, cols))
             except ValueError as exc:
-                log.warning(f"$ARRAYS '{name}': shape {(rows, cols)} mismatch ({exc}); skipping")
+                self._diagnostics.warning(
+                    "DECK_ARRAY_NOT_READ",
+                    f"$ARRAYS '{name}': shape {(rows, cols)} mismatch ({exc})",
+                )
                 continue
             self._arrays[name] = table
             self._register_array_table(name, table)
 
-        # 1-D-only arrays: log and ignore (no snapshot use).
+        # 1-D-only arrays: reported and left out.
         for match in _ARRAY_1D_RE.finditer(text):
-            name = match.group(1)
-            log.warning(f"$ARRAYS '{name}': 1-D-only arrays are skipped in this phase")
+            self._diagnostics.warning(
+                "DECK_ARRAY_NOT_READ",
+                f"$ARRAYS '{match.group(1)}': 1-D-only arrays are skipped in this phase",
+            )
 
     def _register_array_table(self, name: str, table: np.ndarray) -> None:
         """Register a 2-D array as a LookupTableVec1D in ThermalData."""
@@ -651,7 +705,10 @@ class ESATANReader:
             lookup = lookup_cls(x, y)
             tables_attr.add_table(name, lookup)
         except Exception as exc:
-            log.warning(f"$ARRAYS '{name}': could not register LookupTableVec1D ({exc})")
+            self._diagnostics.warning(
+                "DECK_LOOKUP_TABLE",
+                f"$ARRAYS '{name}': could not register LookupTableVec1D ({exc})",
+            )
 
     def parse_nodes(
         self,
@@ -690,7 +747,9 @@ class ESATANReader:
         self._parallel_counts = {}
         for definition in _split_top_level(text, ";"):
             self._parse_one_conductor(definition, wanted)
-        _log_parallel_conductors("$CONDUCTORS", self._parallel_counts)
+        summary = _parallel_summary("$CONDUCTORS", self._parallel_counts)
+        if summary:
+            self._diagnostics.info("DECK_PARALLEL_CONDUCTORS", summary)
 
     # ------------------------------------------- stubs for later phases
 
@@ -699,7 +758,9 @@ class ESATANReader:
         self._block_texts["$EVENTS"] = text
         # The block is kept but nothing is built from it, and the method
         # returns None either way, so this record is the caller's only signal.
-        log.warning("$EVENTS parsing is not implemented yet; the block was stored, not applied")
+        self._diagnostics.warning(
+            "DECK_BLOCK_NOT_APPLIED", "$EVENTS is not implemented yet; stored, not applied"
+        )
 
     def parse_subroutines(self, text: str, subs: dict[str, str] | None = None) -> None:
         _ = subs
@@ -730,9 +791,10 @@ class ESATANReader:
             # The model is built without these statements (loads, boundary
             # temperatures, case switches...), so its results can differ.
             statements = "1 statement" if count == 1 else f"{count} statements"
-            log.warning(
+            self._diagnostics.warning(
+                "DECK_OPERATIONS_NOT_APPLIED",
                 f"{block}: {statements} not applied to the model "
-                "(translated to a Python sketch only)"
+                "(translated to a Python sketch only)",
             )
 
     def parse_outputs(self, text: str, subs: dict[str, str] | None = None) -> None:
@@ -740,7 +802,9 @@ class ESATANReader:
         self._block_texts["$OUTPUTS"] = text
         # As for $EVENTS: stored, not applied, and nothing in the return value
         # says so.
-        log.warning("$OUTPUTS parsing is not implemented yet; the block was stored, not applied")
+        self._diagnostics.warning(
+            "DECK_BLOCK_NOT_APPLIED", "$OUTPUTS is not implemented yet; stored, not applied"
+        )
 
     # -------------------------------------------------- internal helpers
 
@@ -756,9 +820,10 @@ class ESATANReader:
         try:
             return safe_arithmetic(expr, parameters=self._parameter_values())
         except SafeEvalError as exc:
-            log.warning(
+            self._diagnostics.error(
+                "DECK_CONSTANT_NOT_READ",
                 f"$CONSTANTS '{name}': expression {expr!r} cannot be evaluated as a "
-                f"plain constant ({exc}); skipping"
+                f"plain constant ({exc}); skipped",
             )
             return None
 
@@ -804,13 +869,15 @@ class ESATANReader:
             return
         head_match = _NODE_HEAD_RE.match(text)
         if head_match is None:
-            log.error(f"$NODES: cannot parse node head in {text!r}; skipping")
+            self._diagnostics.error(
+                "DECK_NODE_NOT_READ", f"$NODES: cannot parse node head in {text[:60]!r}; skipped"
+            )
             return
         prefix = head_match.group(1).upper()
         if prefix == "X":
-            log.error(
-                f"$NODES: inactive (X) nodes not supported yet; skipping {head_match.group(0)!r}. "
-                "# TODO: support inactive nodes."
+            self._diagnostics.error(
+                "DECK_INACTIVE_NODE",
+                f"$NODES: inactive (X) nodes not supported yet; skipped {head_match.group(0)!r}",
             )
             return
         node_num = int(head_match.group(2))
@@ -819,9 +886,10 @@ class ESATANReader:
         # Detect supernode merge syntax: "= A:5 + B:12" or any colon path. A
         # colon inside the label is not one ('<model>:<shell>').
         if ":" in _without_strings(text):
-            log.error(
-                f"$NODES: submodel/supernode references not supported yet in {text!r}; "
-                "skipping. # TODO: support submodels."
+            self._diagnostics.error(
+                "DECK_SUBMODEL_REFERENCE",
+                f"$NODES: submodel/supernode references not supported yet in {text[:60]!r}; "
+                "skipped",
             )
             return
 
@@ -829,7 +897,7 @@ class ESATANReader:
         if prefix == "B":
             node.type = pcc.NodeType.BOUNDARY
 
-        for attr_name, expr in _node_entity_assignments(node_num, rest):
+        for attr_name, expr in _node_entity_assignments(node_num, rest, self._diagnostics):
             if attr_name not in ESATAN_NODE_ATTRS:
                 continue
             python_attr = ESATAN_NODE_ATTRS[attr_name]
@@ -867,9 +935,10 @@ class ESATANReader:
         if attr_name in FORMULA_ENTITY_ATTRS:
             self._pending_formulas.append(_PendingFormula(clean, attr_name, node_num))
         else:
-            log.warning(
+            self._diagnostics.error(
+                "DECK_FORMULA_NOT_BUILT",
                 f"{attr_name}{node_num}: attribute {attr_name!r} cannot carry a "
-                f"formula ({clean!r}); no formula attached."
+                f"formula ({clean!r}); no formula attached",
             )
         return None
 
@@ -889,9 +958,9 @@ class ESATANReader:
             if other is not None:
                 kind = other.group(1).upper()
                 if kind in wanted:
-                    log.error(
-                        f"$CONDUCTORS: unsupported syntax {text[:60]!r}; skipping. "
-                        f"# TODO: support {kind} parallel-sequence form."
+                    self._diagnostics.error(
+                        "DECK_CONDUCTOR_NOT_READ",
+                        f"$CONDUCTORS: unsupported syntax {text[:60]!r}; skipped",
                     )
             return
 
@@ -1014,9 +1083,9 @@ class ESATANReader:
             try:
                 entity = pending.entity(network)
             except Exception as exc:
-                log.warning(
-                    f"{pending.label}: could not build entity for "
-                    f"{pending.expr!r} ({exc}); skipping"
+                self._diagnostics.error(
+                    "DECK_FORMULA_NOT_BUILT",
+                    f"{pending.label}: could not build entity for {pending.expr!r} ({exc})",
                 )
                 continue
             try:
@@ -1024,10 +1093,10 @@ class ESATANReader:
                     entity, self._inline_node_attributes(pending.expr)
                 )
             except (ValueError, RuntimeError) as exc:
-                log.warning(
-                    f"{pending.label} = {pending.expr!r}: cannot create formula "
-                    f"(likely an ESATAN intrinsic not yet supported: {exc}); "
-                    "no formula attached. # TODO: GeneralFormula (Python backend)."
+                # An ESATAN intrinsic, most often. TODO: GeneralFormula backend.
+                self._diagnostics.error(
+                    "DECK_FORMULA_NOT_BUILT",
+                    f"{pending.label} = {pending.expr!r}: no formula attached ({exc})",
                 )
                 continue
             formulas.add_formula(formula)
@@ -1037,9 +1106,10 @@ class ESATANReader:
             try:
                 formulas.apply_formulas()
             except Exception as exc:
-                log.warning(
-                    f"apply_formulas() failed after parsing ({exc}); call it "
-                    "manually before solving."
+                self._diagnostics.error(
+                    "DECK_FORMULAS_NOT_APPLIED",
+                    f"apply_formulas() failed after parsing ({exc}); call it manually "
+                    "before solving",
                 )
 
     def _inline_node_attributes(self, expr: str) -> str:
@@ -1073,7 +1143,9 @@ def _without_strings(text: str) -> str:
     return re.sub(r"'[^']*'|\"[^\"]*\"", "''", text)
 
 
-def _node_entity_assignments(node_num: int, rest: str) -> list[tuple[str, str]]:
+def _node_entity_assignments(
+    node_num: int, rest: str, diagnostics: DiagnosticCollector
+) -> list[tuple[str, str]]:
     """``(ENTITY, expression)`` pairs of a node definition after its head.
 
     Entities may be given by position, in ESATAN's order, until the first
@@ -1090,9 +1162,10 @@ def _node_entity_assignments(node_num: int, rest: str) -> list[tuple[str, str]]:
         if not raw_assignment:
             # Not legal; taken as "not given", so the later values keep
             # their positions.
-            log.warning(
+            diagnostics.warning(
+                "DECK_EMPTY_VALUE",
                 f"$NODES: empty value at position {position + 1} in the definition "
-                f"of node {node_num}; left unset"
+                f"of node {node_num}; left unset",
             )
             continue
         if "=" in raw_assignment:
@@ -1102,9 +1175,10 @@ def _node_entity_assignments(node_num: int, rest: str) -> list[tuple[str, str]]:
         elif not by_name and position < len(_POSITIONAL_NODE_ATTRS):
             assignments.append((_POSITIONAL_NODE_ATTRS[position], raw_assignment.strip()))
         else:
-            log.warning(
+            diagnostics.error(
+                "DECK_POSITIONAL_AFTER_NAMED",
                 f"$NODES: value {raw_assignment.strip()!r} after an entity given by name "
-                f"in the definition of node {node_num}; ignored"
+                f"in the definition of node {node_num}; ignored",
             )
     return assignments
 
@@ -1175,14 +1249,21 @@ def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int],
     }
 
 
-def _log_parallel_conductors(source: str, counts: dict[tuple[str, int, int], int]) -> None:
-    """One INFO record for the parallel conductors added into one coupling."""
+def _parallel_summary(source: str, counts: dict[tuple[str, int, int], int]) -> str:
+    """One line on the parallel conductors added into one coupling ('' when none)."""
     if not counts:
-        return
+        return ""
     shown = ", ".join(f"{k}({a},{b}) x{c}" for (k, a, b), c in list(counts.items())[:5])
     more = ", ..." if len(counts) > 5 else ""
     pairs = "1 node pair has" if len(counts) == 1 else f"{len(counts)} node pairs have"
-    log.info(f"{source}: {pairs} parallel conductors, added into one coupling each: {shown}{more}")
+    return f"{source}: {pairs} parallel conductors, added into one coupling each: {shown}{more}"
+
+
+def _log_parallel_conductors(source: str, counts: dict[tuple[str, int, int], int]) -> None:
+    """One INFO record for the parallel conductors added into one coupling."""
+    summary = _parallel_summary(source, counts)
+    if summary:
+        log.info(summary)
 
 
 _ARRAY_SHORTHAND_RE = re.compile(r"(\d+)\s*@\s*(.+)")
