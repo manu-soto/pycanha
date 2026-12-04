@@ -277,6 +277,39 @@ in the body frame and returns the power each node absorbs at 1 W/m^2 is a
 tracer (:class:`~pycanha.orbit.SunlightTracer`); pass its node numbers with
 ``nodes=``.
 
+Loads in a thermal model
+------------------------
+
+:func:`~pycanha.orbit.orbital_loads` gathers the loads of a time line, and
+:meth:`~pycanha.orbit.OrbitalLoads.write` stores them in a thermal model as
+tables against time:
+
+.. code-block:: python
+
+   loads = orb.orbital_loads(tl, maps, sunlight=sunlight)
+   report = loads.write(model)            # periodic over the time line
+   report.tables, report.end_mismatch
+
+Each node gets one table per load, named after it (``orbit_qs_12`` for the
+sunlight absorbed by node 12, ``orbit_qa_12`` and ``orbit_qe_12`` for albedo
+and planet infrared), and a formula on its ``QS``, ``QA`` or ``QE`` that calls
+the table at the solver's time, ``QS12 = orbit_qs_12(time)``; between positions
+the load is interpolated linearly. Tables and formulas have the origin
+``orbital_loads``: writing again replaces them, removes what the new loads no
+longer hold and sets to zero the entries left without a load. A user formula
+on one of these entries, or a user table with one of these names, stays and is
+reported.
+:func:`~pycanha.orbit.remove_orbital_loads` takes the loads out.
+
+By default the tables are periodic: a time line over one orbit, ending where it
+started, repeats for as many orbits as the transient runs, and the loads at its
+two ends must agree within ``end_tolerance`` times the largest load of their
+kind. With ``period=`` longer than the time line, a segment back to the first
+loads closes it. ``periodic=False`` writes a sequence, for an ephemeris or a
+time line over several orbits: outside it the end values are held, and the
+solver reports the queries out of its range after the solve. The solver's time
+is the mission clock of the time line.
+
 Out of scope
 ------------
 

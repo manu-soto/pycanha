@@ -113,3 +113,16 @@ Sunlight
 
 .. autoclass:: SceneTracer
    :members:
+
+Loads in a thermal model
+------------------------
+
+.. autofunction:: orbital_loads
+
+.. autoclass:: OrbitalLoads
+   :members:
+
+.. autoclass:: LoadTables
+
+.. autofunction:: remove_orbital_loads
+.. autofunction:: table_name

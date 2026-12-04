@@ -19,6 +19,10 @@ attitude law (:class:`Pointing` or :class:`LocalFrame`, optionally followed by
     tl = mission.timeline(anomalies=orb.grid(0.0, 360.0, step=5.0))
     tl.sun_direction_body, tl.sunlit_fraction, tl.solar_constant, tl.events
 
+:func:`orbital_loads` turns a time line into the loads on the nodes, and
+:meth:`OrbitalLoads.write` puts them into a thermal model as tables against
+time (:mod:`pycanha.orbit.tables`).
+
 Angles are in degrees and angular rates in degrees per second, lengths in
 metres, times in seconds on one mission clock (:mod:`pycanha.orbit.timeline`);
 the inertial frame is planet-centred with Z the planet's axis
@@ -52,6 +56,7 @@ from .planet import (
     planet_loads,
 )
 from .sunlight import SceneTracer, Sunlight, SunlightTracer, SunSchedule
+from .tables import LoadTables, OrbitalLoads, orbital_loads, remove_orbital_loads, table_name
 from .timeline import Event, Mission, Timeline
 
 __all__ = [
@@ -69,11 +74,13 @@ __all__ = [
     "Euler",
     "Event",
     "Keplerian",
+    "LoadTables",
     "LocalFrame",
     "MapProvider",
     "Mission",
     "NodeLoads",
     "OrbitState",
+    "OrbitalLoads",
     "Planet",
     "PlanetLoads",
     "Plate",
@@ -88,6 +95,9 @@ __all__ = [
     "SurfaceMap",
     "Timeline",
     "grid",
+    "orbital_loads",
     "planet_loads",
+    "remove_orbital_loads",
     "sun_synchronous_inclination",
+    "table_name",
 ]
