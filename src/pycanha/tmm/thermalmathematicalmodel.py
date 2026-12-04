@@ -8,6 +8,7 @@ import numpy as np
 import pycanha_core as pcc
 
 from pycanha.io import ESATANReader
+from pycanha.parameters.formula import _deprecated
 from pycanha.parameters.formulas import Formulas
 from pycanha.parameters.parameters import Parameters
 from pycanha.tmm.conductivecouplings import ConductiveCouplings
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 
 InterpolationMethod = pcc.tmm.InterpolationMethod
 ExtrapolationMethod = pcc.tmm.ExtrapolationMethod
+LookupTable1D = pcc.tmm.LookupTable1D
 
 
 def _as_1d(values: npt.ArrayLike) -> npt.NDArray[np.float64]:
@@ -125,13 +127,19 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         interpolation: InterpolationMethod = InterpolationMethod.LINEAR,
         extrapolation: ExtrapolationMethod = ExtrapolationMethod.CONSTANT,
     ) -> None:
-        """Add a time-driven variable from a lookup table of time.
+        """Add a table of time whose value formulas read as the parameter ``name``.
 
-        Accepts any array-like for ``x_data`` / ``y_data`` (coerced to float64).
+        A table of the parameters evaluated at ``time``: it is looked up at
+        every callback and its value is published as a parameter with the
+        table's name (see ``parameters.add_table``). Accepts any array-like for
+        ``x_data`` / ``y_data`` (coerced to float64).
+
+        The ``time`` parameter follows ``self.time`` in the callbacks only:
+        outside a solve, ``callback_solver_loop()`` after setting ``self.time``
+        publishes the value at that time and applies the formulas.
         """
-        super().add_time_variable(
-            name, _as_1d(x_data), _as_1d(y_data), interpolation, extrapolation
-        )
+        table = LookupTable1D(_as_1d(x_data), _as_1d(y_data), interpolation, extrapolation)
+        self.parameters.add_table(name, table, "time")
 
     def add_temperature_variable(
         self,
@@ -141,13 +149,41 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         interpolation: InterpolationMethod = InterpolationMethod.LINEAR,
         extrapolation: ExtrapolationMethod = ExtrapolationMethod.CONSTANT,
     ) -> None:
-        """Add a temperature-driven variable from a lookup table of temperature.
+        """Add a table of temperature that formulas call as ``name(T)``.
 
-        Accepts any array-like for ``x_data`` / ``y_data`` (coerced to float64).
+        A table of the parameters (see ``parameters.add_table``), e.g. a
+        conductivity in ``GL(1,2) = 0.01 * name((T1 + T2) / 2)``. Accepts any
+        array-like for ``x_data`` / ``y_data`` (coerced to float64).
         """
-        super().add_temperature_variable(
-            name, _as_1d(x_data), _as_1d(y_data), interpolation, extrapolation
-        )
+        table = LookupTable1D(_as_1d(x_data), _as_1d(y_data), interpolation, extrapolation)
+        self.parameters.add_table(name, table)
+
+    # Names of pycanha 0.24, kept for scripts written against it: the variables
+    # are tables of the parameters now.
+
+    def has_time_variable(self, name: str) -> bool:
+        _deprecated("has_time_variable", "parameters.has_table(name)")
+        return bool(self.parameters.has_table(name))
+
+    def get_time_variable(self, name: str) -> pcc.parameters.Table:
+        _deprecated("get_time_variable", "parameters.table(name)")
+        return self.parameters.table(name)
+
+    def remove_time_variable(self, name: str) -> None:
+        _deprecated("remove_time_variable", "parameters.remove_table(name)")
+        self.parameters.remove_table(name)
+
+    def has_temperature_variable(self, name: str) -> bool:
+        _deprecated("has_temperature_variable", "parameters.has_table(name)")
+        return bool(self.parameters.has_table(name))
+
+    def get_temperature_variable(self, name: str) -> pcc.parameters.Table:
+        _deprecated("get_temperature_variable", "parameters.table(name)")
+        return self.parameters.table(name)
+
+    def remove_temperature_variable(self, name: str) -> None:
+        _deprecated("remove_temperature_variable", "parameters.remove_table(name)")
+        self.parameters.remove_table(name)
 
     def read_tmd_transient(
         self,
