@@ -54,3 +54,17 @@ Attitude
    :members:
 
 .. autodata:: DIRECTIONS
+
+Missions and time lines
+-----------------------
+
+.. autoclass:: Mission
+   :members:
+
+.. autoclass:: Timeline
+   :members:
+
+.. autoclass:: Event
+
+.. autoclass:: EclipseModel
+   :members: CYLINDRICAL, SUN_CENTRE, PENUMBRA

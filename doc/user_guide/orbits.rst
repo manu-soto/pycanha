@@ -94,6 +94,52 @@ configurable order. Each angle is a constant, an ``(m, 2)`` table of (clock
 time, angle) read as written, or a function of the clock time, plus a rate
 that counts from ``start_time``.
 
+Missions and time lines
+-----------------------
+
+A :class:`~pycanha.orbit.Mission` joins the planet, the Sun, the orbit, an
+attitude law and an :class:`~pycanha.orbit.EclipseModel`;
+:meth:`~pycanha.orbit.Mission.timeline` evaluates it at every position:
+
+.. code-block:: python
+
+   mission = orb.Mission(
+       planet=earth,
+       sun=sun,
+       orbit=orbit,
+       attitude=orb.Pointing(primary=("+Z", "nadir"), secondary=("+X", "velocity")),
+       eclipse=orb.EclipseModel.PENUMBRA,
+   )
+   tl = mission.timeline(anomalies=orb.grid(0.0, 360.0, step=5.0))
+   tl.time, tl.sun_direction_body, tl.planet_centre_body, tl.sunlit_fraction, tl.events
+
+One clock runs through a mission. ``tl.time`` is the time given (``times=``,
+or an ephemeris's own times) or, for positions given by anomaly, the orbit's
+epoch clock; the Sun's precession, the Euler angles and the J2 drift all read
+it, so arcs computed separately join without restarting anything. The
+mission's ``stefan_boltzmann`` (CODATA by default) is used for the Sun's
+irradiance and the planet's emission.
+
+Shadow
+------
+
+``tl.solar_constant`` is the irradiance without shadow at each position, from
+the spacecraft's distance to the Sun. ``tl.sunlit_fraction`` is the share of
+it that reaches the spacecraft. The planet is a sphere without atmosphere and
+the spacecraft a point:
+
+* ``CYLINDRICAL`` -- a shadow cylinder of the planet's radius along the
+  planet-to-Sun line; 0 or 1.
+* ``SUN_CENTRE`` -- the ray from the Sun's centre to the spacecraft passes
+  through the planet; 0 or 1.
+* ``PENUMBRA`` -- the exact visible fraction of the solar disc, fading from 1
+  to 0 through the penumbra.
+
+``tl.events`` lists each shadow boundary crossed in the arc, located to
+round-off. ``eclipse_offset`` adds two positions around each of them, half the
+given angle of anomaly on either side, so that tabulated loads hold the
+transition.
+
 Out of scope
 ------------
 
