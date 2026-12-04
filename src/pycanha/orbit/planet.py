@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 from scipy.sparse import csr_matrix
 
+from ._fold import GridSamples, fold
 from ._geometry import unit
 from .bodies import SurfaceMap
 from .eclipse import cap_overlap_rad
@@ -739,12 +740,11 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
     on the limb count with the share of their solid angle the planet covers.
     The loads are the maps times these vectors.
 
-    Speed: positions that see the planet from the same place in the body frame
-    (a nadir-pointed circular orbit, for instance) share one geometric view and
-    cost little each; when that place changes at every position (an inertial
-    or Sun-pointed body, an eccentric orbit) each position pays for its own
-    view over all the grid's samples, and surface maps are read per position.
-    ``chunk`` positions are aggregated at a time.
+    Speed: a planet of uniform albedo and temperature is folded for blocks of
+    positions at once (only the grid's cells near the planet's disc are
+    examined, a view shared by many positions -- a nadir-pointed circular
+    orbit -- is one matrix product). Surface maps are read position by
+    position, ``chunk`` positions at a time.
 
     From inside the planet's shadow only its night side is in view, so the
     albedo there comes out as zero from the geometry itself.
@@ -767,7 +767,51 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
     centre = timeline.planet_centre_body
     sun_body = timeline.to_body(unit(timeline.sun_position))
     emitted = timeline.stefan_boltzmann * planet.ir_emissivity
-    mapped = _MapReader(timeline, both_bands=need_ir and need_alb)
+    if not isinstance(temperature, SurfaceMap) and not isinstance(albedo, SurfaceMap):
+        q_ir, q_alb = fold(
+            _grid_samples(maps.grid),
+            centre=centre,
+            sun_body=sun_body,
+            radius=planet.radius,
+            infrared=maps.infrared if need_ir else None,
+            solar=maps.solar if need_alb else None,
+            ir_flux=emitted * float(temperature) ** 4,
+            albedo_flux=float(albedo) * np.asarray(timeline.solar_constant),
+        )
+    else:
+        _fold_by_view(timeline, maps, chunk, centre, sun_body, emitted, q_ir, q_alb)
+    return PlanetLoads(
+        infrared=None if q_ir is None else NodeLoads._own(timeline.time, maps.nodes, q_ir),
+        albedo=None if q_alb is None else NodeLoads._own(timeline.time, maps.nodes, q_alb),
+    )
+
+
+def _grid_samples(grid: DirectionGrid) -> GridSamples:
+    return GridSamples(
+        directions=grid.directions,
+        share=grid._share,
+        radius=grid.sample_radius_rad,
+        cos_radius=grid._cos_radius,
+        sin_radius=grid._sin_radius,
+        bins=grid.bins,
+        n_bins=grid.n_bins,
+    )
+
+
+def _fold_by_view(
+    timeline: Timeline,
+    maps: DirectionMaps,
+    chunk: int,
+    centre: NDArray[np.float64],
+    sun_body: NDArray[np.float64],
+    emitted: float,
+    q_ir: NDArray[np.float64] | None,
+    q_alb: NDArray[np.float64] | None,
+) -> None:
+    """The fold view by view, position by position: what surface maps need, and the reference."""
+    planet = timeline.planet
+    temperature, albedo = planet.ir_temperature, planet.albedo
+    mapped = _MapReader(timeline, both_bands=q_ir is not None and q_alb is not None)
 
     # positions that see the planet from the same body-frame place share a view
     _, group = np.unique(np.round(centre, 3), axis=0, return_inverse=True)
@@ -795,7 +839,3 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
                     radiosity *= float(albedo)
                 q_alb[part] = (solar_map @ (view.aggregate @ radiosity)).T
             mapped.clear()
-    return PlanetLoads(
-        infrared=None if q_ir is None else NodeLoads._own(timeline.time, maps.nodes, q_ir),
-        albedo=None if q_alb is None else NodeLoads._own(timeline.time, maps.nodes, q_alb),
-    )

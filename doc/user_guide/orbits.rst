@@ -222,11 +222,17 @@ albedo), about half that at half-degree bins and under 5e-4 at quarter-degree
 bins. From inside the planet's shadow only the night side is in view, so the
 albedo there is zero.
 
-Positions that see the planet from the same place in the body frame (a
-nadir-pointed circular orbit) share one geometric view and cost little each.
-When that place changes at every position (an inertial or Sun-pointed body, an
-eccentric orbit), each position pays for its own view over all the grid's
-samples, and surface maps are read at every position.
+For a planet of uniform albedo and temperature, only the cells near the
+planet's disc are examined at a position, the cap test is made only where the
+limb crosses, and positions that see the planet from the same place in the body
+frame (a nadir-pointed circular orbit) share one geometric view, in which a cell
+wholly lit or wholly dark costs one product per position. When that place
+changes at every position (an inertial or Sun-pointed body, an eccentric orbit),
+each position pays for the samples of its own view: the albedo needs the Sun's
+cosine at every point seen. The cost grows with the samples per cell
+(``samples`` of :meth:`~pycanha.orbit.DirectionGrid.octahedral`); one sample
+per cell costs less and is less exact at the limb. Surface maps are read
+position by position.
 
 Sunlight on the spacecraft
 --------------------------
