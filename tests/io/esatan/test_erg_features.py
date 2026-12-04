@@ -739,13 +739,18 @@ def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -
     ]
 
 
-def test_a_node_without_geometry_has_nowhere_to_go(tmp_path: Path) -> None:
-    """A geometry model holds shapes, and this construct describes none."""
+def test_a_node_without_geometry_is_kept_beside_the_shapes(tmp_path: Path) -> None:
+    """No shape in the scene tree, but a node with its capacity, position and label."""
     model, diagnostics = build(tmp_path, LUMP, "KEEPER + LUMP")
-    unsupported = [note for note in diagnostics if note.code == "ERG_UNSUPPORTED_CONSTRUCT"]
-    assert len(unsupported) == 1
-    assert "NON_GEOMETRIC_THERMAL_NODE" in unsupported[0].message
     assert "LUMP" not in names(model)
+    (node,) = model.non_geometric_nodes
+    assert (node.name, node.node_number, node.label) == ("LUMP", 10500, "lump")
+    assert node.position == pytest.approx((7.0, 0.0, 0.0))
+    # Volume x density x specific heat of Steel.
+    assert node.capacity() == pytest.approx(0.001 * 7900.0 * 500.0)
+    assert "ERG_UNSUPPORTED_CONSTRUCT" not in diagnostics.codes()
+    # The sub-model name has nowhere to go, as for a shell.
+    assert "ERG_DROPPED_SUBMODEL" in diagnostics.codes()
 
 
 def test_a_removed_face_is_an_error_because_the_area_is_wrong(tmp_path: Path) -> None:

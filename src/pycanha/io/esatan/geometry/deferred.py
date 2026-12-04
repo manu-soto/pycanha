@@ -195,7 +195,8 @@ class _Kind:
     reported as a warning, since nothing is missing from the model but the value."""
 
 
-#: Every kind, in the order they are reported.
+#: Every kind not applied yet, in the order they are reported.  The records of
+#: ``non_geometric_nodes`` are kept as read; the builder applies them.
 _KINDS = (
     _Kind(
         "conductive_interfaces",
@@ -249,12 +250,6 @@ _KINDS = (
         "cut that keeps the inside",
         "cuts that keep the inside",
         "those cutters do not cut",
-    ),
-    _Kind(
-        "non_geometric_nodes",
-        "non-geometric node",
-        "non-geometric nodes",
-        "they are not in the model",
     ),
     _Kind("solid_primitives", "solid", "solids", "they are not in the model"),
 )

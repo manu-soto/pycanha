@@ -109,7 +109,12 @@ _INVENTORY: Mapping[str, _Entry] = {
     "SHELL_PIPE_BEND": _Entry("component", _PIPES),
     "SOLID_CYLINDER_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
     "SOLID_CONE_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
-    "NON_GEOMETRIC_THERMAL_NODE": _Entry("node", "a thermal node with no geometry"),
+    "NON_GEOMETRIC_THERMAL_NODE": _Entry(
+        "node",
+        "kept beside the shapes and added by the conduction build; numbered automatically "
+        "where it stands when it has no node_number",
+        status="supported",
+    ),
     "NON_GEOMETRIC_FLUID_NODE": _Entry("node", "a fluid node; no thermo-hydraulic model here"),
     # -- composition and placement
     "combine (+)": _Entry(

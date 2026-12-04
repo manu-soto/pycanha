@@ -35,6 +35,7 @@ import pycanha_core as pcc
 # reaches this package through its own `io` accessor, so going through the
 # package __init__ would close an import cycle.
 from pycanha.gmm.materials import Color, OpticalMaterial
+from pycanha.gmm.nongeometric import NonGeometricNode as ModelNode
 from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
 from pycanha.gmm.transformations import CoordinateTransformation
@@ -42,7 +43,7 @@ from pycanha.gmm.transformations import CoordinateTransformation
 from ..includes import IncludeResolver
 from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
-from ..lang.evaluate import EvaluationError, as_int, evaluate
+from ..lang.evaluate import EvaluationError, as_int, as_vector, evaluate
 from ..lang.parser import INCLUDE_SUFFIXES as _INCLUDE_SUFFIXES
 from ..lang.parser import parse_file
 from .deferred import (
@@ -265,6 +266,10 @@ class _Builder:
         """The name in the model of each name the file uses (see _core_name)."""
         self._taken_names: set[str] = set()
         """Every name given in the model so far, lower-cased."""
+        #: NON_GEOMETRIC_THERMAL_NODE symbols, by name, and for each the sum
+        #: that last named it with the node's place among that sum's shapes.
+        self._nodes: dict[str, ModelNode] = {}
+        self._node_owners: dict[str, tuple[str, int]] = {}
 
     # -- entry point -------------------------------------------------------
 
@@ -276,6 +281,7 @@ class _Builder:
             self._statement(statement)
         self.diagnostics.current_source = None
         self._number_automatically(self._attach_roots(parsed.name), apply=number_automatically)
+        self._attach_nodes(parsed.name)
         for name, (line, _meshed, source) in self._boxes.items():
             # Reported here rather than where the box was built, because until
             # every statement has been seen it is not known whether the box was
@@ -412,47 +418,61 @@ class _Builder:
         surface's numbers are one unbroken run: when the next numbers are
         broken by one a side of the model states, the run starts after it, and
         the numbers it passed over stay unused.  A shell with neither side
-        numbered takes the same numbers on both.  The numbers are not in the
+        numbered takes the same numbers on both.  A node without geometry and
+        without ``node_number`` takes the next number where it stands in the
+        model, in the same sequence; a stated node number is skipped as a
+        stated side number is.  The numbers are not in the
         file, so they are ESATAN's only for a file read whole, and only when
         nothing ESATAN would number too was left out of the read: both are
         reported.  Without *apply* the sides stay unnumbered, and are reported.
         """
-        items: list[GeometryItem] = []
-        seen: set[int] = set()
-        for item in (item for root in roots for item in _surfaces(root)):
-            if id(item) not in seen:
-                seen.add(id(item))
-                items.append(item)
-        pending = [(item, _unnumbered_sides(item.thermal_mesh)) for item in items]
-        pending = [(item, sides) for item, sides in pending if sides]
+        entries = self._in_model_order(roots)
+        pending: list[tuple[GeometryItem | ModelNode, list[int]]] = []
+        for entry in entries:
+            if isinstance(entry, GeometryItem):
+                sides = _unnumbered_sides(entry.thermal_mesh)
+                if sides:
+                    pending.append((entry, sides))
+            elif entry.node_number <= 0:
+                pending.append((entry, []))
         if not pending:
             return
         if not apply:
             self.diagnostics.warning(
                 "ERG_NO_NODE_NUMBERS",
-                f"{len(pending)} surface(s) have no base node number and were left unnumbered: "
-                + ", ".join(item.name for item, _ in pending[:5])
+                f"{len(pending)} surface(s) or node(s) have no node number and were left "
+                "unnumbered: "
+                + ", ".join(entry.name for entry, _ in pending[:5])
                 + (" ..." if len(pending) > 5 else ""),
             )
             return
-        stated = {number for item in items for number in _stated_numbers(item.thermal_mesh)}
+        stated = {
+            number
+            for entry in entries
+            if isinstance(entry, GeometryItem)
+            for number in _stated_numbers(entry.thermal_mesh)
+        }
+        stated.update(node.node_number for node in self._nodes.values() if node.node_number > 0)
         following = 1
-        for item, sides in pending:
-            count = item.thermal_mesh.num_face_pairs
+        for entry, sides in pending:
+            count = entry.thermal_mesh.num_face_pairs if isinstance(entry, GeometryItem) else 1
             start = following
             clash = [number for number in range(start, start + count) if number in stated]
             while clash:
                 start = clash[-1] + 1
                 clash = [number for number in range(start, start + count) if number in stated]
-            for side in sides:
-                setattr(item.thermal_mesh, f"node{side}_start", start)
-                setattr(item.thermal_mesh, f"node{side}_step", 1)
+            if isinstance(entry, GeometryItem):
+                for side in sides:
+                    setattr(entry.thermal_mesh, f"node{side}_start", start)
+                    setattr(entry.thermal_mesh, f"node{side}_step", 1)
+            else:
+                entry.node_number = start
             following = start + count
         self.diagnostics.info(
             "ERG_AUTO_NODE_NUMBERS",
-            f"{len(pending)} surface(s) have no base node number and were numbered as ESATAN "
-            f"numbers them, from 1 to {following - 1} in the order of the model; the numbers "
-            "are ESATAN's for this file read whole",
+            f"{len(pending)} surface(s) or node(s) have no node number and were numbered as "
+            f"ESATAN numbers them, from 1 to {following - 1} in the order of the model; the "
+            "numbers are ESATAN's for this file read whole",
         )
         if self._skipped:
             self.diagnostics.warning(
@@ -462,6 +482,52 @@ class _Builder:
                 + ", ".join(f"{name} ({kind})" for name, kind in list(self._skipped.items())[:5])
                 + (" ..." if len(self._skipped) > 5 else ""),
             )
+
+    def _in_model_order(
+        self, roots: Sequence[GeometryItem | GeometryGroup | GeometryGroupCutted]
+    ) -> list[GeometryItem | ModelNode]:
+        """Every surface and node without geometry the model holds, in its order, depth first.
+
+        A sum lists its operands as written, so a node sits among the shapes
+        of the sum that names it, where it was named; a node no sum names
+        comes last.
+        """
+        names = {id(geometry): name for name, geometry in self.geometries.items()}
+        held: dict[str, list[tuple[int, ModelNode]]] = {}
+        free: list[ModelNode] = []
+        for name, node in self._nodes.items():
+            owner = self._node_owners.get(name)
+            if owner is None:
+                free.append(node)
+            else:
+                held.setdefault(owner[0], []).append((owner[1], node))
+        entries: list[GeometryItem | ModelNode] = []
+        seen: set[int] = set()
+
+        def walk(geometry: object) -> None:
+            if id(geometry) in seen:
+                return
+            seen.add(id(geometry))
+            if isinstance(geometry, GeometryItem):
+                entries.append(geometry)
+                return
+            children: list[object] = []
+            if isinstance(geometry, GeometryGroupCutted):
+                children = list(geometry.targets)
+            elif isinstance(geometry, GeometryGroup):
+                children = list(geometry.children)
+            nodes = [
+                (min(at, len(children)), node)
+                for at, node in held.get(names.get(id(geometry), ""), [])
+            ]
+            for place, child in enumerate([*children, None]):
+                entries.extend(node for at, node in nodes if at == place)
+                if child is not None:
+                    walk(child)
+
+        for root in roots:
+            walk(root)
+        return [*entries, *free]
 
     # -- statement dispatch ------------------------------------------------
 
@@ -614,6 +680,9 @@ class _Builder:
             self._single_combination(name, call, line)
         elif function == "ASSEMBLE":
             self._assemble(name, call, line)
+        elif function == "NON_GEOMETRIC_THERMAL_NODE":
+            self._defer_construct(name, call, line)
+            self._non_geometric_node(name, call, line)
         elif function in UNSUPPORTED_CONSTRUCTS:
             self._skipped[name] = call.name
             self.diagnostics.unsupported(
@@ -657,6 +726,96 @@ class _Builder:
                     line=line,
                 )
             )
+
+    def _non_geometric_node(self, name: str, call: ast.Call, line: int) -> None:
+        """``NON_GEOMETRIC_THERMAL_NODE``: a thermal node with no surface.
+
+        Its capacity is the volume times the bulk's density and specific heat
+        when both are given -- ESATAN then ignores a ``capacitance_override``
+        -- and the override otherwise; with neither ESATAN refuses the node.
+        It is drawn at ``origin``; it has no area.
+        """
+        args = self._arguments(call)
+        given = {key for key in ("bulk", "volume", "capacitance_override") if key in call.args}
+        node = ModelNode(name, 0)
+        reason = ""
+        try:
+            node.node_number = args.integer("node_number", 0)
+            node.label = args.text("label1", "")
+            if "origin" in args:
+                x, y, z = as_vector(args.raw("origin") or ())
+                node.position = (x, y, z)
+            if {"bulk", "volume"} <= given:
+                node.bulk = self._lookup_bulk(call, args, "bulk", line)
+                node.volume = args.real("volume", 0.0)
+            elif "capacitance_override" in given:
+                node.capacitance = args.real("capacitance_override")
+        except EvaluationError as exc:
+            reason = f"{exc} (a property table as capacitance_override is not read)"
+        if not ({"bulk", "volume"} <= given or "capacitance_override" in given):
+            reason = "it needs a bulk and a volume, or a capacitance_override, for its capacity"
+        elif {"bulk", "volume"} <= given and node.bulk is None and not reason:
+            reason = "its bulk is not defined"
+        if reason:
+            self._skipped[name] = call.name
+            self.diagnostics.error(
+                "ERG_NON_GEOMETRIC_NODE", f"'{name}' was left out: {reason}", line=line
+            )
+            return
+        if {"bulk", "volume", "capacitance_override"} <= given:
+            self.diagnostics.info(
+                "ERG_NON_GEOMETRIC_OVERRIDE",
+                f"'{name}' gives a bulk and a volume, so its capacity is volume x density x "
+                "specific heat; its capacitance_override is not used, as in ESATAN",
+                line=line,
+            )
+        if "model_name" in args:
+            self.diagnostics.warning(
+                "ERG_DROPPED_SUBMODEL",
+                f"'{name}': sub-model name ({args.raw('model_name')!r}) is dropped",
+                line=line,
+            )
+        self._nodes[name] = node
+
+    def _attach_nodes(self, model_name: str) -> None:
+        """Hand the model its nodes without geometry: those its geometry reaches.
+
+        With a geometry named like the model, a node counts when a sum inside it
+        names the node; without one, every node no sum took counts too, as the
+        shapes do.
+        """
+        main = self.geometries.get(model_name) if model_name else None
+        reached = {id(node) for node in _subtree(main)} if main is not None else set()
+        kept: list[ModelNode] = []
+        left: list[str] = []
+        for name, node in self._nodes.items():
+            owner = self.geometries.get((self._node_owners.get(name) or ("", 0))[0])
+            if node.node_number <= 0:
+                # Left without a number: automatic numbering was turned off.
+                left.append(name)
+            elif (owner is not None and (main is None or id(owner) in reached)) or (
+                main is None and name not in self._node_owners
+            ):
+                kept.append(node)
+            else:
+                left.append(name)
+        if left:
+            self.diagnostics.info(
+                "ERG_UNREACHED_GEOMETRY",
+                f"{len(left)} node(s) without geometry are not part of '{model_name}' and are "
+                f"left out: {', '.join(left[:5])}" + (" ..." if len(left) > 5 else ""),
+            )
+        if not kept:
+            return
+        holder: list[ModelNode] | None = getattr(self.model, "non_geometric_nodes", None)
+        if holder is None:
+            self.diagnostics.unsupported(
+                "ERG_NON_GEOMETRIC_NODE",
+                f"{len(kept)} node(s) without geometry were left out: this model has no place "
+                "for them (pycanha.gmm.GeometryModel keeps them in non_geometric_nodes)",
+            )
+            return
+        holder.extend(kept)
 
     def _defer_group(self, name: str, value: ast.Expr) -> None:
         """``GROUP g = {"a", "b:face2", ...};``: keep the references as a record."""
@@ -1878,7 +2037,14 @@ class _Builder:
                 )
             elif child is not None:
                 kept.append((sign, term, child))
+            elif isinstance(term, ast.Ref) and term.name in self._nodes:
+                # Where the node stands among the sum's shapes: its place in
+                # the model's order, which automatic numbering follows.
+                self._node_owners[term.name] = (name, sum(1 for s, _, _ in kept if s == "+"))
         if not kept:
+            if any((self._node_owners.get(_name_of(term)) or ("",))[0] == name for term in terms):
+                # Nodes without geometry only: the sum still exists, to hold them.
+                self._combine(name, [], line)
             return
         for _, term, _child in kept:
             if isinstance(term, ast.Ref):
@@ -2016,6 +2182,11 @@ class _Builder:
                 f"'{owner}' combines something that is not a geometry name",
                 line=line,
             )
+            return None
+        if expr.name in self._nodes:
+            # A node without geometry has no shape for the group: the sum is
+            # remembered as its owner (in _assign_composition), which decides
+            # whether the model reaches it.
             return None
         geometry = self.geometries.get(expr.name)
         if geometry is None:

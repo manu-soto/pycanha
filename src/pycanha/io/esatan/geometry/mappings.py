@@ -932,10 +932,6 @@ UNSUPPORTED_PRIMITIVES: dict[str, str] = {
 
 #: Non-primitive geometry constructs that are recognised but not built.
 UNSUPPORTED_CONSTRUCTS: dict[str, str] = {
-    "NON_GEOMETRIC_THERMAL_NODE": (
-        "a non-geometric node is a thermal node without geometry; the geometry reader has "
-        "nowhere to put it"
-    ),
     "NON_GEOMETRIC_FLUID_NODE": (
         "fluid nodes belong to a thermo-hydraulic model, which is not represented"
     ),
