@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         LookupTableVec1D,
         NamedConstants,
         NodeAttribute,
+        OneWayCouplings,
         SparseTimeSeries,
         StructureVersions,
         read_tmd_transient,
@@ -59,6 +60,7 @@ __all__ = [
     "NodeAttribute",
     "NodeType",
     "Nodes",
+    "OneWayCouplings",
     "RadiativeCouplings",
     "SparseTimeSeries",
     "StructureVersions",
@@ -70,8 +72,8 @@ __all__ = [
 
 # Types re-exported verbatim from the compiled pycanha_core.tmm module
 # (lookup tables, interpolation enums, the
-# transient ESATAN reader, the bulk-call report and selectors, and the structure
-# versions).
+# transient ESATAN reader, the bulk-call report and selectors, the structure
+# versions and the one-way couplings, which the model creates itself).
 _CORE_TMM_EXPORTS = frozenset(
     {
         "BulkReport",
@@ -89,6 +91,7 @@ _CORE_TMM_EXPORTS = frozenset(
         "LookupTableVec1D",
         "NamedConstants",
         "NodeAttribute",
+        "OneWayCouplings",
         "SparseTimeSeries",
         "StructureVersions",
         "read_tmd_transient",

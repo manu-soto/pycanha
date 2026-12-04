@@ -76,7 +76,7 @@ def test_core_subpackage_symbols_reachable() -> None:
             "ESATANReader",  # replaced by the pure-Python pc.io.ESATANReader
             "ThermalModel",  # replaced by pc.ThermalModel
         },
-        "parameters": {"C", "GL", "GR", "QA", "QE", "QI", "QR", "QS", "T"},
+        "parameters": {"C", "GF", "GL", "GR", "QA", "QE", "QI", "QR", "QS", "T"},
         "solvers": set(),
         "radiative": set(),
         "conduction": set(),
