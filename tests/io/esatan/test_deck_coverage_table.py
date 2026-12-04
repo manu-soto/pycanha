@@ -268,6 +268,13 @@ EXAMPLES: dict[str, Example] = {
         "$ARRAYS\n$REAL\nTB(2, 2) /SIZE = 6/ = 1.0, 2.0, 3.0, 4.0;\n" + _TWO_NODES,
         probe=lambda _tm, r: _array(r, "TB") is not None,
     ),
+    "more values than the dimensions, KV(2) = 1.0, 2.0, 3.0": Example(
+        "$ARRAYS\n$REAL\nKV(2) = 1.0, 2.0, 3.0;\n" + _TWO_NODES,
+        probe=lambda _tm, r: _array(r, "KV") is not None and len(_array(r, "KV")) == 3,
+    ),
+    "array definition that cannot be read": Example(
+        "$ARRAYS\n$INTEGER\nIV(2) = 1, 2.5;\n" + _TWO_NODES
+    ),
     "unit designators on an array, (2, n)[K, .]": Example(
         "$ARRAYS\n$REAL\nTK(2, 2)[K, .] = 300.0, 1.0, 400.0, 2.0;\n" + _TWO_NODES,
         probe=lambda _tm, r: (

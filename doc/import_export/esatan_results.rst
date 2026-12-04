@@ -109,8 +109,15 @@ effort basis and never change the model.
 ``$CONDUCTORS`` are processed in that fixed order, whatever order the file
 uses. Node and conductor
 values that are expressions instead of numbers become parameters and formulas,
-attached once the whole network exists. ``$ARRAYS`` are also registered as
-lookup tables on ``model.tmm.thermal_data.tables``.
+attached once the whole network exists.
+
+Every array of ``$ARRAYS`` -- of any rank, ``REAL``, ``INTEGER`` or
+``CHARACTER``, with ``/SIZE = n/`` or more values than its dimensions -- is kept
+on ``reader.arrays`` as a numpy array, ``NAME(i, j)`` being
+``arrays[NAME][j-1, i-1]``. The numeric two-dimensional ones of x, y rows are
+also registered as lookup tables on ``model.tmm.thermal_data.tables``. A
+``/DEFERRED/`` array, whose values are in the analysis case definition file,
+and a definition that cannot be read are reported as errors.
 
 A line whose first non-blank character is ``$`` holds a keyword, as in
 ESATAN-TMS. A model may hold several ``$CONSTANTS`` and ``$ARRAYS`` blocks: each

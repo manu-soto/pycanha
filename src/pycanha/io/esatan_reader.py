@@ -14,6 +14,7 @@ import numpy as np
 import pycanha_core as pcc
 
 from pycanha import log
+from pycanha.io.esatan import arrays as deck_arrays
 from pycanha.io.esatan import control, fortran
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
@@ -210,15 +211,6 @@ _NODE_ATTR_REF_RE = re.compile(r"\b(ALP|EPS|FX|FY|FZ|A)(\d+)\b", re.IGNORECASE)
 _INACTIVE_ENTITY_REF_RE = re.compile(
     r"\b(ALP|EPS|FX|FY|FZ|QA|QE|QI|QS|QR|A|C|T)(\d+)\b", re.IGNORECASE
 )
-_ARRAY_DEF_RE = re.compile(
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.*?);",
-    re.DOTALL,
-)
-_ARRAY_1D_RE = re.compile(
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(\d+)\s*\)\s*=\s*(.*?);",
-    re.DOTALL,
-)
-_TABLE_KEYWORD_RE = re.compile(r"^\s*\$TABLE\b", re.MULTILINE)
 # A fluid node (ESATAN-TMS fluid loops): F, J, K, R or H and its number.
 _FLUID_NODE_HEAD_RE = re.compile(r"([FJKRH])\s*(\d+)\b", re.IGNORECASE)
 # Incident fluxes: node entities that do not enter the heat balance.
@@ -1097,11 +1089,15 @@ class ESATANReader:
     ) -> None:
         """Parse a ``$ARRAYS`` block.
 
-        Each 2-D array (``Name(cols, rows)``) is stored both as a numpy
-        array on ``self._arrays`` (used for parse-time snapshot intrinsic
-        evaluation) and as a :class:`pycanha_core.tmm.LookupTableVec1D` in
-        ``tm.thermal_data.tables``.  Higher-dim and 1-D arrays are skipped
-        with a log entry.
+        Every array -- of any number of dimensions, REAL, INTEGER or
+        CHARACTER, with or without ``/SIZE = n/`` -- is stored as a numpy array
+        on ``reader.arrays``: ``NAME(i, j)`` is ``arrays[NAME][j-1, i-1]``, an
+        element no value reaches is NaN (REAL), 0 (INTEGER) or ``''``.  Each
+        numeric two-dimensional array with two or more rows of x, y values
+        (``Name(cols, rows)``) is also registered as a
+        :class:`pycanha_core.tmm.LookupTableVec1D` in ``tm.thermal_data.tables``.
+        What cannot be read -- a ``/DEFERRED/`` array, whose values are in the
+        analysis case definition file, or a ``$TABLE`` array -- is reported.
         """
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
@@ -1109,47 +1105,42 @@ class ESATANReader:
         text = self._convert_designators(
             _apply_substitutions(text, substitutions), temperature_axes
         )
+        for section_type, section_text in self._split_by_type_header(text, default=""):
+            if section_type == "TABLE":
+                self._diagnostics.error(
+                    "DECK_ARRAY_NOT_READ", "$TABLE arrays are not read yet; skipped"
+                )
+                continue
+            for definition in _split_top_level(section_text, ";"):
+                self._parse_one_array(definition, section_type or None, temperature_axes)
 
-        if _TABLE_KEYWORD_RE.search(text):
-            self._diagnostics.warning(
-                "DECK_ARRAY_NOT_READ", "$TABLE arrays are not supported yet; skipped"
+    def _parse_one_array(
+        self,
+        definition: str,
+        section_type: str | None,
+        temperature_axes: dict[str, tuple[bool, bool]],
+    ) -> None:
+        try:
+            parsed = deck_arrays.parse_definition(definition, section_type)
+        except deck_arrays.ArrayDefinitionError as exc:
+            self._diagnostics.error("DECK_ARRAY_NOT_READ", f"$ARRAYS: {exc}; skipped")
+            return
+        if isinstance(parsed, str):
+            self._diagnostics.error(
+                "DECK_ARRAY_DEFERRED",
+                f"$ARRAYS: {parsed} is /DEFERRED/: its values are in the analysis case "
+                "definition file; skipped",
             )
-
-        for match in _ARRAY_DEF_RE.finditer(text):
-            name = match.group(1)
-            cols = int(match.group(2))
-            rows = int(match.group(3))
-            body = match.group(4)
-            try:
-                values = _parse_array_values(body, cols * rows)
-            except ValueError as exc:
-                self._diagnostics.warning(
-                    "DECK_ARRAY_NOT_READ", f"$ARRAYS '{name}': could not parse values ({exc})"
+            return
+        array = parsed.as_array()
+        self._arrays[parsed.name] = array
+        if parsed.type != "CHARACTER" and array.ndim == 2 and array.shape[1] >= 2:
+            # A lookup table of the complete x, y rows; two points make a table.
+            rows = array[~np.isnan(array.astype(float)).any(axis=1)]
+            if len(rows) >= 2:
+                self._register_array_table(
+                    parsed.name, rows, temperature_axes.get(parsed.name, (False, False))
                 )
-                continue
-            if cols < 2:
-                self._diagnostics.warning(
-                    "DECK_ARRAY_NOT_READ",
-                    f"$ARRAYS '{name}': only 2-D+ arrays are supported in this phase",
-                )
-                continue
-            try:
-                table = np.array(values, dtype=float).reshape((rows, cols))
-            except ValueError as exc:
-                self._diagnostics.warning(
-                    "DECK_ARRAY_NOT_READ",
-                    f"$ARRAYS '{name}': shape {(rows, cols)} mismatch ({exc})",
-                )
-                continue
-            self._arrays[name] = table
-            self._register_array_table(name, table, temperature_axes.get(name, (False, False)))
-
-        # 1-D-only arrays: reported and left out.
-        for match in _ARRAY_1D_RE.finditer(text):
-            self._diagnostics.warning(
-                "DECK_ARRAY_NOT_READ",
-                f"$ARRAYS '{match.group(1)}': 1-D-only arrays are skipped in this phase",
-            )
 
     def _register_array_table(
         self, name: str, table: np.ndarray, temperatures: tuple[bool, bool] = (False, False)
@@ -2122,27 +2113,3 @@ def _log_parallel_conductors(source: str, counts: dict[tuple[str, int, int], int
     summary = _parallel_summary(source, counts)
     if summary:
         log.info(summary)
-
-
-_ARRAY_SHORTHAND_RE = re.compile(r"(\d+)\s*@\s*(.+)")
-
-
-def _parse_array_values(body: str, expected: int) -> list[float]:
-    """Parse the comma-separated value list of a ``$ARRAYS`` declaration."""
-    raw_tokens = _split_top_level(body, ",")
-    out: list[float] = []
-    for raw_token in raw_tokens:
-        token = raw_token.strip()
-        if not token:
-            continue
-        match = _ARRAY_SHORTHAND_RE.match(token)
-        if match:
-            count = int(match.group(1))
-            value = esatan_float(match.group(2).strip())
-            out.extend([value] * count)
-            continue
-        out.append(esatan_float(token))
-    if len(out) != expected:
-        msg = f"expected {expected} values, parsed {len(out)}"
-        raise ValueError(msg)
-    return out
