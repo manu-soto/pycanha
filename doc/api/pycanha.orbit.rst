@@ -1,0 +1,36 @@
+:mod:`pycanha.orbit` — Orbits
+=============================
+
+.. currentmodule:: pycanha.orbit
+
+Orbit, Sun, attitude, shadow and orbital loads over a time line, in plain
+Python. See :doc:`/user_guide/orbits`.
+
+Planet and Sun
+--------------
+
+.. autoclass:: Planet
+   :members:
+
+.. autoclass:: Sun
+   :members:
+
+.. autoclass:: SurfaceMap
+   :members:
+
+.. autodata:: STEFAN_BOLTZMANN
+.. autodata:: ASTRONOMICAL_UNIT
+.. autodata:: SUN_RADIUS
+.. autodata:: SUN_TEMPERATURE
+
+Orbits
+------
+
+.. autoclass:: Keplerian
+   :members:
+
+.. autoclass:: Ephemeris
+   :members:
+
+.. autofunction:: sun_synchronous_inclination
+.. autofunction:: grid
