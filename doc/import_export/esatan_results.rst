@@ -187,6 +187,16 @@ yet, and an info diagnostic (``DECK_LITERAL_INTEGER_DIVISION``) says so. A
 definition may run over several lines. The arithmetic lives in
 :mod:`pycanha.io.esatan.fortran`.
 
+When the ``$MODEL`` line names ``ACDFILE``, the analysis case definition file
+beside the deck (``<MODEL>.acd``, an HDF5 file) is read for its static
+radiative results, as ESATAN-TMS combines them with the deck: its radiative
+conductors join those of ``$CONDUCTORS``, one of the same pair as a parallel
+conductor, and its solar, albedo and planet fluxes replace the ``QS``, ``QA``
+and ``QE`` of the nodes. ``reader.parse_acd(path)`` reads one on its own. A
+file that holds more -- time-dependent results, deferred arrays, submodels,
+another layout version -- is an error and nothing of it is used; a missing
+file is a warning.
+
 ``$EVENTS``, ``$SUBROUTINES``, ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1``,
 ``$VARIABLES2`` and ``$OUTPUTS`` are translated to Python.
 ``emit_python_script=True`` writes the translation next to the source file:

@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import h5py
+import numpy as np
 import pytest
 
 import pycanha as pc
@@ -67,6 +69,28 @@ def _array(reader: ESATANReader, name: str) -> Any:
     return reader.arrays.get(name)
 
 
+def _acd(folder: Path, *, times: int = 0) -> None:
+    """A minimal analysis case definition file: QS of node 1, a GR(1, 2)."""
+    pair = np.dtype(
+        [
+            ("relativeSubmodelPathI", "S1"),
+            ("nodeNumberI", "<i4"),
+            ("relativeSubmodelPathJ", "S1"),
+            ("nodeNumberJ", "<i4"),
+        ]
+    )
+    with h5py.File(folder / "COVERAGE.acd", "w") as handle:
+        handle.attrs["versionNumber"] = np.int32(2)
+        handle.create_group("Mission").attrs["numberOfTimes"] = np.int32(times)
+        model = handle.create_group("ModelData")
+        model.create_dataset("ThermalNodeList", data=np.array([1, 2], dtype=np.int32))
+        static = model.create_group("Static")
+        static.create_dataset("SolarFluxes", data=np.array([5.0, 0.0]))
+        conductors = static.create_group("RadiativeConductors")
+        conductors.create_dataset("NodePairs", data=np.array([(b"", 1, b"", 2)], dtype=pair))
+        conductors.create_dataset("Values", data=np.array([0.25]))
+
+
 EXAMPLES: dict[str, Example] = {
     "$MODEL name": Example(_TWO_NODES, probe=lambda tm, _r: tm.tmm.name == "COVERAGE"),
     "$MODEL ..., TEMP = unit": Example(
@@ -74,7 +98,21 @@ EXAMPLES: dict[str, Example] = {
         options="TEMP = F",
         probe=lambda tm, _r: _t(tm, 1) == pytest.approx(293.15),
     ),
-    "$MODEL ..., ACDFILE": Example(_TWO_NODES, options="ACDFILE"),
+    "$MODEL ..., ACDFILE": Example(
+        _TWO_NODES,
+        options="ACDFILE",
+        setup=_acd,
+        probe=lambda tm, _r: tm.tmm.radiative_couplings.get_coupling_value(1, 2) == 0.25,
+    ),
+    "analysis case definition file with time-dependent data, deferred arrays, submodels": (
+        Example(
+            _TWO_NODES,
+            options="ACDFILE",
+            setup=lambda folder: _acd(folder, times=4),
+            probe=lambda tm, _r: tm.tmm.nodes.get_qs(1) == 5.0,
+        )
+    ),
+    "ACDFILE without the file": Example(_TWO_NODES, options="ACDFILE"),
     "second $MODEL (submodel)": Example(
         _TWO_NODES + "$MODEL SUBA\n$NODES\nD7 = 'c', T = 1.0;\n$ENDMODEL SUBA\n"
     ),

@@ -16,6 +16,7 @@ import pycanha_core as pcc
 from pycanha import log
 from pycanha.io.esatan import arrays as deck_arrays
 from pycanha.io.esatan import control, fortran
+from pycanha.io.esatan.acd import AcdData, AcdError, acd_path, read_acd
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
 from pycanha.io.esatan.errors import EsatanParseError
@@ -378,6 +379,8 @@ class ESATANReader:
         self._temperature_unit = "C"
         # Whether a designator in a model with another TABS was reported.
         self._designator_tabs_reported = False
+        # Whether the $MODEL line announces an analysis case definition file.
+        self._acd_announced = False
 
     # --------------------------------------------------- public accessors
 
@@ -677,6 +680,8 @@ class ESATANReader:
         self._block_texts = {keyword: "\n".join(texts) for keyword, texts in parts.items()}
         self._parse_data_blocks(parts)
         self._check_designator_order(body)
+        if self._acd_announced:
+            self._read_model_acd(path, self._tmm.name)
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
@@ -707,13 +712,105 @@ class ESATANReader:
         self._diagnostics.report()
         return self._diagnostics
 
+    def _read_model_acd(self, deck: Path, model: str) -> None:
+        """Read the analysis case definition file that ``$MODEL ..., ACDFILE`` announces."""
+        acd = acd_path(deck, model)
+        if acd is None:
+            # As ESATAN-TMS reads a skeleton file without data.
+            self._diagnostics.warning(
+                "DECK_ACD_MISSING",
+                f"$MODEL {model}, ACDFILE: {model.upper()}.acd is not beside {deck.name}; "
+                "the radiative conductors and fluxes it would hold are missing",
+            )
+            return
+        self.parse_acd(acd)
+
+    def parse_acd(self, filepath: str | Path) -> None:
+        """Read the static radiative results of an analysis case definition file.
+
+        Its radiative conductors join those of ``$CONDUCTORS``, a conductor of
+        the same pair as a parallel one, and its solar fluxes replace the QS
+        of the nodes, as ESATAN-TMS does; its albedo and planet fluxes replace
+        their QA and QE likewise.
+        Call it after the nodes and conductors are read
+        (:meth:`parse_analysis_file` does, for a ``$MODEL`` line with
+        ``ACDFILE``).  A file that holds anything else -- time-dependent
+        results, deferred arrays, submodels, another layout -- is an error
+        and nothing of it is used.
+        """
+        path = Path(filepath)
+        try:
+            data = read_acd(path)
+        except (AcdError, OSError, KeyError, ValueError) as exc:
+            self._diagnostics.error("DECK_ACD_NOT_READ", f"{path.name}: {exc}; nothing read")
+            return
+        self._apply_acd_fluxes(path.name, data)
+        self._parallel_counts = {}
+        unknown = 0
+        for (n1, n2), value in zip(data.gr_pairs.tolist(), data.gr_values.tolist(), strict=True):
+            if n1 in self._inactive_nodes or n2 in self._inactive_nodes:
+                self._inactive_conductors.append(("GR", n1, n2, value))
+                continue
+            if not (self._tmm.nodes.is_node(n1) and self._tmm.nodes.is_node(n2)):
+                unknown += 1
+                continue
+            self._add_conductor("GR", n1, n2, repr(value), value)
+        self._report_parallel(path.name)
+        if unknown:
+            self._diagnostics.error(
+                "DECK_ACD_UNKNOWN_NODE",
+                f"{path.name}: {unknown} radiative conductors reach nodes the file does not "
+                "define; not read",
+            )
+        self._diagnostics.info(
+            "DECK_ACD_READ",
+            f"{path.name}: {len(data.gr_values) - unknown} radiative conductors and the "
+            f"fluxes of {len(data.node_numbers)} nodes read",
+        )
+
+    def _apply_acd_fluxes(self, source: str, data: AcdData) -> None:
+        """Set the fluxes of an analysis case definition file, replacing those of ``$NODES``."""
+        nodes = self._tmm.nodes
+        unknown: set[int] = set()
+        for entity, values in data.fluxes.items():
+            attr = ESATAN_NODE_ATTRS[entity]
+            for number, value in zip(data.node_numbers.tolist(), values.tolist(), strict=True):
+                if nodes.is_node(number):
+                    getattr(nodes, "set_" + attr)(number, value)
+                elif number in self._inactive_nodes:
+                    setattr(self._inactive_nodes[number], attr, value)
+                else:
+                    unknown.add(number)
+        # A formula of $NODES for an entity the file sets would overwrite it.
+        listed = set(data.node_numbers.tolist())
+        replaced = [
+            p
+            for p in self._pending_formulas
+            if p.node2 is None and p.kind in data.fluxes and p.node1 in listed
+        ]
+        for pending in replaced:
+            self._pending_formulas.remove(pending)
+            self._diagnostics.info(
+                "DECK_ACD_REPLACES",
+                f"{pending.label} = {pending.expr!r}: replaced by the value of {source}",
+            )
+        if unknown:
+            self._diagnostics.error(
+                "DECK_ACD_UNKNOWN_NODE",
+                f"{source}: fluxes of {len(unknown)} nodes the file does not define; not read",
+            )
+
     def _read_model_options(self, model: str, options: str) -> str:
         """Apply the ``$MODEL`` options the reader knows; return the others.
 
-        ``TEMP = unit`` sets the unit of the literal temperatures of ``$NODES``.
+        ``TEMP = unit`` sets the unit of the literal temperatures of ``$NODES``;
+        ``ACDFILE`` announces the analysis case definition file.
         """
         rest: list[str] = []
         for option in (part.strip() for part in options.split(",")):
+            if option.upper() == "ACDFILE":
+                self._acd_announced = True
+                continue
             temp = _TEMP_OPTION_RE.match(option)
             if temp is None:
                 if option:
@@ -1295,7 +1392,11 @@ class ESATANReader:
         self._parallel_counts = {}
         for definition in _split_top_level(text, ";"):
             self._parse_one_conductor(definition, wanted)
-        summary = _parallel_summary("$CONDUCTORS", self._parallel_counts)
+        self._report_parallel("$CONDUCTORS")
+
+    def _report_parallel(self, source: str) -> None:
+        """One info record for the parallel conductors ``source`` added."""
+        summary = _parallel_summary(source, self._parallel_counts)
         if summary:
             self._diagnostics.info("DECK_PARALLEL_CONDUCTORS", summary)
 

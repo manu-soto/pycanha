@@ -61,9 +61,23 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "$MODEL ..., ACDFILE",
         "header",
+        "supported",
+        "DECK_ACD_READ",
+        "static radiative conductors (parallel to the deck's) and fluxes (replacing the deck's)",
+    ),
+    Row(
+        "analysis case definition file with time-dependent data, deferred arrays, submodels",
+        "header",
         "dropped",
-        "DECK_MODEL_OPTION",
-        "the analysis case definition file is not read",
+        "DECK_ACD_NOT_READ",
+        "or another layout: nothing of the file is used",
+    ),
+    Row(
+        "ACDFILE without the file",
+        "header",
+        "lossy",
+        "DECK_ACD_MISSING",
+        "a warning; ESATAN-TMS reads it as a file without data",
     ),
     Row("second $MODEL (submodel)", "header", "unsupported", note="submodels are not supported"),
     Row(
