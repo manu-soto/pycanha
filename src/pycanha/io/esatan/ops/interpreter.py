@@ -6,11 +6,13 @@ constants, arrays); a Fortran intrinsic.  A name found nowhere is a new local va
 of its implicit type (I-N INTEGER, otherwise DOUBLE PRECISION), with a
 warning, as ESATAN's preprocessor does.  Every run of a block starts with no
 local values: the compiled blocks keep nothing between calls, so a value read
-before it is assigned is an error, not the previous run's value.  ``.AND.``
-and ``.OR.`` stop at their first operand when it decides the result.
+before it is assigned is an error, not the previous run's value.
 
-This part runs the statements in order; control flow (IF, DO, WHILE,
-REPEAT, SELECT CASE, GOTO) is refused by name until the next change.
+Control flow follows Fortran 77 and Mortran: block and logical IF, DO with an
+iteration count fixed on entry, DO WHILE, ``WHILE``/``REPEAT`` (at most 99 000
+passes, ESATAN's limit), ``SELECT CASE``, and ``GOTO`` to a label in the same
+or an enclosing statement list, forwards or backwards.  ``.AND.`` and
+``.OR.`` stop at their first operand when it decides the result.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..lang.diagnostics import DiagnosticCollector as EsatanCollector
 from . import ir
-from .errors import OpsError, OpsRuntimeError, OpsUnsupportedError
+from .errors import OpsError, OpsRuntimeError, OpsSyntaxError, OpsUnsupportedError
 from .fortran_intrinsics import INTRINSICS
 from .ftypes import (
     FType,
@@ -46,6 +48,9 @@ if TYPE_CHECKING:
 
 __all__ = ["Interpreter", "OpsStop"]
 
+#: Most passes of a WHILE or REPEAT loop ESATAN allows.
+LOOP_LIMIT = 99_000
+
 _TYPES = {
     "INTEGER": FType.INTEGER,
     "REAL": FType.REAL,
@@ -62,6 +67,12 @@ class OpsStop(Exception):  # noqa: N818 - it ends a run; it is not an error
         self.code = code
         self.line = line
         super().__init__(f"STOP {code}".strip())
+
+
+class _Jump(Exception):  # noqa: N818 - control flow, not an error
+    def __init__(self, label: int, line: int) -> None:
+        self.label = label
+        self.line = line
 
 
 class _Return(Exception):  # noqa: N818 - control flow, not an error
@@ -100,23 +111,26 @@ class Interpreter:
         *,
         diagnostics: DiagnosticCollector | None = None,
         genmor: Callable[[], None] | None = None,
+        loop_limit: int = LOOP_LIMIT,
     ) -> None:
         if diagnostics is None:
             diagnostics = EsatanCollector(operation="Run ESATAN operations blocks")
         self.model = model
         self.diagnostics = diagnostics
         self.genmor = genmor
+        self.loop_limit = loop_limit
+        self._labels: dict[int, tuple[tuple[ir.Stmt, ...], dict[int, int]]] = {}
         self._warned: set[tuple[str, str, int, str]] = set()
         self._handlers: dict[type, Callable[[Any, _Frame], None]] = {
             ir.Assign: self._assign,
             ir.Call: self._call,
-            ir.IfBlock: self._not_yet,
-            ir.DoLoop: self._not_yet,
-            ir.DoWhile: self._not_yet,
-            ir.While: self._not_yet,
-            ir.Repeat: self._not_yet,
-            ir.SelectCase: self._not_yet,
-            ir.GoTo: self._not_yet,
+            ir.IfBlock: self._if_block,
+            ir.DoLoop: self._do_loop,
+            ir.DoWhile: self._do_while,
+            ir.While: self._while,
+            ir.Repeat: self._repeat,
+            ir.SelectCase: self._select,
+            ir.GoTo: self._goto,
             ir.Continue: lambda _stmt, _frame: None,
             ir.Return: self._return,
             ir.Stop: self._stop,
@@ -154,17 +168,39 @@ class Interpreter:
             self._body(block.body, frame)
         except _Return:
             return
+        except _Jump as jump:
+            msg = f"GOTO {jump.label}: no statement with that label it can reach"
+            raise OpsSyntaxError(
+                msg, code="OPS_GOTO", line=jump.line, source=block.source
+            ) from None
 
     def _body(self, body: tuple[ir.Stmt, ...], frame: _Frame) -> None:
-        for stmt in body:
+        i = 0
+        while i < len(body):
+            stmt = body[i]
             try:
                 self._handlers[type(stmt)](stmt, frame)
+            except _Jump as jump:
+                target = self._label_index(body).get(jump.label)
+                if target is None:
+                    raise
+                i = target
+                continue
             except OpsUnsupportedError as error:
                 self._refuse(error.at(stmt.line, frame.source), frame)
             except OpsError as error:
                 if error.line:
                     raise
                 raise error.at(stmt.line, frame.source) from None
+            i += 1
+
+    def _label_index(self, body: tuple[ir.Stmt, ...]) -> dict[int, int]:
+        cached = self._labels.get(id(body))
+        if cached is not None and cached[0] is body:
+            return cached[1]
+        index = {stmt.label: i for i, stmt in enumerate(body) if stmt.label is not None}
+        self._labels[id(body)] = (body, index)
+        return index
 
     def _refuse(self, error: OpsUnsupportedError, frame: _Frame) -> None:
         """Report a refused construct once, or raise it under a strict collector."""
@@ -199,9 +235,81 @@ class Interpreter:
         msg = f"CALL {stmt.name}: no library routines are attached yet"
         raise OpsRuntimeError(msg, code="OPS_UNKNOWN_ROUTINE")
 
-    def _not_yet(self, stmt: ir.Stmt, _frame: _Frame) -> None:
-        name = type(stmt).__name__
-        raise OpsUnsupportedError(f"{name} statement", f"{name} is not run yet")
+    def _if_block(self, stmt: ir.IfBlock, frame: _Frame) -> None:
+        for branch in stmt.branches:
+            if self._condition(branch.condition, frame, stmt.line):
+                self._body(branch.body, frame)
+                return
+        self._body(stmt.orelse, frame)
+
+    def _do_loop(self, stmt: ir.DoLoop, frame: _Frame) -> None:
+        variable = self._place(stmt.variable, frame, stmt.line)
+        if not isinstance(variable, Variable) or variable.ftype is not FType.INTEGER:
+            raise OpsUnsupportedError(
+                "DO variable that is not a local INTEGER",
+                f"the DO variable {stmt.variable} must be a local INTEGER variable",
+            )
+        start = self._do_bound(stmt.start, frame, stmt.line)
+        stop = self._do_bound(stmt.stop, frame, stmt.line)
+        step = 1 if stmt.step is None else self._do_bound(stmt.step, frame, stmt.line)
+        if step == 0:
+            raise OpsRuntimeError("DO loop with a zero step", code="OPS_DO_STEP")
+        # The iteration count is fixed on entry: MAX((stop - start + step) / step, 0).
+        count = max(int(arithmetic("/", integer(stop - start + step), step)), 0)
+        variable.set(start)
+        for _ in range(count):
+            self._body(stmt.body, frame)
+            variable.set(integer(int(variable.get()) + step))
+
+    def _do_bound(self, expr: ir.Expr, frame: _Frame, line: int) -> int:
+        value = self._eval(expr, frame, line)
+        if type_of(value) is not FType.INTEGER:
+            raise OpsUnsupportedError("DO loop with non-INTEGER bounds")
+        return int(value)
+
+    def _do_while(self, stmt: ir.DoWhile, frame: _Frame) -> None:
+        while self._condition(stmt.condition, frame, stmt.line):
+            self._body(stmt.body, frame)
+
+    def _while(self, stmt: ir.While, frame: _Frame) -> None:
+        passes = 0
+        while self._condition(stmt.condition, frame, stmt.line):
+            passes = self._count_pass(passes, "WHILE")
+            self._body(stmt.body, frame)
+
+    def _repeat(self, stmt: ir.Repeat, frame: _Frame) -> None:
+        passes = 0
+        while True:
+            passes = self._count_pass(passes, "REPEAT")
+            self._body(stmt.body, frame)
+            if self._condition(stmt.condition, frame, stmt.line):
+                return
+
+    def _count_pass(self, passes: int, kind: str) -> int:
+        if passes >= self.loop_limit:
+            msg = f"{kind} loop went past {self.loop_limit} passes, ESATAN's limit"
+            raise OpsRuntimeError(msg, code="OPS_LOOP_LIMIT")
+        return passes + 1
+
+    def _select(self, stmt: ir.SelectCase, frame: _Frame) -> None:
+        selector = self._eval(stmt.selector, frame, stmt.line)
+        for case in stmt.cases:
+            if any(self._matches(selector, r, frame, stmt.line) for r in case.ranges):
+                self._body(case.body, frame)
+                return
+        self._body(stmt.default, frame)
+
+    def _matches(self, value: Value, case: ir.CaseRange, frame: _Frame, line: int) -> bool:
+        if case.lower is case.upper and case.lower is not None:
+            return compare(".EQ.", value, self._eval(case.lower, frame, line))
+        if case.lower is not None and not compare(
+            ".GE.", value, self._eval(case.lower, frame, line)
+        ):
+            return False
+        return case.upper is None or compare(".LE.", value, self._eval(case.upper, frame, line))
+
+    def _goto(self, stmt: ir.GoTo, _frame: _Frame) -> None:
+        raise _Jump(stmt.target, stmt.line)
 
     def _return(self, _stmt: ir.Return, _frame: _Frame) -> None:
         raise _Return
@@ -355,6 +463,13 @@ class Interpreter:
         return [self._eval(arg, frame, line) for arg in self._plain_args(expr)]
 
     # -- expressions ---------------------------------------------------------
+
+    def _condition(self, expr: ir.Expr, frame: _Frame, line: int) -> bool:
+        value = self._eval(expr, frame, line)
+        if not isinstance(value, bool):
+            msg = f"a condition must be LOGICAL, not {type_of(value).value}"
+            raise OpsRuntimeError(msg, code="OPS_TYPE")
+        return value
 
     def _eval(self, expr: ir.Expr, frame: _Frame, line: int) -> Value:  # noqa: PLR0911
         if isinstance(expr, ir.Binary):

@@ -123,9 +123,3 @@ def test_a_parameter_cannot_be_assigned() -> None:
     with pytest.raises(OpsRuntimeError) as caught:
         _run(Constants(), "PARAMETER (I = 1)", "I = 3")
     assert (caught.value.code, caught.value.line) == ("OPS_READ_ONLY", 2)
-
-
-def test_control_flow_is_refused_until_it_is_run() -> None:
-    with pytest.raises(OpsUnsupportedError) as caught:
-        _run(Constants(X=0.0), "IF (.TRUE.) X = 1")
-    assert caught.value.construct == "IfBlock statement"
