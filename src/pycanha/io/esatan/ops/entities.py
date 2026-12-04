@@ -18,10 +18,10 @@ is what the reader added to the deck's values (273.15 when it stored a
 Celsius deck in kelvin, 0 when it kept the numbers as written), and is taken
 off on reading and put back on writing.
 
-Refused by name: the label ``L`` and the incident fluxes ``QAI``, ``QEI``,
-``QSI`` (not held by pycanha), the conductor kinds ``GF``, ``GV``, ``GP``,
-``M``, a pair of parallel conductors (pycanha holds their sum), and a sequence
-number above 1.
+Refused by name: the incident fluxes ``QAI``, ``QEI``, ``QSI`` (not held by
+pycanha), the label ``L`` when the view has no labels, the conductor kinds
+``GF``, ``GV``, ``GP``, ``M``, a pair of parallel conductors (pycanha holds
+their sum), and a sequence number above 1.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
-from .storage import FArray, Ref
+from .storage import Constant, FArray, Ref
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, MutableMapping, Sequence
@@ -78,7 +78,7 @@ CONTROL_CONSTANTS: dict[str, tuple[FType, int | None]] = {
 }
 
 _NODE_ENTITY_RE = re.compile(r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L)([0-9]+)", re.I)
-_NOT_HELD = frozenset({"L", "QAI", "QEI", "QSI"})
+_NOT_HELD = frozenset({"QAI", "QEI", "QSI"})
 _COUPLINGS = {"GL": "conductive_couplings", "GR": "radiative_couplings"}
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
 
@@ -180,7 +180,8 @@ class ThermalModelView:
 
     ``parallel`` lists the ``(kind, node, node)`` pairs the deck defined more
     than once; pycanha keeps their sum, so a block reading or writing one of
-    them is refused.
+    them is refused.  ``labels`` gives the node labels of the deck, which node
+    groups may select by and ``L12`` reads; pycanha's nodes do not hold them.
 
     ``deck_temperatures`` gives the temperatures as the deck wrote them: while
     the model still holds what such a value became, ``T12`` reads the deck's
@@ -199,6 +200,7 @@ class ThermalModelView:
         control: MutableMapping[str, Value] | None = None,
         temperature_offset: float = 0.0,
         parallel: Iterable[tuple[str, int, int]] = (),
+        labels: Mapping[int, str] | None = None,
         deck_temperatures: Mapping[int, float] | None = None,
         types: Mapping[str, FType] | None = None,
     ) -> None:
@@ -208,6 +210,7 @@ class ThermalModelView:
         self.control: MutableMapping[str, Value] = control if control is not None else {}
         self.temperature_offset = temperature_offset
         self.parallel = {(kind.upper(), *sorted((a, b))) for kind, a, b in parallel}
+        self.labels = dict(labels) if labels is not None else None
         self.types = {name.upper(): ftype for name, ftype in (types or {}).items()}
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
         for number, deck in (deck_temperatures or {}).items():
@@ -235,13 +238,28 @@ class ThermalModelView:
         for name in names:
             self._constant_names.setdefault(name.upper(), name)
 
+    # -- NodeTable -----------------------------------------------------------
+
+    def node_numbers(self) -> list[int]:
+        """Every node number of the model, ascending."""
+        return list(self._numbers)
+
+    def node_label(self, number: int) -> str | None:
+        """The deck's label of a node (``""`` if it has none); ``None`` without labels."""
+        if self.labels is None:
+            return None
+        return self.labels.get(number, "")
+
     # -- ModelView -----------------------------------------------------------
 
     def lookup(self, name: str) -> Ref | FArray | None:
         """A node entity, a constant or an array called ``name``."""
         match = _NODE_ENTITY_RE.fullmatch(name)
         if match is not None:
-            return self._node_entity(match.group(1).upper(), int(match.group(2)))
+            entity, number = match.group(1).upper(), int(match.group(2))
+            if entity == "L":
+                return self._label(number)
+            return self._node_entity(entity, number)
         key = name.upper()
         if key in CONTROL_CONSTANTS:
             return self._control(key)
@@ -290,6 +308,15 @@ class ThermalModelView:
         return NodeEntity(
             self.tmm.nodes, number, "T", self.temperature_offset, self._deck_temperatures
         )
+
+    def _label(self, number: int) -> Constant:
+        if self.labels is None:
+            raise OpsUnsupportedError(
+                "node entity L", f"L{number}: the model view holds no node labels"
+            )
+        if not self.tmm.nodes.is_node(number):
+            raise OpsRuntimeError(f"node {number} does not exist", code="OPS_UNKNOWN_NODE")
+        return Constant(self.labels.get(number, ""), FType.CHARACTER)
 
     def _conductor(self, kind: str, args: Sequence[Value]) -> Conductor:
         if len(args) not in (2, 3) or any(type_of(a) is not FType.INTEGER for a in args):

@@ -101,3 +101,11 @@ def test_a_real_argument_for_a_double_parameter_is_refused(model: ThermalModel) 
     view = _view(model, arrays={"HT": pairs})
     with pytest.raises(OpsUnsupportedError):
         run_block(view, "QI4 = INTRP1(20.0, HT, 1)", library=default_library())
+
+
+def test_labels_are_read_when_the_view_has_them(model: ThermalModel) -> None:
+    model.tmm.parameters.add_parameter("NAME", "        ")
+    run_block(_view(model, labels={2: "PANEL B"}), "NAME = L2")
+    assert model.tmm.parameters.get_parameter("NAME") == "PANEL B "
+    with pytest.raises(OpsUnsupportedError):
+        run_block(_view(model), "NAME = L2")

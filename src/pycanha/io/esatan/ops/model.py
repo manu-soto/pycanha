@@ -8,7 +8,7 @@ own.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from .ftypes import Value
     from .storage import FArray, Ref
 
-__all__ = ["ModelView"]
+__all__ = ["ModelView", "NodeTable"]
 
 
 class ModelView(Protocol):
@@ -34,4 +34,17 @@ class ModelView(Protocol):
         """A reference with arguments that is not an array element:
         ``GL(1, 2)``, ``T10(5)``.  ``None`` when ``name`` is not such a form.
         """
+        ...
+
+
+@runtime_checkable
+class NodeTable(Protocol):
+    """The node list a model view offers to the routines working on node groups."""
+
+    def node_numbers(self) -> Sequence[int]:
+        """Every node number of the model, ascending."""
+        ...
+
+    def node_label(self, number: int) -> str | None:
+        """The label of a node; ``None`` when the view holds no labels."""
         ...
