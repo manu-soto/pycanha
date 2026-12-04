@@ -11,22 +11,47 @@ other blocks when ESATAN does (measured on a synthetic deck in ESATAN-TMS
 * then ``$VARIABLES2`` once, after which ``STEPCT`` is one more;
 * then ``$OUTPUTS`` once, unless ``OUTIME`` is ``'NONE'``.
 
+``CALL SLCRNC`` runs the transient from ``TIMEO`` to ``TIMEND`` in steps of
+``DTIMEI`` with pycanha's Crank-Nicolson solver, in one run of it (a node
+status changed between steps starts it again from there), and calls the
+blocks from its callbacks in ESATAN-TMS's order:
+
+* ``$VARIABLES1`` once with ``TIMEN`` a step on, then ``$OUTPUTS`` at the
+  start (``TIMEN`` = ``TIMEO``);
+* per step, ``$VARIABLES1`` at the start temperatures (``LOOPCT`` 0,
+  ``TIMEM`` the step's start), then before the first two iterations of the
+  step's end (``LOOPCT`` 1 and 2, ``TIMEM`` the step's end) or before every
+  one with ``METHOD = 2``; ``$VARIABLES2`` once the step has converged, with
+  ``LOOPCT`` its iterations and ``STEPCT`` one more; ``$OUTPUTS`` every
+  ``OUTINT`` and at the end.
+
+ESATAN starts the iterations of a step's end from an explicit forward step,
+pycanha from the start temperatures: the temperatures ``$VARIABLES1`` sees at
+``LOOPCT`` 1 and 2, and the number of iterations, are each solver's own; the
+converged temperatures of each step are what both compute.  A time step that
+would change (one that does not divide ``OUTINT`` and the run, or lies
+outside ``DTMIN`` .. ``DTMAX``; ``DTPMAX``, ``DTROCA``, ``ARITH``, ``DAMPT``
+set), ``METHOD`` other than 0 and 2, and a node status changed during the
+iterations of a step are refused by name.
+
 The counters and times ``STEPCT``, ``LOOPCT``, ``TIMEO``, ``TIMEN`` and
-``TIMEM`` start at 0, as ESATAN's do.  During the solution ``SOLVER`` is
-``'SSTH'`` (steady state thermal) and ``MODULE`` the routine's name;
-``SOLVER`` is blank again on exit.  ``NLOOP`` bounds the iterations and
-``RELXCA`` is the convergence criterion, when the deck sets them.
+``TIMEM`` start at 0, as ESATAN's do.  During a solution ``SOLVER`` is
+``'SSTH'`` (steady state thermal) or ``'TRTH'`` (transient thermal) and
+``MODULE`` the routine's name; ``SOLVER`` is blank again on exit.  ``NLOOP``
+bounds the iterations and ``RELXCA`` is the convergence criterion, when the
+deck sets them.
 
 The radiative exchange of pycanha's solver uses the network's
 Stefan-Boltzmann constant.  With a pycanha-core whose model sets it
 (``stefan_boltzmann``), the deck's ``STEFAN`` (or ESATAN's default
 5.6686E-8) is set there; with an older core, a model with radiative
 conductors whose ``STEFAN`` differs from the solver's CODATA value is refused
-by name.  ``SLCRNC`` and the other solvers are refused by name for now.
+by name.  The other transient solvers are refused by name for now.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .errors import OpsRuntimeError, OpsUnsupportedError
@@ -50,7 +75,11 @@ __all__ = ["OpsRun"]
 SOLVER_STEFAN = 5.670374419e-8
 #: ESATAN's STEFAN for a deck that does not set it.
 DEFAULT_STEFAN = 5.6686e-8
-_TRANSIENT_SOLVERS = ("SLCRNC", "SLFWBK", "SLFRWD", "SLGEAR", "SLGRDJ", "SOLCYC")
+_TRANSIENT_SOLVERS = ("SLFWBK", "SLFRWD", "SLGEAR", "SLGRDJ", "SOLCYC")
+#: SLCRNC's time-step controls and the value that leaves a fixed step alone.
+_STEP_CONTROLS = {"ARITH": 0.0, "DAMPT": 1.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
+#: Relative tolerance of the time step dividing the output interval and the run.
+_STEP_TOLERANCE = 1e-9
 #: The counters and times ESATAN starts at 0.
 _COUNTERS: dict[str, Value] = {"STEPCT": 0, "LOOPCT": 0, "TIMEO": 0.0, "TIMEN": 0.0, "TIMEM": 0.0}
 
@@ -83,8 +112,10 @@ class OpsRun:
         self.blocks = dict(blocks)
         self.stefan = stefan if stefan is not None else _stefan_setter(model)
         self.trace = trace
+        self._progress: _Progress | None = None
         library = library if library is not None else default_library()
         library.register(Routine("SOLVFM", (), self._solvfm, doc="Steady state"), replace=True)
+        library.register(Routine("SLCRNC", (), self._slcrnc, doc="Crank-Nicolson"), replace=True)
         for name in _TRANSIENT_SOLVERS:
             library.register(Routine(name, (), _not_yet(name)), replace=True)
         self.interpreter = Interpreter(
@@ -142,8 +173,7 @@ class OpsRun:
         self._block("$VARIABLES1")
         self._set("STEPCT", self._integer("STEPCT") + 1)
         self._block("$VARIABLES2")
-        if str(self.view.control.get("OUTIME", "ALL")).strip().upper() != "NONE":
-            self._block("$OUTPUTS")
+        self._outputs()
         self._set("SOLVER", " ")
 
     def _iteration_settings(self, solver: Any) -> None:
@@ -153,6 +183,172 @@ class OpsRun:
             solver.max_iterations = int(control["NLOOP"])
         if control.get("RELXCA") is not None:
             solver.tolerance = float(control["RELXCA"])
+
+    def _slcrnc(self, context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
+        del context, args
+        start, step, steps, per_output = self._time_steps()
+        grid = _Grid(start, step, steps, per_output, self._integer("METHOD") == 2)
+        self._check_stefan("SLCRNC")
+        solver = _transient_solver(self.model)
+        self._iteration_settings(solver)
+        self._set("SOLVER", "TRTH")
+        self._set("MODULE", "SLCRNC")
+        self._set("DTIMEU", step)
+        # The first call: $VARIABLES1 with TIMEN a step on, then the outputs at the start.
+        self._set("TIMEO", start)
+        self._set("TIMEN", start + step)
+        self._set("TIMEM", start)
+        self._block("$VARIABLES1")
+        self._set("TIMEN", start)
+        self._outputs()
+        first, forward_done = 0, False
+        while True:
+            try:
+                self._solve_from(solver, grid, first, forward_done)
+                break
+            except _Restart as restart:  # a node status changed between two steps
+                first, forward_done = restart.step, restart.forward_done
+        self._set("SOLVER", " ")
+
+    def _time_steps(self) -> tuple[float, float, int, int]:
+        """TIMEO, DTIMEI, the number of steps and of steps per output interval."""
+        control = self.view.control
+        for name in ("TIMEND", "DTIMEI", "OUTINT"):
+            if control.get(name) is None:
+                msg = f"SLCRNC needs the control constant {name}"
+                raise OpsRuntimeError(msg, code="OPS_CONTROL")
+        for name, unchanged in _STEP_CONTROLS.items():
+            if control.get(name) is not None and float(control[name]) != unchanged:
+                raise OpsUnsupportedError(
+                    f"SLCRNC with {name} set",
+                    f"{name} = {control[name]}: SLCRNC runs a fixed time step here",
+                )
+        method = self._integer("METHOD")
+        if method not in (0, 2):
+            raise OpsUnsupportedError(
+                "SLCRNC with METHOD other than 0 or 2", f"METHOD = {method} is not run here"
+            )
+        start = float(control.get("TIMEO", 0.0))
+        step, interval = float(control["DTIMEI"]), float(control["OUTINT"])
+        duration = float(control["TIMEND"]) - start
+        if step <= 0.0 or interval <= 0.0 or duration <= 0.0:
+            msg = f"SLCRNC from {start} to {control['TIMEND']}, DTIMEI {step}, OUTINT {interval}"
+            raise OpsRuntimeError(msg, code="OPS_CONTROL")
+        limits = (float(control.get("DTMIN", 0.0)), float(control.get("DTMAX", 1.0e10)))
+        steps, per_output = round(duration / step), round(interval / step)
+        divides = all(
+            n >= 1 and abs(n * step - span) <= _STEP_TOLERANCE * span
+            for n, span in ((steps, duration), (per_output, interval))
+        )
+        if not divides or not limits[0] <= step <= limits[1]:
+            raise OpsUnsupportedError(
+                "SLCRNC with a time step that changes",
+                f"DTIMEI {step} does not divide OUTINT {interval} and the run of {duration}, "
+                f"or lies outside DTMIN .. DTMAX {limits}: the step would change",
+            )
+        return start, step, steps, per_output
+
+    def _solve_from(self, solver: Any, grid: _Grid, first: int, forward_done: bool) -> None:
+        """Solve steps ``first`` .. the last in one run of the solver.
+
+        pycanha calls ``solver_loop`` once at the start, once before each step
+        (at the start temperatures: the forward step) and before each
+        iteration of the step's end, which ``time_change`` opens; the blocks
+        run from those callbacks.  A node status changed between steps
+        restarts the solver there (``_Restart``); one changed during a step's
+        iterations is refused.
+        """
+        callbacks = self.model.callbacks
+        saved = (
+            callbacks.solver_loop,
+            callbacks.time_change,
+            callbacks.after_timestep,
+            callbacks.active,
+        )
+        progress = _Progress(grid, _structure(self.model), "start", first, skip=forward_done)
+        self._progress = progress
+        callbacks.solver_loop = self._on_loop
+        callbacks.time_change = self._on_time_change
+        callbacks.after_timestep = self._on_step_end
+        callbacks.active = True
+        try:
+            start = grid.times(first)[0]
+            solver.set_simulation_time(start, grid.end, grid.step, grid.end - start)
+            solver.initialize()
+            solver.solve()
+        except _Restart:
+            raise
+        except Exception:
+            if not progress.moved:
+                raise
+            # The core stops a step whose network changed under it.
+        finally:
+            solver.deinitialize()
+            callbacks.solver_loop = saved[0] if saved[0] is not None else _nothing
+            callbacks.time_change = saved[1] if saved[1] is not None else _nothing
+            callbacks.after_timestep = saved[2] if saved[2] is not None else _nothing
+            callbacks.active = saved[3]
+        if progress.moved:
+            old, new = grid.times(progress.step)
+            raise OpsUnsupportedError(
+                "node status changed during the iterations of a time step",
+                f"the step from {old} to {new} cannot change its network as it is solved",
+            )
+        if progress.step != grid.steps:  # pragma: no cover - every core so far calls back
+            msg = "the transient solver did not report every step"
+            raise OpsRuntimeError(msg, code="OPS_SOLVER")
+
+    def _current(self) -> _Progress:
+        if self._progress is None:  # pragma: no cover - the callbacks are set with it
+            raise OpsRuntimeError("no transient run in progress", code="OPS_SOLVER")
+        return self._progress
+
+    def _on_loop(self, _context: object) -> None:
+        progress = self._current()
+        if progress.phase == "start":
+            progress.phase = "between"
+        elif progress.phase == "between":
+            progress.phase = "forward"
+            if progress.skip:  # run before the restart
+                progress.skip = False
+                return
+            old, new = progress.grid.times(progress.step)
+            for name, value in (("TIMEO", old), ("TIMEN", new), ("TIMEM", old)):
+                self._set(name, value)
+            self._set("LOOPCT", 0)
+            self._block("$VARIABLES1")  # the forward step, at the start temperatures
+            if _structure(self.model) != progress.structure:
+                raise _Restart(progress.step, forward_done=True)
+        elif progress.phase == "backward":
+            progress.iterations += 1
+            self._set("LOOPCT", progress.iterations)
+            if progress.grid.every_iteration or progress.iterations <= 2:
+                self._block("$VARIABLES1")
+                progress.moved = progress.moved or _structure(self.model) != progress.structure
+
+    def _on_time_change(self, context: Any) -> None:
+        progress = self._current()
+        old, new = progress.grid.times(progress.step)
+        if progress.phase == "forward" and float(context.time) > old:
+            progress.phase = "backward"
+            progress.iterations = 0
+            self._set("TIMEM", new)
+
+    def _on_step_end(self, _context: object) -> None:
+        progress = self._current()
+        step = progress.step
+        self._set("LOOPCT", progress.iterations)
+        self._set("STEPCT", self._integer("STEPCT") + 1)
+        self._block("$VARIABLES2")
+        if progress.grid.output_after(step):
+            self._outputs()
+        progress.step, progress.phase = step + 1, "between"
+        if _structure(self.model) != progress.structure and step + 1 < progress.grid.steps:
+            raise _Restart(step + 1, forward_done=False)
+
+    def _outputs(self) -> None:
+        if str(self.view.control.get("OUTIME", "ALL")).strip().upper() != "NONE":
+            self._block("$OUTPUTS")
 
     def _check_stefan(self, routine: str) -> None:
         """Give the solver the deck's STEFAN, or refuse a radiative model it would change."""
@@ -175,8 +371,75 @@ class OpsRun:
         return int(self.view.control.get(name, 0))
 
 
+@dataclass(frozen=True)
+class _Grid:
+    """SLCRNC's fixed time steps: step ``k`` runs from ``start + k * step``."""
+
+    start: float
+    step: float
+    steps: int
+    per_output: int
+    every_iteration: bool
+
+    @property
+    def end(self) -> float:
+        return self.start + self.steps * self.step
+
+    def times(self, k: int) -> tuple[float, float]:
+        return self.start + k * self.step, self.start + (k + 1) * self.step
+
+    def output_after(self, k: int) -> bool:
+        return (k + 1) % self.per_output == 0 or k + 1 == self.steps
+
+
+@dataclass
+class _Progress:
+    """Where the callbacks of one solver run are: ``phase`` of step ``step``.
+
+    ``structure`` is the network's structure when the run started; ``skip``
+    marks a forward step already run before a restart; ``moved`` a status
+    changed during a step's iterations.
+    """
+
+    grid: _Grid
+    structure: object
+    phase: str
+    step: int
+    iterations: int = 0
+    skip: bool = False
+    moved: bool = False
+
+
+class _Restart(Exception):  # noqa: N818 - control flow, not an error
+    """The network's structure changed between steps: solve again from ``step``."""
+
+    def __init__(self, step: int, *, forward_done: bool) -> None:
+        super().__init__(step)
+        self.step = step
+        self.forward_done = forward_done
+
+
 def _nothing(_context: object) -> None:
     """A solver callback that does nothing."""
+
+
+def _structure(model: Any) -> object:
+    """The model's structure versions, which a change of node status moves."""
+    tmm = getattr(model, "tmm", model)
+    versions = getattr(tmm, "structure_versions", None)
+    return versions() if callable(versions) else None
+
+
+def _transient_solver(model: Any) -> Any:
+    """pycanha's Crank-Nicolson solver, under the name of the core in use."""
+    solvers = model.solvers
+    found = getattr(solvers, "tscnrlds", None)
+    if found is None:
+        transient = getattr(solvers, "transient", None)
+        found = getattr(transient, "crank_nicolson", None)
+    if found is None:  # pragma: no cover - every core so far has one of them
+        raise OpsRuntimeError("no Crank-Nicolson solver found on the model", code="OPS_SOLVER")
+    return found
 
 
 def _stefan_setter(model: Any) -> Callable[[float], None] | None:
