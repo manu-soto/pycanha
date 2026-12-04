@@ -158,6 +158,9 @@ EXAMPLES: dict[str, Example] = {
         "$NODES\nD1 = 'a', T = 20.0, C = 1.0, QI = 1 / 2 * 10.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.get_qi(1) == pytest.approx(5.0),
     ),
+    "integer division of literals beside a name, K + 1 / 2": Example(
+        "$CONSTANTS\n$REAL\nK = 1.0;\n$NODES\nD1 = 'a', T = 20.0, C = 1.0, QI = K + 1 / 2;\n"
+    ),
     "INTEGER constant in an expression, NI / 2 * 1.0": Example(
         "$CONSTANTS\n$INTEGER\nNI = 5;\n$NODES\nD1 = 'a', T = 20.0, C = 1.0, QI = NI / 2 * 1.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.get_qi(1) == pytest.approx(2.0),

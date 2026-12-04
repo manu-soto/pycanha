@@ -192,11 +192,19 @@ _ROWS: tuple[Row, ...] = (
         note="real arithmetic, as ESATAN-TMS's preprocessor folds it (5.0)",
     ),
     Row(
+        "integer division of literals beside a name, K + 1 / 2",
+        "data blocks",
+        "supported",
+        "DECK_LITERAL_INTEGER_DIVISION",
+        "read as compiled Fortran (K + 0) in every block; not settled by an ESATAN-TMS run "
+        "(an info record)",
+    ),
+    Row(
         "INTEGER constant in an expression, NI / 2 * 1.0",
-        "$NODES, $CONDUCTORS",
-        "dropped",
-        "DECK_FORMULA_NOT_BUILT",
-        "the core's formulas take no integer parameter",
+        "$CONSTANTS, $NODES, $CONDUCTORS",
+        "supported",
+        "DECK_INTEGER_FOLDED",
+        "Fortran's integer division (2.0); folded into the expression at reading (an info record)",
     ),
     Row(
         "TABS or STEFAN in an expression",

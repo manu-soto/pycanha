@@ -14,6 +14,7 @@ import numpy as np
 import pycanha_core as pcc
 
 from pycanha import log
+from pycanha.io.esatan import fortran
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
 from pycanha.io.esatan.errors import EsatanParseError
@@ -348,6 +349,8 @@ class ESATANReader:
         # network, as ESATAN-TMS leaves them out of the solution.
         self._inactive_nodes: dict[int, Any] = {}
         self._inactive_conductors: list[tuple[str, int, int, float | str]] = []
+        # INTEGER constants folded into a node or conductor expression.
+        self._folded_constants: set[str] = set()
 
     # --------------------------------------------------- public accessors
 
@@ -1105,15 +1108,25 @@ class ESATANReader:
     def _effective_subs(self, subs: dict[str, str] | None) -> dict[str, str]:
         return self._locals if subs is None else subs
 
-    def _safe_constant_value(self, name: str, expr: str) -> float | None:
+    def _safe_constant_value(self, name: str, expr: str) -> float | int | None:
+        """The value of a constant's expression, or None (reported).
+
+        Literals only are folded in real arithmetic, as ESATAN-TMS's
+        preprocessor does; an expression of constants follows Fortran 77,
+        INTEGER constants dividing as integers.
+        """
+        # A definition may run over several lines.
+        expr = " ".join(expr.split())
         try:
             return esatan_float(expr)
         except ValueError:
             pass
-        # Allow simple arithmetic over already-registered parameters.
         try:
-            return safe_arithmetic(expr, parameters=self._parameter_values())
-        except SafeEvalError as exc:
+            if fortran.has_names(expr):
+                self._note_literal_division(f"$CONSTANTS '{name}'", expr)
+                return fortran.evaluate(expr, self._constant_value).value
+            return safe_arithmetic(expr)
+        except (SafeEvalError, fortran.FortranError) as exc:
             self._diagnostics.error(
                 "DECK_CONSTANT_NOT_READ",
                 f"$CONSTANTS '{name}': expression {expr!r} cannot be evaluated as a "
@@ -1121,22 +1134,56 @@ class ESATANReader:
             )
             return None
 
-    def _parameter_values(self) -> dict[str, float]:
+    def _constant_value(self, name: str) -> fortran.Value:
+        """A user constant as a Fortran value: an INTEGER one is an integer."""
         params = self._tmm.parameters
-        # ``data`` exposes the underlying mapping (per pycanha-core API).
-        try:
-            data = params.data
-        except AttributeError:
-            return {}
-        out: dict[str, float] = {}
-        for key, value in data.items():
-            if isinstance(value, str):  # $CHARACTER constants
-                continue
-            try:
-                out[key] = float(value)
-            except (TypeError, ValueError):
-                continue
-        return out
+        value = params.get_parameter(name) if params.contains(name) else None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            msg = f"{name} is not a numeric constant"
+            raise fortran.FortranError(msg)
+        return fortran.Value("I", value) if isinstance(value, int) else fortran.Value("R8", value)
+
+    def _integer_constant(self, name: str) -> int | None:
+        """The value of an INTEGER user constant, or None."""
+        params = self._tmm.parameters
+        value = params.get_parameter(name) if params.contains(name) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _note_literal_division(self, label: str, expr: str) -> None:
+        """Note an integer division of literals beside a name, which truncates here.
+
+        ESATAN-TMS compiles an expression that reads a name, so ``K + 1 / 2``
+        is taken to add 0, as compiled Fortran does; no ESATAN-TMS run has
+        settled it (an info record).
+        """
+        if fortran.truncating_literal_division(expr):
+            self._diagnostics.info(
+                "DECK_LITERAL_INTEGER_DIVISION",
+                f"{label}: {expr!r} divides integer literals beside a name; read with "
+                "Fortran's integer division, as compiled",
+            )
+
+    def _fold_integers(self, label: str, expr: str) -> str:
+        """``expr`` with its integer parts folded, for the core's real-valued formulas.
+
+        ESATAN-TMS computes a data-block expression that reads an INTEGER
+        constant with Fortran's integer division; the core's formulas compute
+        in doubles and take no integer parameter, so those parts are folded
+        into their values here (an info diagnostic names the constants).
+        An expression of literals only is left to real arithmetic.
+        """
+        if not fortran.has_names(expr):
+            return expr
+        self._note_literal_division(label, expr)
+        folded, names = fortran.fold_integers(expr, self._integer_constant)
+        if names:
+            self._folded_constants.update(names)
+            self._diagnostics.info(
+                "DECK_INTEGER_FOLDED",
+                f"{label}: the INTEGER constants {sorted(names)} are folded into the "
+                "expression at reading",
+            )
+        return folded
 
     @staticmethod
     def _split_by_type_header(text: str) -> list[tuple[str, str]]:
@@ -1274,6 +1321,7 @@ class ESATANReader:
                 "DECK_UNDEFINED_VALUE", f"{attr_name}{node_num} = U (undefined): left at default"
             )
             return None
+        clean = self._fold_integers(f"{attr_name}{node_num}", clean)
         try:
             return esatan_float(clean)
         except ValueError:
@@ -1335,7 +1383,7 @@ class ESATANReader:
             return
 
         # Fast path: pure number or constant arithmetic -> set value directly.
-        clean_expr = sanitise_d_notation(expr).rstrip(";").strip()
+        clean_expr = self._fold_integers(label, sanitise_d_notation(expr).rstrip(";").strip())
         try:
             value: float | None = esatan_float(clean_expr)
         except ValueError:

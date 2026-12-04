@@ -128,6 +128,20 @@ node pairs of conductors, ``GL(5, probe)``, and in entity references,
 ``T:probe``, of ``$NODES`` and ``$CONDUCTORS``; character strings are left
 alone (``reader.aliases``).
 
+Arithmetic follows ESATAN-TMS. An expression of literals only is computed in
+real arithmetic, as its preprocessor does (``7 / 2`` is 3.5). One that reads a
+constant follows Fortran 77: an ``$INTEGER`` constant is an integer and the
+division of two integers truncates, so with ``NI = 5`` the value of
+``NI / 2 * 1.0`` is 2.0. A constant's expression is computed so; in a node or
+conductor expression the integer parts that read an ``$INTEGER`` constant are
+folded into their value when the file is read (an info diagnostic,
+``DECK_INTEGER_FOLDED``), since the formulas of the model compute in doubles.
+An integer division of literals beside a name, ``K + 1 / 2``, is read the same
+way, as compiled (``K + 0``), in every block; no ESATAN-TMS run has settled it
+yet, and an info diagnostic (``DECK_LITERAL_INTEGER_DIVISION``) says so. A
+definition may run over several lines. The arithmetic lives in
+:mod:`pycanha.io.esatan.fortran`.
+
 ``$EVENTS``, ``$SUBROUTINES``, ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1``,
 ``$VARIABLES2`` and ``$OUTPUTS`` are translated to Python.
 ``emit_python_script=True`` writes the translation next to the source file:
