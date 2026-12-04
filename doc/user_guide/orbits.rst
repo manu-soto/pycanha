@@ -140,6 +140,65 @@ round-off. ``eclipse_offset`` adds two positions around each of them, half the
 given angle of anomaly on either side, so that tabulated loads hold the
 transition.
 
+Planet infrared and albedo
+--------------------------
+
+Seen from the planet, a spacecraft is a point: whether a ray leaving it
+reaches the planet, and where, depends on its direction only. A *direction
+map* records, for each node and each bin of directions in the body frame, the
+power the node absorbs per unit radiosity of a diffuse surface filling that
+bin [m^2]. It depends on the geometry and the optical properties only, so one
+map serves every position, attitude and orbit. At each position the planet's
+radiosity per bin is computed analytically, and the loads are the map times
+that vector:
+
+.. code-block:: python
+
+   grid = orb.DirectionGrid.lat_long(n_longitude=360, n_latitude=180)  # one-degree bins
+   maps = orb.AnalyticMapProvider(
+       grid=grid,
+       elements=[
+           orb.Plate(node=1, normal=(0.0, 0.0, 1.0), area=0.5, absorptance_solar=0.3),
+           orb.Sphere(node=2, radius=0.1),
+       ],
+   ).direction_maps()
+   planet_tl = orb.Mission(
+       planet=planet, sun=sun, orbit=orbit, attitude=mission.attitude
+   ).timeline(anomalies=orb.grid(0.0, 360.0, step=5.0))
+   loads = orb.planet_loads(planet_tl, maps)
+   loads.infrared.values, loads.albedo.mean()
+
+The planet emits as a grey diffuse body (``sigma eps T^4``) and reflects
+sunlight diffusely (``albedo * S * cos`` of the Sun's elevation at the point
+seen). A temperature map is interpolated as emitted flux, ``T^4``. A band is
+``None`` in the result when the maps lack it or the planet gives none.
+
+A :class:`~pycanha.orbit.MapProvider` is anything with a
+``direction_maps(bands)`` method. :class:`~pycanha.orbit.AnalyticMapProvider`
+computes maps in closed form for plates and spheres that neither shade nor see
+each other, which is how the method is checked without a GPU. A ray-traced
+map, which includes the spacecraft's own shadows and reflections, plugs in the
+same way; :meth:`~pycanha.orbit.DirectionGrid.from_binning` builds the grid
+for whatever binning the tracer uses.
+
+Limb samples count with the share of their solid angle the planet covers, so
+the remaining error comes from bins that the limb or the terminator cross,
+where the map's response is not uniform, and it falls with the bin size. With
+one-degree bins the infrared and the albedo of a position stay within a few
+parts in 10^4 of their exact value on the plates and spheres of the test suite.
+Where only a thin lit crescent is in view, near the terminator, the albedo is
+small and its relative error larger: up to a few parts in 10^3 of that
+position's albedo at one-degree bins (under 5e-4 of the orbit's largest
+albedo), about half that at half-degree bins and under 5e-4 at quarter-degree
+bins. From inside the planet's shadow only the night side is in view, so the
+albedo there is zero.
+
+Positions that see the planet from the same place in the body frame (a
+nadir-pointed circular orbit) share one geometric view and cost little each.
+When that place changes at every position (an inertial or Sun-pointed body, an
+eccentric orbit), each position pays for its own view over all the grid's
+samples, and surface maps are read at every position.
+
 Out of scope
 ------------
 

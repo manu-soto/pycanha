@@ -38,7 +38,18 @@ from .bodies import (
     SurfaceMap,
 )
 from .eclipse import EclipseModel
+from .loads import NodeLoads
 from .orbits import Ephemeris, Keplerian, grid, sun_synchronous_inclination
+from .planet import (
+    AnalyticMapProvider,
+    DirectionGrid,
+    DirectionMaps,
+    MapProvider,
+    PlanetLoads,
+    Plate,
+    Sphere,
+    planet_loads,
+)
 from .timeline import Event, Mission, Timeline
 
 __all__ = [
@@ -47,20 +58,29 @@ __all__ = [
     "STEFAN_BOLTZMANN",
     "SUN_RADIUS",
     "SUN_TEMPERATURE",
+    "AnalyticMapProvider",
     "AttitudeLaw",
+    "DirectionGrid",
+    "DirectionMaps",
     "EclipseModel",
     "Ephemeris",
     "Euler",
     "Event",
     "Keplerian",
     "LocalFrame",
+    "MapProvider",
     "Mission",
+    "NodeLoads",
     "OrbitState",
     "Planet",
+    "PlanetLoads",
+    "Plate",
     "Pointing",
+    "Sphere",
     "Sun",
     "SurfaceMap",
     "Timeline",
     "grid",
+    "planet_loads",
     "sun_synchronous_inclination",
 ]

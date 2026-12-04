@@ -68,3 +68,31 @@ Missions and time lines
 
 .. autoclass:: EclipseModel
    :members: CYLINDRICAL, SUN_CENTRE, PENUMBRA
+
+Planet infrared and albedo
+--------------------------
+
+.. autofunction:: planet_loads
+
+.. autoclass:: PlanetLoads
+
+.. autoclass:: NodeLoads
+   :members:
+
+.. autoclass:: DirectionGrid
+   :members:
+
+.. autoclass:: DirectionMaps
+   :members:
+
+.. autoclass:: MapProvider
+   :members:
+
+.. autoclass:: AnalyticMapProvider
+   :members:
+
+.. autoclass:: Plate
+   :members:
+
+.. autoclass:: Sphere
+   :members:
