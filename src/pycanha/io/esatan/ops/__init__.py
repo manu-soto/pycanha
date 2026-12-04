@@ -21,6 +21,7 @@ from .interpreter import Interpreter, OpsStop
 from .lexer import Token, TokenKind, tokenize
 from .library import CallContext, Library, Param, Routine
 from .parser import parse_block
+from .routines import default_library
 from .source import LogicalLine, logical_lines
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "ThermalModelView",
     "Token",
     "TokenKind",
+    "default_library",
     "ir",
     "logical_lines",
     "parse_block",

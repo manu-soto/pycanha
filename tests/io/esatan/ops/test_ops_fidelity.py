@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pycanha_core as pcc
 import pytest
 
 from pycanha import ThermalModel
-from pycanha.io.esatan.ops import OpsUnsupportedError, ThermalModelView
+from pycanha.io.esatan.ops import OpsUnsupportedError, ThermalModelView, default_library
 from pycanha.io.esatan.ops.ftypes import FType
 from pycanha.io.esatan.ops.storage import FArray
 
@@ -74,3 +75,29 @@ def test_a_model_array_element_takes_only_its_own_type(model: ThermalModel) -> N
         view, "VALS(1) = 0.1D0", "DOUBLE PRECISION LOC(2)", "LOC(1) = 0.1", "VALS(2) = LOC(1)"
     )
     assert table.values == [0.1, 0.10000000149011612]
+
+
+def test_the_manuals_thermostat_with_an_untyped_constant(model: ThermalModel) -> None:
+    statement = "CALL THRMST(T4, 25.0D0, 15.0D0, STATE)"
+    with pytest.raises(OpsUnsupportedError):  # a REAL STATE for the INTEGER argument
+        run_block(_view(model), statement, library=default_library())
+    run_block(_view(model, types={"STATE": FType.INTEGER}), statement, library=default_library())
+    assert model.tmm.parameters.get_parameter("STATE") == 1.0
+
+
+def test_a_real_literal_factor_is_single_precision(model: ThermalModel) -> None:
+    # INTRP1 below the table gives its first value, 700; the REAL literal 0.4
+    # is single precision, so the product is 700 times REAL(0.4), not 280.
+    spht = FArray("SPHT", FType.DOUBLE, [(1, 2), (1, 2)], [-50.0, 700.0, 100.0, 1000.0])
+    view = _view(model, arrays={"SPHT": spht})
+    run_block(view, "C2 = INTRP1(-60.0D0, SPHT, 1) * 0.4", library=default_library())
+    assert model.tmm.nodes.get_C(2) == 700.0 * float(np.float32(0.4))
+
+
+def test_a_real_argument_for_a_double_parameter_is_refused(model: ThermalModel) -> None:
+    # The compiled program would read the REAL 20.0 as a double precision
+    # value: another number than 20, so the call is refused by name.
+    pairs = FArray("HT", FType.DOUBLE, [(1, 2), (1, 3)], [-100.0, 0.2, 0.0, 0.5, 100.0, 0.9])
+    view = _view(model, arrays={"HT": pairs})
+    with pytest.raises(OpsUnsupportedError):
+        run_block(view, "QI4 = INTRP1(20.0, HT, 1)", library=default_library())
