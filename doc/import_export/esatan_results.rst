@@ -215,6 +215,18 @@ file is a warning.
 
    reader.parse_analysis_file("model.d", emit_python_script=True)
 
+``$INITIAL`` runs once, before the solution. ``parse_analysis_file(...,
+apply_initial=True)`` applies it to the model when it is straight-line --
+assignments to node entities, conductors and constants, ``CALL STATST`` and
+``GENMOR`` only -- with Fortran's arithmetic, a real literal without a ``D``
+exponent in single precision. It follows what ESATAN-TMS does: an entity whose
+data-block value is an expression keeps it, since the expression is evaluated
+again before the solution, while one given a literal takes the assignment;
+``GL(1, 2) = v`` sets the first conductor of a parallel pair and
+``GL(1, 2, 2) = v`` the second; a constant changed there reaches the formulas
+that read it. A block with anything else is not applied at all, with a
+warning. By default nothing of it is applied, as in earlier versions.
+
 Submodels raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
 
 A TMM holds diffusive and boundary thermal nodes and GL and GR conductors.

@@ -465,7 +465,21 @@ _ROWS: tuple[Row, ...] = (
         "$INITIAL",
         "dropped",
         "DECK_OPERATIONS_NOT_APPLIED",
-        "translated to a Python sketch, not applied",
+        "translated to a Python sketch, not applied; apply_initial=True applies it",
+    ),
+    Row(
+        "straight-line $INITIAL, apply_initial=True",
+        "$INITIAL",
+        "supported",
+        "DECK_INITIAL_APPLIED",
+        "as ESATAN-TMS: a data-block expression wins over it, GL(1, 2) is the first conductor",
+    ),
+    Row(
+        "$INITIAL with control flow or calls, apply_initial=True",
+        "$INITIAL",
+        "dropped",
+        "DECK_INITIAL_NOT_APPLIED",
+        "nothing of the block is applied",
     ),
     Row(
         "$EXECUTION, $VARIABLES1, $VARIABLES2, $SUBROUTINES",

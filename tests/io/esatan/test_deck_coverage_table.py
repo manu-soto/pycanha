@@ -357,6 +357,16 @@ EXAMPLES: dict[str, Example] = {
         _TWO_NODES + "$INITIAL\n      QI1 = 5.0\n",
         probe=lambda tm, _r: tm.tmm.nodes.get_qi(1) == pytest.approx(5.0),
     ),
+    "straight-line $INITIAL, apply_initial=True": Example(
+        _TWO_NODES + "$INITIAL\n      QI1 = 5.0\n",
+        read_kwargs={"apply_initial": True},
+        probe=lambda tm, _r: tm.tmm.nodes.get_qi(1) == pytest.approx(5.0),
+    ),
+    "$INITIAL with control flow or calls, apply_initial=True": Example(
+        _TWO_NODES + "$INITIAL\n      IF (T1 .GT. 0.0) QI1 = 5.0\n",
+        read_kwargs={"apply_initial": True},
+        probe=lambda tm, _r: tm.tmm.nodes.get_qi(1) == pytest.approx(5.0),
+    ),
     "$EXECUTION, $VARIABLES1, $VARIABLES2, $SUBROUTINES": Example(
         _TWO_NODES + "$EXECUTION\n      CALL SOLVFM\n"
     ),

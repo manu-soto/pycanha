@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -15,7 +16,7 @@ import pycanha_core as pcc
 
 from pycanha import log
 from pycanha.io.esatan import arrays as deck_arrays
-from pycanha.io.esatan import control, fortran
+from pycanha.io.esatan import control, fortran, initial
 from pycanha.io.esatan.acd import AcdData, AcdError, acd_path, read_acd
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
@@ -391,6 +392,14 @@ class ESATANReader:
         self._radiative_read = False
         # Node labels of $NODES: node number -> label.
         self._node_labels: dict[int, str] = {}
+        # The conductors of each pair, in order: the value, None for an expression.
+        self._conductor_parts: dict[tuple[str, int, int], list[float | None]] = {}
+        # How many of a pair's conductors come from the analysis case definition file.
+        self._acd_parts: dict[tuple[str, int, int], int] = {}
+        # Node entities given by a data-block expression: (entity, node).
+        self._formula_targets: set[tuple[str, int]] = set()
+        # Whether a straight-line $INITIAL was applied to the model.
+        self._initial_applied = False
 
     # --------------------------------------------------- public accessors
 
@@ -629,6 +638,7 @@ class ESATANReader:
         emit_python_script: bool = False,
         python_script_path: str | Path | None = None,
         relocate_includes: bool = False,
+        apply_initial: bool = False,
     ) -> DiagnosticCollector:
         """Parse a complete ESATAN ``.d`` file end-to-end.
 
@@ -636,8 +646,10 @@ class ESATANReader:
         (``$INITIAL``/``$EXECUTION``/``$VARIABLES1``/``$VARIABLES2``/
         ``$SUBROUTINES``) are translated best-effort to Python; pass
         ``emit_python_script=True`` to write them to ``<basename>.py`` next
-        to the source file (or to ``python_script_path`` if given).  The
-        model is never mutated by the imperative blocks.
+        to the source file (or to ``python_script_path`` if given).  By
+        default the model is never mutated by the imperative blocks;
+        ``apply_initial=True`` applies a straight-line ``$INITIAL`` block,
+        which runs once before the solution (see :meth:`apply_initial`).
 
         Temperatures are stored in kelvin, as the written value plus the
         model's ``TABS`` (:attr:`tabs`; 273.15 unless ``$CONTROL`` resets it).
@@ -701,13 +713,17 @@ class ESATANReader:
         self._check_designator_order(body)
         if self._acd_announced:
             self._read_model_acd(path, self._tmm.name)
-        self._report_control_constants()
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
         self._apply_pending_formulas()
+        if apply_initial and "$INITIAL" in self._block_texts:
+            # As written: a D exponent makes a literal double precision.
+            self.apply_initial(_block_as_written(raw, "$INITIAL"))
+        # After $INITIAL, which may set a control constant.
+        self._report_control_constants()
 
-        # Imperative blocks: translate best-effort to Python (no model change).
+        # Imperative blocks: translate best-effort to Python.
         for block in (
             "$EVENTS",
             "$SUBROUTINES",
@@ -762,6 +778,7 @@ class ESATANReader:
                 block
                 for block in _OPERATIONS_BLOCKS
                 if _OPERATIONS_STEFAN_RE.search(self._block_texts.get(block, ""))
+                and not (block == "$INITIAL" and self._initial_applied)
             ]
             later = (
                 f"; {', '.join(assigned)} assigns another, which is not applied" if assigned else ""
@@ -829,7 +846,7 @@ class ESATANReader:
             if not (self._tmm.nodes.is_node(n1) and self._tmm.nodes.is_node(n2)):
                 unknown += 1
                 continue
-            self._add_conductor("GR", n1, n2, repr(value), value)
+            self._add_conductor("GR", n1, n2, repr(value), value, from_acd=True)
         self._report_parallel(path.name)
         if unknown:
             self._diagnostics.error(
@@ -1499,7 +1516,211 @@ class ESATANReader:
 
     def parse_initial(self, text: str, subs: dict[str, str] | None = None) -> None:
         _ = subs
+        if self._initial_applied:
+            # Applied already: translated for the script, not reported as lost.
+            self._block_texts["$INITIAL"] = text
+            self._translated_blocks["$INITIAL"] = translate_block("$INITIAL", text)
+            return
         self._translate_operations("$INITIAL", text)
+
+    def apply_initial(self, text: str) -> bool:
+        """Apply a straight-line ``$INITIAL`` block to the model; return whether it was.
+
+        Its assignments -- to node entities (``T12``, ``QI5``), conductors
+        (``GL(1, 2)``, the first of the pair as in ESATAN-TMS; ``GL(1, 2, 2)``
+        the second), user constants and control constants -- are evaluated in
+        order with Fortran's arithmetic, a real literal without a ``D``
+        exponent in single precision, as the solution program compiles them.
+        ``CALL STATST('Nn', 'B')`` / ``'D'`` makes a node boundary or
+        diffusive.  As in ESATAN-TMS, an entity whose data-block value is an
+        expression keeps it (the expression is evaluated again before the
+        solution, and wins); one whose value is a literal takes the
+        assignment.  A user constant changed here reaches the formulas that
+        read it.
+
+        A block holding anything else -- control flow, another call, a label,
+        a name the model does not know -- is not applied at all: a warning
+        names the first statement in the way.  ``text`` is the block as
+        written, with its ``D`` exponents.
+        """
+        try:
+            changes = self._initial_changes(text)
+        except (initial.InitialNotSupportedError, fortran.FortranError) as exc:
+            self._diagnostics.warning(
+                "DECK_INITIAL_NOT_APPLIED", f"$INITIAL not applied to the model: {exc}"
+            )
+            return False
+        for change in changes:
+            change()
+        if changes and list(self._tmm.formulas.formulas):
+            # Changed constants reach the formulas, as before the solution.
+            self._tmm.formulas.apply_formulas()
+        self._initial_applied = True
+        self._diagnostics.info(
+            "DECK_INITIAL_APPLIED",
+            f"$INITIAL applied to the model; statements that change it: {len(changes)}",
+        )
+        return True
+
+    def _initial_changes(self, text: str) -> list[Callable[[], object]]:
+        """The model changes of a straight-line ``$INITIAL``, worked out before any is made.
+
+        Every statement is evaluated against the model as the earlier ones
+        left it (a shadow of the changes), so that a statement in the way
+        raises before the model is touched.  Local constants, aliases and
+        unit designators are read as in the data blocks.
+        """
+        shadow: dict[str, fortran.Value] = {}
+        changes: list[Callable[[], object]] = []
+        text = _apply_substitutions(text, self._locals)
+        text = self._convert_designators(self._resolve_aliases(text))
+
+        def name(identifier: str) -> fortran.Value:
+            return shadow[identifier] if identifier in shadow else self._initial_name(identifier)
+
+        def call(function: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
+            if function in ("GL", "GR"):
+                key = _conductor_key(function, args)
+                return shadow[key] if key in shadow else self._conductor_part(function, args)
+            return self._element_value(function, args)
+
+        for statement in initial.statements(text):
+            parsed = initial.parse_statement(statement)
+            if isinstance(parsed, initial.StatusChange):
+                changes.append(self._status_change(statement, parsed))
+                continue
+            value = fortran.evaluate(parsed.expr, name, call, single_precision=True)
+            target = initial.conductor(parsed.target)
+            if target is not None:
+                indices = (target.node1, target.node2, target.sequence)
+                shadow[
+                    _conductor_key(target.kind, tuple(fortran.Value("I", i) for i in indices))
+                ] = value
+                change = self._initial_conductor_change(statement, target, value)
+            else:
+                shadow[parsed.target] = value
+                change = self._initial_change(statement, parsed.target, value)
+            if change is not None:
+                changes.append(change)
+        return changes
+
+    def _initial_name(self, name: str) -> fortran.Value:
+        """The value of an identifier ``$INITIAL`` reads: a node entity or a constant."""
+        value = self._control.get(name)
+        if isinstance(value, int | float):
+            return fortran.Value("I" if isinstance(value, int) else "R8", value)
+        try:
+            return self._entity_value(name)
+        except fortran.FortranError as exc:
+            raise initial.InitialNotSupportedError(str(exc)) from exc
+
+    def _conductor_part(self, kind: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
+        """The value of one conductor of a pair, the first unless a sequence number says."""
+        if len(args) not in (2, 3) or any(arg.kind != "I" for arg in args):
+            msg = f"{kind}{tuple(a.value for a in args)}: not a conductor"
+            raise initial.InitialNotSupportedError(msg)
+        n1, n2, sequence = (int(a.value) for a in (*args, fortran.Value("I", 1))[:3])
+        parts = self._conductor_parts.get((kind, min(n1, n2), max(n1, n2)), [])
+        if not 1 <= sequence <= len(parts):
+            msg = f"{kind}({n1},{n2}) has no conductor {sequence}"
+            raise initial.InitialNotSupportedError(msg)
+        part = parts[sequence - 1]
+        if part is None:
+            if len(parts) != 1:
+                msg = f"{kind}({n1},{n2}): a conductor given by an expression beside others"
+                raise initial.InitialNotSupportedError(msg)
+            couplings = self._couplings(kind)
+            return fortran.Value("R8", float(couplings.get_coupling_value(n1, n2)))
+        return fortran.Value("R8", part)
+
+    def _initial_conductor_change(
+        self, statement: str, target: initial.Conductor, value: fortran.Value
+    ) -> Callable[[], object] | None:
+        """The change an assignment to one conductor of a pair makes, not made yet."""
+        key = (target.kind, min(target.node1, target.node2), max(target.node1, target.node2))
+        parts = self._conductor_parts.get(key, [])
+        if not 1 <= target.sequence <= len(parts):
+            msg = f"{statement!r}: the pair has no conductor {target.sequence}"
+            raise initial.InitialNotSupportedError(msg)
+        if parts[target.sequence - 1] is None:
+            self._diagnostics.info(
+                "DECK_INITIAL_OVERWRITTEN",
+                f"{statement!r}: the conductor's data-block expression is evaluated again "
+                "before the solution and wins, as in ESATAN-TMS",
+            )
+            return None
+        if None in parts:
+            msg = f"{statement!r}: another conductor of the pair is given by an expression"
+            raise initial.InitialNotSupportedError(msg)
+        new_parts = list(parts)
+        new_parts[target.sequence - 1] = float(value)
+        total = float(sum(part for part in new_parts if part is not None))
+
+        def change() -> None:
+            self._conductor_parts[key] = new_parts
+            self._couplings(target.kind).set_coupling_value(target.node1, target.node2, total)
+
+        return change
+
+    def _initial_change(
+        self, statement: str, target: str, value: fortran.Value
+    ) -> Callable[[], object] | None:
+        """The change ``target = value`` makes to the model, not made yet."""
+        entity = _INACTIVE_ENTITY_REF_RE.fullmatch(target)
+        params = self._tmm.parameters
+        if entity is not None and not params.contains(target):
+            attr = ESATAN_NODE_ATTRS[entity.group(1).upper()]
+            node = int(entity.group(2))
+            number = float(value) + (self._tabs if attr == "T" else 0.0)
+            if (entity.group(1).upper(), node) in self._formula_targets:
+                self._diagnostics.info(
+                    "DECK_INITIAL_OVERWRITTEN",
+                    f"{statement!r}: the entity's data-block expression is evaluated again "
+                    "before the solution and wins, as in ESATAN-TMS",
+                )
+                return None
+            if self._tmm.nodes.is_node(node):
+                return partial(getattr(self._tmm.nodes, "set_" + attr), node, number)
+            if node in self._inactive_nodes:
+                return partial(setattr, self._inactive_nodes[node], attr, number)
+            msg = f"{statement!r}: node {node} is not in the model"
+            raise initial.InitialNotSupportedError(msg)
+        if target == "TABS":
+            msg = f"{statement!r}: TABS would give the stored temperatures another meaning"
+            raise initial.InitialNotSupportedError(msg)
+        if target in self._folded_constants:
+            msg = f"{statement!r}: {target} is folded into the expressions that read it"
+            raise initial.InitialNotSupportedError(msg)
+        if target in self._control or target in control.CONTROL_NAMES:
+            number = int(value.value) if value.kind == "I" else float(value)
+
+            def change() -> None:
+                self._control[target] = number
+                if params.contains(target):
+                    # The formulas that read it see the new value too.
+                    params.set_parameter(target, float(number))
+
+            return change
+        if params.contains(target):
+            current = params.get_parameter(target)
+            if isinstance(current, int) and not isinstance(current, bool):
+                # Fortran assignment to an INTEGER truncates.
+                return partial(params.set_parameter, target, int(value.value))
+            if isinstance(current, float):
+                return partial(params.set_parameter, target, float(value))
+        msg = f"{statement!r}: {target} is not a node entity, conductor or constant of the model"
+        raise initial.InitialNotSupportedError(msg)
+
+    def _status_change(self, statement: str, parsed: initial.StatusChange) -> Callable[[], object]:
+        nodes = self._tmm.nodes
+        if not nodes.is_node(parsed.node):
+            msg = f"{statement!r}: node {parsed.node} is not in the model"
+            raise initial.InitialNotSupportedError(msg)
+        node_type = pcc.NodeType.BOUNDARY if parsed.boundary else pcc.NodeType.DIFFUSIVE
+        return partial(nodes.set_type, parsed.node, node_type)
+
+    def _couplings(self, kind: str) -> Any:
+        return self._tmm.conductive_couplings if kind == "GL" else self._tmm.radiative_couplings
 
     def parse_execution(self, text: str, subs: dict[str, str] | None = None) -> None:
         _ = subs
@@ -1897,7 +2118,12 @@ class ESATANReader:
                 "DECK_UNDEFINED_VALUE", f"{attr_name}{node_num} = U (undefined): left at default"
             )
             return None
-        clean = self._fold_integers(f"{attr_name}{node_num}", clean)
+        folded = self._fold_integers(f"{attr_name}{node_num}", clean)
+        if folded != clean and (attr_name != "T" or boundary):
+            # Still an expression for $INITIAL, which it wins over (folded
+            # only for the core's formulas).
+            self._formula_targets.add((attr_name, node_num))
+        clean = folded
         try:
             return esatan_float(clean)
         except ValueError:
@@ -1965,7 +2191,8 @@ class ESATANReader:
             return
 
         # Fast path: pure number or constant arithmetic -> set value directly.
-        clean_expr = self._fold_integers(label, sanitise_d_notation(expr).rstrip(";").strip())
+        written = sanitise_d_notation(expr).rstrip(";").strip()
+        clean_expr = self._fold_integers(label, written)
         try:
             value: float | None = esatan_float(clean_expr)
         except ValueError:
@@ -1985,7 +2212,7 @@ class ESATANReader:
             return
         if value is None:
             clean_expr = self._in_user_temperatures(clean_expr)
-        self._add_conductor(kind, n1, n2, clean_expr, value)
+        self._add_conductor(kind, n1, n2, clean_expr, value, expression=clean_expr != written)
 
     def _report_unread_conductor(self, text: str) -> None:
         """Report a ``$CONDUCTORS`` definition that is not a GL or GR of two node numbers."""
@@ -2078,16 +2305,31 @@ class ESATANReader:
         n2: int,
         clean_expr: str,
         value: float | None,
+        *,
+        expression: bool = False,
+        from_acd: bool = False,
     ) -> None:
         """Add one conductor, summed with any declared before for the pair.
 
         ``value`` is the conductor's number, or ``None`` when ``clean_expr``
-        is symbolic.
+        is symbolic; ``expression`` says that a number was an expression
+        folded at reading.  ``from_acd`` marks a conductor of the analysis
+        case definition file.
         """
         key = (kind, min(n1, n2), max(n1, n2))
         idx = self._conductor_formula_idx.get(key)
         if idx is not None or key in self._conductor_sums:
             self._parallel_counts[key] = self._parallel_counts.get(key, 1) + 1
+        # Each conductor of the pair, in order (None for an expression). As
+        # in ESATAN-TMS, the file's conductors of a pair come before the deck's.
+        parts = self._conductor_parts.setdefault(key, [])
+        part = None if expression else value
+        if from_acd:
+            position = self._acd_parts.get(key, 0)
+            parts.insert(position, part)
+            self._acd_parts[key] = position + 1
+        else:
+            parts.append(part)
 
         if value is not None:
             total = self._conductor_sums.get(key, 0.0) + value
@@ -2157,6 +2399,8 @@ class ESATANReader:
         formulas = self._tmm.formulas
         attached = 0
         for pending in self._pending_formulas:
+            if pending.node2 is None:
+                self._formula_targets.add((pending.kind, pending.node1))
             try:
                 entity = pending.entity(network)
             except Exception as exc:
@@ -2240,6 +2484,28 @@ def _data_block_text(body: str) -> str:
         if match.group(1).upper() in _DATA_BLOCKS
     ]
     return strip_data_comments("\n".join(parts))
+
+
+def _conductor_key(kind: str, args: tuple[fortran.Value, ...]) -> str:
+    """``GL(1,2,1)``: one conductor of a pair, as ``$INITIAL`` keeps track of it."""
+    numbers = [int(arg.value) for arg in args] + [1]
+    n1, n2, sequence = numbers[0], numbers[1], numbers[2]
+    return f"{kind}({min(n1, n2)},{max(n1, n2)},{sequence})"
+
+
+def _block_as_written(text: str, keyword: str) -> str:
+    """The text of every ``keyword`` block of ``text``, joined, before any rewriting.
+
+    A block ends at the next line whose first non-blank character is ``$``, as
+    :meth:`ESATANReader._split_into_blocks` splits them.
+    """
+    start_re = re.compile(rf"^[ \t]*{re.escape(keyword)}\b[^\n]*\n?", re.MULTILINE | re.IGNORECASE)
+    keyword_re = re.compile(r"^[ \t]*\$[A-Za-z]", re.MULTILINE)
+    parts = []
+    for match in start_re.finditer(text):
+        end = keyword_re.search(text, match.end())
+        parts.append(text[match.end() : end.start() if end else len(text)])
+    return "\n".join(parts)
 
 
 def _without_strings(text: str) -> str:
