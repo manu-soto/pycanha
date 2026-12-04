@@ -26,9 +26,12 @@ __all__ = [
     "Assign",
     "Binary",
     "Block",
+    "Bound",
     "Call",
     "CharConst",
     "Continue",
+    "Declaration",
+    "Declarator",
     "Expr",
     "Genmor",
     "GoTo",
@@ -36,6 +39,7 @@ __all__ = [
     "Io",
     "LogicalConst",
     "Name",
+    "Parameter",
     "RealConst",
     "Refused",
     "Return",
@@ -176,6 +180,43 @@ class Stop(_Stmt):
 
 
 @dataclass(frozen=True, slots=True)
+class Bound:
+    """One dimension of a declared array, ``lower:upper`` (lower 1 when omitted)."""
+
+    lower: Expr | None
+    upper: Expr
+
+
+@dataclass(frozen=True, slots=True)
+class Declarator:
+    """One declared name: its dimensions and, for CHARACTER, its own length."""
+
+    name: str
+    dims: tuple[Bound, ...] = ()
+    length: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Declaration(_Stmt):
+    """A type statement or ``DIMENSION`` (``type`` ``None``: the implicit type).
+
+    ``type`` is ``INTEGER``, ``REAL``, ``DOUBLE PRECISION``, ``LOGICAL`` or
+    ``CHARACTER``; ``length`` is the CHARACTER length of the statement.
+    """
+
+    type: str | None
+    items: tuple[Declarator, ...]
+    length: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Parameter(_Stmt):
+    """``PARAMETER (name = value, ...)``."""
+
+    items: tuple[tuple[str, Expr], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Genmor(_Stmt):
     """``GENMOR``: where ESATAN runs the code it generates from the data blocks."""
 
@@ -207,7 +248,19 @@ class Refused(_Stmt):
     executable: bool = True
 
 
-Stmt = Assign | Call | GoTo | Continue | Return | Stop | Genmor | Io | Refused
+Stmt = (
+    Assign
+    | Call
+    | GoTo
+    | Continue
+    | Return
+    | Stop
+    | Declaration
+    | Parameter
+    | Genmor
+    | Io
+    | Refused
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -62,14 +62,19 @@ _REFUSED_EXECUTABLES = frozenset(
 )
 #: Listing output: reports only, kept as :class:`~.ir.Io`.
 _OUTPUT_STATEMENTS = frozenset({"CLOSE", "OPEN", "PRINT", "WRITE"})
+#: ``INTEGER*4`` and friends that mean a type this package has.
+_SIZED_TYPES = {
+    ("INTEGER", 4): "INTEGER",
+    ("REAL", 4): "REAL",
+    ("REAL", 8): "DOUBLE PRECISION",
+    ("LOGICAL", 4): "LOGICAL",
+}
 _FORMAT_RE = re.compile(r"FORMAT\s*\(", re.IGNORECASE)
 #: Statements read by the next change of this package.
 _NOT_READ_YET = frozenset(
     {
         *("IF", "ELSEIF", "ELSE", "END", "ENDIF", "ENDDO", "ENDWHILE", "ENDSELECT"),
         *("DO", "DOWHILE", "WHILE", "UNTIL", "REPEAT", "SELECT", "SELECTCASE", "CASE"),
-        *("PARAMETER", "DIMENSION", "INTEGER", "REAL", "DOUBLE", "DOUBLEPRECISION"),
-        *("LOGICAL", "CHARACTER"),
     }
 )
 _WORD_RE = re.compile(r"\s*[A-Za-z]+")
@@ -285,10 +290,14 @@ class _StatementReader(ExpressionParser):
             "RETURN": lambda: self._simple_word(ir.Return),
             "GENMOR": lambda: self._simple_word(ir.Genmor),
             "STOP": self._stop,
+            "PARAMETER": self._parameter,
+            "DIMENSION": self._dimension,
         }
         reader = readers.get(word)
         if reader is not None:
             return reader()
+        if word in {"INTEGER", "REAL", "DOUBLE", "DOUBLEPRECISION", "LOGICAL", "CHARACTER"}:
+            return self._declaration()
         if word in _NOT_READ_YET:
             raise OpsUnsupportedError(f"{word} statement", line=self.where.line, source=self.source)
         raise self.error(f"cannot read {self.where.text!r}")
@@ -359,3 +368,109 @@ class _StatementReader(ExpressionParser):
             code = self.take().text
         self.expect_end()
         return self._simple(ir.Stop(code, line=self.where.line, label=self.where.label))
+
+    def _parameter(self) -> _Head:
+        self.take()
+        self.expect_op("(")
+        items: list[tuple[str, ir.Expr]] = []
+        while True:
+            name = self.take()
+            if name.kind is not TokenKind.NAME:
+                raise self.error("PARAMETER needs a name")
+            self.expect_op("=")
+            items.append((name.text, self.expression()))
+            if not self.at_op(","):
+                break
+            self.take()
+        self.expect_op(")")
+        self.expect_end()
+        stmt = ir.Parameter(tuple(items), line=self.where.line, label=self.where.label)
+        return self._simple(stmt)
+
+    def _dimension(self) -> _Head:
+        self.take()
+        items = self._declarators(None)
+        stmt = ir.Declaration(None, items, line=self.where.line, label=self.where.label)
+        return self._simple(stmt)
+
+    def _declaration(self) -> _Head:
+        word = self.take().text.upper()
+        if word == "DOUBLE":
+            self._expect_name("PRECISION")
+            word = "DOUBLEPRECISION"
+        type_name = "DOUBLE PRECISION" if word == "DOUBLEPRECISION" else word
+        length: int | None = None
+        if self.at_op("*"):
+            self.take()
+            if type_name == "CHARACTER":
+                length = self._char_length()
+            else:
+                size = self._label_operand()
+                sized = _SIZED_TYPES.get((type_name, size))
+                if sized is None:
+                    return self._refused(f"{type_name}*{size}", executable=False)
+                type_name = sized
+        elif type_name == "CHARACTER":
+            length = 1
+        following = self.peek()
+        if following is not None and following.is_name("FUNCTION"):
+            return self._refused("FUNCTION", executable=False)
+        items = self._declarators(type_name)
+        stmt = ir.Declaration(
+            type_name, items, length, line=self.where.line, label=self.where.label
+        )
+        return self._simple(stmt)
+
+    def _char_length(self) -> int:
+        if self.at_op("("):
+            self.take()
+            if self.at_op("*"):
+                raise OpsUnsupportedError("CHARACTER*(*)", line=self.where.line, source=self.source)
+            length = self._label_operand()
+            self.expect_op(")")
+            return length
+        return self._label_operand()
+
+    def _declarators(self, type_name: str | None) -> tuple[ir.Declarator, ...]:
+        items: list[ir.Declarator] = []
+        while True:
+            name = self.take()
+            if name.kind is not TokenKind.NAME:
+                raise self.error(f"expected a name to declare, found {name.text!r}")
+            dims: tuple[ir.Bound, ...] = ()
+            if self.at_op("("):
+                self.take()
+                dims = self._dims()
+            length = None
+            if self.at_op("*"):
+                if type_name != "CHARACTER":
+                    raise self.error("only CHARACTER names take a length")
+                self.take()
+                length = self._char_length()
+            items.append(ir.Declarator(name.text, dims, length))
+            if self.peek() is None:
+                return tuple(items)
+            self.expect_op(",")
+
+    def _dims(self) -> tuple[ir.Bound, ...]:
+        dims: list[ir.Bound] = []
+        while True:
+            if self.at_op("*"):
+                raise OpsUnsupportedError(
+                    "assumed-size array", line=self.where.line, source=self.source
+                )
+            first = self.expression()
+            if self.at_op(":"):
+                self.take()
+                if self.at_op("*"):
+                    raise OpsUnsupportedError(
+                        "assumed-size array", line=self.where.line, source=self.source
+                    )
+                dims.append(ir.Bound(first, self.expression()))
+            else:
+                dims.append(ir.Bound(None, first))
+            if self.at_op(","):
+                self.take()
+                continue
+            self.expect_op(")")
+            return tuple(dims)
