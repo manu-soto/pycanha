@@ -924,7 +924,6 @@ _PIPE_REASON = "pipes generate fluid nodes and convective links, which are not m
 UNSUPPORTED_PRIMITIVES: dict[str, str] = {
     "SHELL_TORUS": "there is no torus primitive",
     "SHELL_SCS_TORUS": "there is no torus primitive",
-    "SHELL_HALF_SPACE": "an infinite planar cutter has no equivalent",
     "SHELL_PIPE": _PIPE_REASON,
     "SHELL_SCS_PIPE": _PIPE_REASON,
     "SHELL_PIPE_BEND": _PIPE_REASON,

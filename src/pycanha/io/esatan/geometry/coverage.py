@@ -102,7 +102,9 @@ _INVENTORY: Mapping[str, _Entry] = {
         "height along the base normal, so the prism is a right one",
     ),
     "SHELL_TORUS": _Entry("primitive"),
-    "SHELL_HALF_SPACE": _Entry("primitive", "an infinite cutter; cannot be displayed"),
+    "SHELL_HALF_SPACE": _Entry(
+        "cutter", "the plane z = height; only ever a cutter, with no surface", status="supported"
+    ),
     "SHELL_PIPE": _Entry("component", _PIPES),
     "SHELL_PIPE_BEND": _Entry("component", _PIPES),
     "SOLID_CYLINDER_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
@@ -123,8 +125,8 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "cut with a planar cutter": _Entry(
         "structure",
-        "SHELL_HALF_SPACE is not read; a flat shell cuts as the plane it lies in",
-        status="unsupported",
+        "a flat shell or a SHELL_HALF_SPACE cuts as its plane, with either sense",
+        status="supported",
     ),
     "cut with a box": _Entry(
         "structure", "re-read as a closed solid when it appears after a -", status="supported"

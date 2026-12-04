@@ -238,6 +238,10 @@ class _Builder:
         """Prisms still read as geometry, as (line, wall count, is meshed, file)."""
         self._skipped: dict[str, str] = {}
         """Names deliberately not built, and the construct that each one was."""
+        #: SHELL_HALF_SPACE names (planes that only ever cut), and the names
+        #: whose cut was made of half spaces placed where they stood then.
+        self._half_spaces: set[str] = set()
+        self._plane_cutters: set[str] = set()
         self._removed: list[GeometryItem] = []
         """Geometries taken out by REMOVE_FACE (whole face pairs).  The objects
         themselves are kept: an id() of a dropped wrapper can be reused."""
@@ -353,8 +357,19 @@ class _Builder:
         legal, so the second name is skipped rather than allowed to raise.
         """
         roots = [
-            name for name in self._order if name not in self.consumed and name not in self._released
+            name
+            for name in self._order
+            if name not in self.consumed
+            and name not in self._released
+            and name not in self._half_spaces
         ]
+        unused = sorted(name for name in self._half_spaces if name not in self.consumed)
+        if unused:
+            self.diagnostics.warning(
+                "ERG_HALF_SPACE_UNUSED",
+                f"{len(unused)} half space(s) cut nothing; a half space has no surface, so "
+                f"nothing of it is in the model: {', '.join(unused[:5])}",
+            )
         main = self.geometries.get(model_name) if model_name else None
         if main is not None and not self._is_removed(main):
             # The model is what the geometry named like it reaches; everything
@@ -524,6 +539,8 @@ class _Builder:
             self._build_box(name, call, line)
         elif function in PRISMS:
             self._build_prism(name, call, line)
+        elif function == "SHELL_HALF_SPACE":
+            self._half_space(name, call, line)
         elif function in UNSUPPORTED_PRIMITIVES:
             self._skipped[name] = call.name
             self.diagnostics.unsupported(
@@ -771,6 +788,8 @@ class _Builder:
             self._order.remove(name)
         self.consumed.discard(name)
         self._released.discard(name)
+        self._half_spaces.discard(name)
+        self._plane_cutters.discard(name)
         self._deleted.append(geometry)
         if holder is not None:
             holder.remove_child(geometry)
@@ -865,6 +884,9 @@ class _Builder:
         _move_key(self._boxes, old, new)
         _move_key(self._prisms, old, new)
         _move_key(self._skipped, old, new)
+        if old in self._half_spaces:
+            self._half_spaces.discard(old)
+            self._half_spaces.add(new)
 
     # -- values and materials ----------------------------------------------
 
@@ -1325,6 +1347,28 @@ class _Builder:
         self._prisms[name] = (line, len(faces), meshed, self.diagnostics.current_source)
         self.senses[name] = args.integer("sense", 1)
 
+    def _half_space(self, name: str, call: ast.Call, line: int) -> None:
+        """``SHELL_HALF_SPACE``: the plane z = height of its own frame, only ever a cutter.
+
+        It is held as a flat square in that plane facing +Z, so it moves with
+        ROTATE / TRANSLATE and cuts as a flat shell does: ``sense = 1`` takes
+        away what lies on its +Z side, ``sense = -1`` the other side.  It has
+        no surface of its own and never joins the model as geometry.
+        """
+        args = self._arguments(call)
+        try:
+            height = args.real("height", 0.0)
+            self.senses[name] = args.integer("sense", 1)
+        except EvaluationError as exc:
+            self.diagnostics.error(
+                "ERG_BAD_PRIMITIVE", f"could not build '{name}' from {call.name}: {exc}", line=line
+            )
+            return
+        corners = (np.array([0.0, 0.0, height]), np.array([1.0, 0.0, height]))
+        plane = pcc.gmm.Rectangle(*corners, np.array([0.0, 1.0, height]))
+        self._register(name, GeometryItem(self._core_name(name), plane, ThermalMesh()))
+        self._half_spaces.add(name)
+
     def _register_faces(
         self,
         name: str,
@@ -1400,6 +1444,9 @@ class _Builder:
         else:
             self._rebind_member(name, self.geometries[name], geometry)
         self.geometries[name] = geometry
+        # A new value is not the half space or the cutter the name was before.
+        self._half_spaces.discard(name)
+        self._plane_cutters.discard(name)
 
     def _rebind_member(
         self,
@@ -1765,7 +1812,17 @@ class _Builder:
             (sign, term, self._geometry_operand(term, name, line))
             for sign, term in zip(signs, terms, strict=True)
         ]
-        kept = [(sign, term, child) for sign, term, child in triples if child is not None]
+        kept = []
+        for sign, term, child in triples:
+            if sign == "+" and isinstance(term, ast.Ref) and term.name in self._half_spaces:
+                self.diagnostics.error(
+                    "ERG_HALF_SPACE_OPERAND",
+                    f"'{term.name}' is a half space, which can only cut; it was left out of "
+                    f"the sum '{name}'",
+                    line=line,
+                )
+            elif child is not None:
+                kept.append((sign, term, child))
         if not kept:
             return
         for _, term, _child in kept:
@@ -1993,6 +2050,7 @@ class _Builder:
                 continue
             if isinstance(cutter.primitive, _FLAT_PRIMITIVES):
                 cutters.append(self._plane_cutter(cutter_name, cutter))
+                self._plane_cutters.add(cutter_name)
                 continue
             if self.senses.get(cutter_name, 1) != -1:
                 # sense = +1 keeps what the cutter encloses -- an intersection,
@@ -2194,6 +2252,16 @@ class _Builder:
             self.diagnostics.error(
                 "ERG_TRANSFORM_TARGET",
                 f"{function} names an object that does not exist",
+                line=line,
+            )
+            return
+        if target.name in self._plane_cutters:
+            # Its cut was made of half spaces placed where the cutter stood
+            # then, and those do not follow it.
+            self.diagnostics.unsupported(
+                "ERG_CUTTER_MOVED",
+                f"{function} of '{target.name}' was not applied: it already cut as a plane, "
+                "and the cut keeps the placement it had then",
                 line=line,
             )
             return
