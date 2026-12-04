@@ -8,10 +8,14 @@ been built from it -- ESATAN binds variables *dynamically*, so a later
 redefinition retroactively changes that geometry.  That case is detected by the
 caller and reported rather than silently mismodelled.
 
-Two things about the function library are easy to get wrong and are handled
-here: **trigonometry works in degrees** (``SIN``/``COS``/``TAN`` take degrees,
-``ASIN``/``ACOS``/``ATAN``/``ATAN2`` return them), and ``EVAL`` freezes a value
-rather than computing anything -- under eager evaluation it is the identity.
+Some things about the arithmetic and the function library are easy to get
+wrong and are handled here: **trigonometry works in degrees** (``SIN``/``COS``/
+``TAN`` take degrees, ``ASIN``/``ACOS``/``ATAN``/``ATAN2`` return them);
+**INTEGER arithmetic stays integer** (``7 / 2`` is 3); ``INT`` rounds down
+(``INT(-2.7)`` is -3) and ``ALOG10`` is the base-10 *antilogarithm*
+(``ALOG10(2.0)`` is 100.0), as ESATAN-TMS evaluates them, not as Fortran
+names them; and ``EVAL`` freezes a value rather than computing anything --
+under eager evaluation it is the identity.
 """
 
 from __future__ import annotations
@@ -71,14 +75,14 @@ def _length(value: Value) -> int:
 _UNARY_FUNCTIONS: dict[str, Callable[[Value], Value]] = {
     "ABS": lambda v: abs(_to_number(v)),
     "ACOS": lambda v: _degrees_out(math.acos)(_to_number(v)),
-    "ALOG10": lambda v: math.log10(_to_number(v)),
+    "ALOG10": lambda v: 10.0 ** _to_number(v),
     "ASIN": lambda v: _degrees_out(math.asin)(_to_number(v)),
     "ATAN": lambda v: _degrees_out(math.atan)(_to_number(v)),
     "COS": lambda v: _degrees_in(math.cos)(_to_number(v)),
     "DEG": lambda v: math.degrees(_to_number(v)),
     "EVAL": lambda v: v,
     "EXP": lambda v: math.exp(_to_number(v)),
-    "INT": lambda v: int(_to_number(v)),
+    "INT": lambda v: math.floor(_to_number(v)),
     "LEN": _length,
     "LOG": lambda v: math.log(_to_number(v)),
     "LOG10": lambda v: math.log10(_to_number(v)),
@@ -173,6 +177,8 @@ def _evaluate_unary(expr: ast.UnaryOp, variables: Mapping[str, Value]) -> Value:
     operand = _evaluate(expr.operand, variables)
     if expr.op == "!":
         return not operand
+    if isinstance(operand, int) and not isinstance(operand, bool):
+        return -operand if expr.op == "-" else operand
     if expr.op == "-":
         return -_to_number(operand)
     return _to_number(operand)
@@ -193,7 +199,27 @@ def _evaluate_binary(expr: ast.BinOp, variables: Mapping[str, Value]) -> Value:
     if operation is None:
         msg = f"unsupported operator: {expr.op}"
         raise EvaluationError(msg)
+    if (
+        isinstance(left, int)
+        and isinstance(right, int)
+        and not isinstance(left, bool)
+        and not isinstance(right, bool)
+    ):
+        return _integer_operation(expr.op, left, right)
     return operation(_to_number(left), _to_number(right))
+
+
+def _integer_operation(op: str, left: int, right: int) -> int | float:
+    """INTEGER arithmetic: whole numbers stay whole, and division truncates (7 / 2 is 3)."""
+    if op == "/":
+        if right == 0:
+            msg = "integer division by zero"
+            raise EvaluationError(msg)
+        quotient = abs(left) // abs(right)
+        return quotient if (left >= 0) == (right >= 0) else -quotient
+    if op == "**" and right < 0:
+        return float(left) ** right
+    return int(_BINARY_OPERATORS[op](left, right))
 
 
 def _evaluate_call(expr: ast.Call, variables: Mapping[str, Value]) -> Value:

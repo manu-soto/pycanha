@@ -1222,6 +1222,23 @@ class _Builder:
     def _evaluate(self, expr: ast.Expr, line: int, *, quiet: bool = False) -> Value | None:
         if not quiet:
             self._report_unassigned_reads(expr, line)
+        unset = sorted(
+            name
+            for name in _plain_names(expr)
+            if self.declared.get(name) in _VALUE_KINDS
+            and name not in self.variables
+            and name not in self.multi_dim
+        )
+        if unset:
+            # A scalar declared and never given a value has none: ESATAN
+            # refuses the statement that reads it.
+            self.diagnostics.error(
+                "ERG_UNASSIGNED_VALUE",
+                f"{', '.join(unset)} declared but never given a value; the source format "
+                "refuses what reads it, and here it was read without it",
+                line=line,
+            )
+            return None
         try:
             return evaluate(self._with_bulk_fields(expr), self.variables)
         except EvaluationError as exc:
@@ -1399,6 +1416,16 @@ class _Builder:
     def _store_value(self, name: str, expr: ast.Expr, line: int) -> None:
         value = self._evaluate(expr, line)
         if value is None:
+            return
+        mismatch = _type_mismatch(self.declared.get(name, ""), value)
+        if mismatch:
+            # The language is strongly typed: `REAL r = 7 / 2;` is refused, and
+            # the variable stays without a value.
+            self.diagnostics.error(
+                "ERG_VALUE_TYPE",
+                f"'{name}' is not given {value!r}: {mismatch}; the assignment was skipped",
+                line=line,
+            )
             return
         if (
             name in self._shell_inputs
@@ -1613,7 +1640,14 @@ class _Builder:
         They are left out of *args*, so they read as their default, 0; a value
         that depends on time or temperature is not read here.
         """
-        unread = [key for key in keys if key in call.args and key not in args]
+        unread = [
+            key
+            for key in keys
+            if key in call.args
+            and key not in args
+            # A declared scalar with no value is reported where it is read.
+            and not any(self.declared.get(n) in _VALUE_KINDS for n in _plain_names(call.args[key]))
+        ]
         if unread:
             self.diagnostics.unsupported(
                 "ERG_PROPERTY_VALUE",
@@ -3053,6 +3087,37 @@ def _names_read(call: ast.Call) -> set[str]:
         elif isinstance(current, ast.Call) and current.name.upper() != "EVAL":
             pending.extend((*current.args.values(), *current.positional))
     return names
+
+
+def _plain_names(expr: ast.Expr) -> Iterable[str]:
+    """Every plain symbol *expr* reads (an attribute path is not a plain read)."""
+    pending: list[ast.Expr] = [expr]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.Ref):
+            if len(current.path) == 1:
+                yield current.name
+        elif isinstance(current, ast.Index):
+            pending.extend((current.target, *current.indices))
+        elif isinstance(current, ast.Vector | ast.Array):
+            pending.extend(current.items)
+        elif isinstance(current, ast.BinOp):
+            pending.extend((current.left, current.right))
+        elif isinstance(current, ast.UnaryOp):
+            pending.append(current.operand)
+        elif isinstance(current, ast.Call):
+            pending.extend((*current.args.values(), *current.positional))
+
+
+def _type_mismatch(kind: str, value: Value) -> str:
+    """Why *value* cannot be held by a scalar of *kind*; empty when it can."""
+    if isinstance(value, bool):
+        return ""
+    if kind == "REAL" and isinstance(value, int):
+        return "a REAL cannot hold an INTEGER (no mixed arithmetic)"
+    if kind == "INTEGER" and isinstance(value, float) and not value.is_integer():
+        return "an INTEGER cannot hold a REAL"
+    return ""
 
 
 def _iter_indices(expr: ast.Expr) -> Iterable[ast.Index]:
