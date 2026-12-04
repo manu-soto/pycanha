@@ -292,6 +292,7 @@ class ESATANReader:
 
         reader = ESATANReader(tm)
         reader.parse_constants("$CONSTANTS\\n$REAL\\n  k = 0.5;\\n")
+        reader.parse_nodes("D1 = 'a', T = 20.0; D2 = 'b', T = 30.0;")
         reader.parse_conductors("GL(1,2) = k * 2;", conductor_type="GL")
 
     or in one shot::
@@ -1237,6 +1238,12 @@ class ESATANReader:
                 kind = (match.group(1) or type_name).upper()
                 name = match.group(2)
                 expr = match.group(3).strip()
+                if params.contains(name):
+                    self._diagnostics.warning(
+                        "DECK_REPEATED_CONSTANT",
+                        f"$CONSTANTS '{name}': defined again; the first value is kept",
+                    )
+                    continue
                 if kind == "CHARACTER":
                     # Character constants are literal strings only.
                     string = _character_literal(expr)
@@ -2019,6 +2026,13 @@ class ESATANReader:
             )
             return
 
+        if self._tmm.nodes.is_node(node_num) or node_num in self._inactive_nodes:
+            self._diagnostics.error(
+                "DECK_REPEATED_NODE",
+                f"{prefix}{node_num}: defined twice, which ESATAN-TMS refuses; the first "
+                "definition is kept",
+            )
+            return
         node = pcc.tmm.Node(node_num)
         if prefix == "B":
             node.type = pcc.NodeType.BOUNDARY
@@ -2186,8 +2200,7 @@ class ESATANReader:
                 "DECK_CONDUCTOR_TYPE_FILTER", f"{label}: left out by conductor_type"
             )
             return
-        if n1 in self._fluid_nodes or n2 in self._fluid_nodes:
-            self._diagnostics.error("DECK_FLUID_NODE", f"{label}: reaches a fluid node; dropped")
+        if self._reaches_unread_node(label, n1, n2):
             return
 
         # Fast path: pure number or constant arithmetic -> set value directly.
@@ -2213,6 +2226,21 @@ class ESATANReader:
         if value is None:
             clean_expr = self._in_user_temperatures(clean_expr)
         self._add_conductor(kind, n1, n2, clean_expr, value, expression=clean_expr != written)
+
+    def _reaches_unread_node(self, label: str, n1: int, n2: int) -> bool:
+        """Report a conductor to a fluid node or to an undefined one; whether it does."""
+        if n1 in self._fluid_nodes or n2 in self._fluid_nodes:
+            self._diagnostics.error("DECK_FLUID_NODE", f"{label}: reaches a fluid node; dropped")
+            return True
+        undefined = [
+            n for n in (n1, n2) if not self._tmm.nodes.is_node(n) and n not in self._inactive_nodes
+        ]
+        if undefined:
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_UNKNOWN_NODE",
+                f"{label}: node {undefined[0]} is not defined, which ESATAN-TMS refuses; dropped",
+            )
+        return bool(undefined)
 
     def _report_unread_conductor(self, text: str) -> None:
         """Report a ``$CONDUCTORS`` definition that is not a GL or GR of two node numbers."""

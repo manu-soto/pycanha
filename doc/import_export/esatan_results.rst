@@ -267,12 +267,17 @@ its own:
 .. code-block:: python
 
    reader.parse_constants("$CONSTANTS\n$REAL\n  k = 0.5;\n")
+   reader.parse_nodes("D1 = 'a', T = 20.0; D2 = 'b', T = 30.0;")
    reader.parse_conductors("GL(1,2) = k * 2;", conductor_type="GL")
 
-Four accessors expose what the last parse produced: ``reader.locals``,
-``reader.arrays``, ``reader.block_texts``, holding the raw text of every block
-found, and ``reader.diagnostics``. A reader forgets what an earlier file left
-when it parses the next one.
+The accessors named above expose what the last parse produced, with
+``reader.block_texts``, holding the raw text of every block found, and
+``reader.diagnostics``. A reader forgets what an earlier file left when it
+parses the next one.
+
+A node defined twice and a conductor to a node that is not defined, which
+ESATAN-TMS refuses, are errors (the first definition is kept, the conductor
+dropped); a constant defined again gets a warning and keeps its first value.
 
 
 Analysis-file construct coverage

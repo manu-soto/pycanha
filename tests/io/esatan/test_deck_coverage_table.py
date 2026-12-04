@@ -191,6 +191,14 @@ EXAMPLES: dict[str, Example] = {
             and _array(r, "CB") is not None
         ),
     ),
+    "node defined twice": Example(_TWO_NODES + "D1 = 'again', T = 50.0;\n"),
+    "conductor to a node that is not defined": Example(
+        _TWO_NODES + "$CONDUCTORS\nGL(1, 7) = 0.5;\n"
+    ),
+    "constant defined twice": Example(
+        "$CONSTANTS\n$REAL\nK = 1.0;\nK = 2.0;\n" + _TWO_NODES,
+        probe=lambda tm, _r: _param(tm, "K") == 1.0,
+    ),
     "repeated $LOCALS, $NODES, $ALIAS, $CONDUCTORS or $EVENTS block": Example(
         _TWO_NODES + "$NODES\nD3 = 'c', T = 1.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.num_nodes == 3,

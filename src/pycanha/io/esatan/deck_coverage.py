@@ -212,6 +212,27 @@ _ROWS: tuple[Row, ...] = (
         "ESATAN-TMS refuses it; the last one is read, the others dropped",
     ),
     Row(
+        "node defined twice",
+        "$NODES",
+        "lossy",
+        "DECK_REPEATED_NODE",
+        "ESATAN-TMS refuses it; the first definition is kept",
+    ),
+    Row(
+        "conductor to a node that is not defined",
+        "$CONDUCTORS",
+        "lossy",
+        "DECK_CONDUCTOR_UNKNOWN_NODE",
+        "ESATAN-TMS refuses it; the conductor is dropped",
+    ),
+    Row(
+        "constant defined twice",
+        "$CONSTANTS",
+        "lossy",
+        "DECK_REPEATED_CONSTANT",
+        "the first value is kept (not checked against ESATAN-TMS)",
+    ),
+    Row(
         "$ALIAS",
         "$ALIAS",
         "supported",
