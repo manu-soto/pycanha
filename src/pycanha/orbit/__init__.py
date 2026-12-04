@@ -47,6 +47,7 @@ from .planet import (
     MapProvider,
     PlanetLoads,
     Plate,
+    SceneMapProvider,
     Sphere,
     planet_loads,
 )
@@ -77,6 +78,7 @@ __all__ = [
     "PlanetLoads",
     "Plate",
     "Pointing",
+    "SceneMapProvider",
     "SceneTracer",
     "Sphere",
     "Sun",

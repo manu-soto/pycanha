@@ -177,10 +177,38 @@ seen). A temperature map is interpolated as emitted flux, ``T^4``. A band is
 A :class:`~pycanha.orbit.MapProvider` is anything with a
 ``direction_maps(bands)`` method. :class:`~pycanha.orbit.AnalyticMapProvider`
 computes maps in closed form for plates and spheres that neither shade nor see
-each other, which is how the method is checked without a GPU. A ray-traced
-map, which includes the spacecraft's own shadows and reflections, plugs in the
-same way; :meth:`~pycanha.orbit.DirectionGrid.from_binning` builds the grid
-for whatever binning the tracer uses.
+each other, which is how the method is checked without a GPU.
+:class:`~pycanha.orbit.SceneMapProvider` traces them on a radiative scene that
+holds the spacecraft (not the planet), in the body frame: one exchange trace
+per band with the engine's escape-direction tally, which bins every path that
+leaves the spacecraft by the direction it leaves in. By reciprocity that is
+what a node absorbs from a distant source in that direction, so the maps
+include the spacecraft's own shadows and reflections:
+
+.. code-block:: python
+
+   maps = orb.SceneMapProvider(
+       scene=scene,                       # the spacecraft's RadiativeScene
+       settings=pc.radiative.TraceSettings(rays_per_face=200_000),
+       face_nodes=np.asarray(model.gmm.mesh.node_numbers),
+       resolution=128,                    # 128 x 128 cells of equal solid angle
+   ).direction_maps()
+   loads = orb.planet_loads(planet_tl, maps)
+
+The tally's cells are those of :meth:`~pycanha.orbit.DirectionGrid.octahedral`.
+An infrared trace made for the radiative couplings with a tally serves as it
+is: :meth:`~pycanha.orbit.DirectionMaps.from_tallies` reads the tallies of
+exchange results. Another tracer may use any grid;
+:meth:`~pycanha.orbit.DirectionGrid.from_binning` builds one for its binning.
+
+A traced map carries the noise of its one trace to every position: an orbit
+mean does not average it down. For a black face with planet view factor ``F``
+the relative noise is about ``sqrt((1 - F) / (F N))`` with ``N`` rays per face,
+so the rays are chosen for the faces that see least of the planet. The binning
+error falls as the square of the cell size while the planet's disc spans many
+cells; resolution 128 keeps it to a few parts in 10^4 in a low orbit, and a
+small disc far away or a face that sees the planet only over its horizon needs
+256 to 512.
 
 Limb samples count with the share of their solid angle the planet covers, so
 the remaining error comes from bins that the limb or the terminator cross,

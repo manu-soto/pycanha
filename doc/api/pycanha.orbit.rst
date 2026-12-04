@@ -91,6 +91,9 @@ Planet infrared and albedo
 .. autoclass:: AnalyticMapProvider
    :members:
 
+.. autoclass:: SceneMapProvider
+   :members:
+
 .. autoclass:: Plate
    :members:
 

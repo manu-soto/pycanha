@@ -15,8 +15,10 @@ computed here analytically from the planet sphere.
 * :class:`DirectionMaps` -- the per-band ``nodes x bins`` matrices [m^2].
 * :class:`MapProvider` -- anything that produces maps.
   :class:`AnalyticMapProvider` computes them in closed form for unshadowed
-  plates and spheres; a ray-traced provider plugs in through the same
-  interface.
+  plates and spheres; :class:`SceneMapProvider` traces them on a radiative
+  scene, one exchange trace per band with the engine's escape-direction
+  tally, and :meth:`DirectionMaps.from_tallies` reads the tally of a trace
+  made for another purpose.
 * :func:`planet_loads` -- the infrared and albedo loads over a time line, with
   the planet's albedo and temperature taken from the mission's
   :class:`~pycanha.orbit.Planet`.
@@ -26,7 +28,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -39,8 +41,9 @@ from .loads import NodeLoads
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from numpy.typing import NDArray
+    from numpy.typing import ArrayLike, NDArray
 
+    from ..radiative import AccumConfig, RadiativeScene, TraceSettings
     from .timeline import Timeline
 
 __all__ = [
@@ -50,21 +53,64 @@ __all__ = [
     "MapProvider",
     "PlanetLoads",
     "Plate",
+    "SceneMapProvider",
     "Sphere",
     "planet_loads",
 ]
 
 #: The two bands of a direction map: planet infrared emission and reflected sunlight.
 _BANDS = ("infrared", "solar")
+#: The radiative engine's name of each band.
+_ENGINE_BANDS = {"infrared": "IR", "solar": "Solar"}
 
 _GOLDEN_ANGLE = math.pi * (3.0 - math.sqrt(5.0))
 _INVERSE_GOLDEN_RATIO = (math.sqrt(5.0) - 1.0) / 2.0
+#: The finest octahedral grid, as the radiative engine's tally allows.
+_OCTAHEDRAL_MAX_RESOLUTION = 4096
 
 
 def _check_band(band: str) -> None:
     if band not in _BANDS:
         msg = f"band is one of {_BANDS}, got {band!r}"
         raise ValueError(msg)
+
+
+def _octahedral_square(
+    directions: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The point (u, v) of the square [-1, 1]^2 each direction folds to (equal-area octahedral map).
+
+    In each octant the distance ``|u| + |v|`` from the centre is ``sqrt(1 - |z|)``
+    (2 minus it below the equator) and the share of it along ``v`` is the azimuth
+    ``atan2(|y|, |x|)`` over pi / 2; a negative zero counts as positive.
+    """
+    d = unit(directions)
+    x, y, z = d[..., 0], d[..., 1], d[..., 2]
+    radius = np.sqrt(np.clip(1.0 - np.abs(z), 0.0, None))
+    along_v = radius * np.arctan2(np.abs(y), np.abs(x)) / (math.pi / 2.0)
+    along_u = radius - along_v
+    lower = z < 0.0
+    u = np.where(lower, 1.0 - along_v, along_u)
+    v = np.where(lower, 1.0 - along_u, along_v)
+    return np.where(x < 0.0, -u, u), np.where(y < 0.0, -v, v)
+
+
+def _octahedral_direction(u: NDArray[np.float64], v: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The unit directions of points of the square: the inverse of :func:`_octahedral_square`."""
+    abs_u, abs_v = np.abs(u), np.abs(v)
+    signed = 1.0 - (abs_u + abs_v)  # positive inside the diamond (upper hemisphere)
+    radius = 1.0 - np.abs(signed)
+    safe = np.where(radius > 0.0, radius, 1.0)
+    azimuth = np.where(radius > 0.0, ((abs_v - abs_u) / safe + 1.0) * (math.pi / 4.0), 0.0)
+    sine = radius * np.sqrt(np.clip(2.0 - radius * radius, 0.0, None))
+    return np.stack(
+        [
+            np.copysign(np.cos(azimuth), u) * sine,
+            np.copysign(np.sin(azimuth), v) * sine,
+            np.copysign(1.0 - radius * radius, signed),
+        ],
+        axis=-1,
+    )
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -195,6 +241,48 @@ class DirectionGrid:
             directions=directions, weights=weights, bins=bins, n_bins=n_bins, binning=binning
         )
 
+    @classmethod
+    def octahedral(cls, resolution: int, *, samples: int = 2) -> DirectionGrid:
+        """The grid of the radiative engine's escape-direction tally: equal-area octahedral cells.
+
+        The sphere is folded onto the square ``[-1, 1]^2``, the upper
+        hemisphere (``z >= 0``) into the diamond ``|u| + |v| <= 1`` and the
+        lower one into the four corners outside it. The fold keeps areas, so
+        the ``resolution x resolution`` square cells all hold
+        ``4 pi / resolution^2`` sr, and a uniform ``samples x samples``
+        sub-grid of a cell's square gives samples of equal weight spread
+        evenly over the cell. Cells are numbered row by row,
+        ``j * resolution + i`` with ``i`` the column along ``u`` and ``j`` the
+        row along ``v``: the numbering of
+        :class:`pycanha.radiative.DirectionGrid`, so a tally's columns are
+        this grid's bins.
+        """
+        if not 1 <= resolution <= _OCTAHEDRAL_MAX_RESOLUTION or samples < 1:
+            msg = (
+                f"an octahedral grid needs 1 <= resolution <= {_OCTAHEDRAL_MAX_RESOLUTION} "
+                f"and at least one sample, got {resolution} and {samples}"
+            )
+            raise ValueError(msg)
+        n, s = int(resolution), int(samples)
+        step = 2.0 / n
+        offset = (np.arange(s) + 0.5) / s
+        # every (row j, column i, sub-row, sub-column), so samples come grouped by bin in bin order
+        u = -1.0 + step * (np.arange(n)[None, :, None, None] + offset[None, None, None, :])
+        v = -1.0 + step * (np.arange(n)[:, None, None, None] + offset[None, None, :, None])
+        u, v = np.broadcast_arrays(u, v)
+        directions = _octahedral_direction(u, v).reshape(-1, 3)
+        count = n * n * s * s
+        weights = np.full(count, 4.0 * math.pi / count)
+        bins = np.repeat(np.arange(n * n, dtype=np.int64), s * s)
+
+        def binning(d: NDArray[np.float64]) -> NDArray[np.int64]:
+            su, sv = _octahedral_square(np.asarray(d, dtype=np.float64))
+            column = np.clip(np.floor((su + 1.0) * 0.5 * n), 0, n - 1).astype(np.int64)
+            row = np.clip(np.floor((sv + 1.0) * 0.5 * n), 0, n - 1).astype(np.int64)
+            return np.asarray(row * n + column, dtype=np.int64)
+
+        return cls(directions=directions, weights=weights, bins=bins, n_bins=n * n, binning=binning)
+
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class DirectionMaps:
@@ -231,14 +319,110 @@ class DirectionMaps:
             raise ValueError(msg)
         return m
 
+    @classmethod
+    def from_tallies(
+        cls,
+        *,
+        infrared: object = None,
+        solar: object = None,
+        face_nodes: ArrayLike | None = None,
+        samples: int = 2,
+    ) -> DirectionMaps:
+        """Maps from the escape-direction tallies of exchange traces.
+
+        ``infrared`` and ``solar`` are results of the radiative engine's
+        exchange accumulators (``ExchangeResult`` or ``NodeExchangeResult``)
+        traced in that band with an escape tally (an ``EscapeTallyConfig``):
+        the infrared trace that gives the radiative couplings serves as it
+        is. Entry (row, cell) of a tally is the row's absorbing area times the
+        share of its emission that left the scene through the cell [m^2]; by
+        reciprocity that is the power the row absorbs per unit radiosity of a
+        diffuse surface filling the cell, which is what a map holds. Node rows
+        are used as they are; face rows are summed by ``face_nodes`` (one node
+        number per scene face, negative for a face in no node). The grid is
+        :meth:`DirectionGrid.octahedral` at the tally's resolution with
+        ``samples x samples`` samples per cell, in the frame the scene was
+        traced in -- the body frame of the orbit's attitude.
+        """
+        tallies: dict[str, tuple[NDArray[np.int64], csr_matrix]] = {}
+        for band, result in (("infrared", infrared), ("solar", solar)):
+            if result is not None:
+                tallies[band] = _tally_rows(band, result, face_nodes)
+        if not tallies:
+            msg = "give the infrared result, the solar result or both"
+            raise ValueError(msg)
+        cells = {matrix.shape[1] for _, matrix in tallies.values()}
+        if len(cells) != 1:
+            msg = f"the bands' tallies are on different grids ({sorted(cells)} cells)"
+            raise ValueError(msg)
+        n_cells = cells.pop()
+        resolution = math.isqrt(n_cells)
+        if resolution * resolution != n_cells:
+            msg = f"a tally has resolution^2 cells, got {n_cells}"
+            raise ValueError(msg)
+        nodes = np.unique(np.concatenate([rows for rows, _ in tallies.values()]))
+        maps: dict[str, csr_matrix] = {}
+        for band, (rows, matrix) in tallies.items():
+            if np.array_equal(rows, nodes):
+                maps[band] = csr_matrix(matrix)
+            else:
+                # a band whose rows are a subset (or another order) of the nodes
+                place = csr_matrix(
+                    (np.ones(rows.size), (np.searchsorted(nodes, rows), np.arange(rows.size))),
+                    shape=(nodes.size, rows.size),
+                )
+                maps[band] = csr_matrix(place @ matrix)
+        return cls(
+            grid=DirectionGrid.octahedral(resolution, samples=samples),
+            nodes=nodes,
+            infrared=maps.get("infrared"),
+            solar=maps.get("solar"),
+        )
+
+
+def _tally_rows(
+    band: str, result: object, face_nodes: ArrayLike | None
+) -> tuple[NDArray[np.int64], csr_matrix]:
+    """The node numbers and the node-row tally of one exchange result."""
+    escape = getattr(result, "escape", None)
+    if escape is None:
+        msg = f"the {band} result holds no escape tally: trace it with an EscapeTallyConfig"
+        raise ValueError(msg)
+    traced = getattr(getattr(result, "band", None), "name", None)
+    if traced is not None and traced != _ENGINE_BANDS[band]:
+        msg = f"the {band} map needs a trace in band {_ENGINE_BANDS[band]}, got {traced}"
+        raise ValueError(msg)
+    matrix = csr_matrix(escape, dtype=np.float64)
+    result_nodes = getattr(result, "nodes", None)
+    if result_nodes is not None:
+        rows = np.asarray(result_nodes, dtype=np.int64).reshape(-1)
+        if rows.size != matrix.shape[0] or np.unique(rows).size != rows.size:
+            msg = f"the {band} result's nodes do not label its {matrix.shape[0]} tally rows"
+            raise ValueError(msg)
+        return rows, matrix
+    if face_nodes is None:
+        msg = "a tally in face rows needs face_nodes (one node number per scene face)"
+        raise ValueError(msg)
+    faces = np.asarray(face_nodes, dtype=np.int64).reshape(-1)
+    if faces.size != matrix.shape[0]:
+        msg = f"face_nodes has {faces.size} entries for {matrix.shape[0]} tally rows"
+        raise ValueError(msg)
+    keep = np.flatnonzero(faces >= 0)
+    rows, column = np.unique(faces[keep], return_inverse=True)
+    summed = csr_matrix(
+        (np.ones(keep.size), (column.reshape(-1), keep)), shape=(rows.size, faces.size)
+    )
+    return rows, csr_matrix(summed @ matrix)
+
 
 class MapProvider(Protocol):
     """Produces the direction maps of a spacecraft for the bands asked for.
 
-    The analytic provider here computes them in closed form; a ray-traced
-    provider returns the per-node escape-direction tallies of an exchange
-    trace in the same form, with a :class:`DirectionGrid` that bins
-    directions as its tally does (:meth:`DirectionGrid.from_binning`).
+    :class:`AnalyticMapProvider` computes them in closed form;
+    :class:`SceneMapProvider` returns the per-node escape-direction tallies of
+    exchange traces in the same form, on the :meth:`DirectionGrid.octahedral`
+    grid its tally bins into. Another provider may use any grid
+    (:meth:`DirectionGrid.from_binning` builds one for any binning).
     """
 
     def direction_maps(self, bands: Sequence[str] = _BANDS) -> DirectionMaps:
@@ -315,6 +499,106 @@ class AnalyticMapProvider:
             out[band] = csr_matrix(dense)
         return DirectionMaps(
             grid=g, nodes=nodes, infrared=out.get("infrared"), solar=out.get("solar")
+        )
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class SceneMapProvider:
+    """Direction maps traced on a radiative scene that holds the spacecraft, in its body frame.
+
+    One exchange trace per band with the engine's escape-direction tally
+    (``EscapeTallyConfig``): every path that leaves the spacecraft, directly
+    or after reflections and transmissions on it, is binned by the direction
+    it leaves in. By reciprocity that is what the node absorbs from a distant
+    diffuse source seen in that direction, so the spacecraft's own shadows and
+    reflections are in the maps, and one trace per band serves every position,
+    attitude and orbit. The scene must not hold the planet (a part of kind
+    ``CelestialBody`` would absorb what the planet is to send), and its frame
+    is the body frame of the attitude laws.
+
+    ``face_nodes`` gives the node number of each scene face (for a thermal
+    model, ``model.gmm.mesh.node_numbers``), negative to leave a face out.
+    The tally's grid has ``resolution x resolution`` cells
+    (:meth:`DirectionGrid.octahedral`, ``samples x samples`` samples per cell
+    for the fold). ``config`` is the accumulator configuration (the engine's
+    default when ``None``; the Tiled layout for a large model). The tally is
+    kept in node rows when the engine has a node accumulator (``node_rows``
+    ``None`` or ``True``), in face rows summed afterwards otherwise; its memory
+    is rows x resolution^2 x 8 bytes on the GPU and as much on the host.
+    ``settings.normal_emission`` is refused: the reciprocity needs diffuse
+    emission.
+
+    Accuracy. A tally takes the escapes through a cell as spread evenly over
+    it, and :func:`planet_loads` gives each cell the planet's mean radiosity
+    over the whole cell (its covered share at the limb). The error left is
+    second order in the cell size while the planet's disc spans many cells:
+    resolution 64 (cells of about 3.2 degrees) keeps it within about 1e-3 in
+    a low orbit and 128 within a few parts in 10^4, except on faces that see a
+    sliver of the planet over their horizon or a small disc far away, which
+    need 256 to 512. The Monte Carlo noise is that of the one trace, the same
+    at every position, so an orbit mean does not average it down: for a black
+    face whose planet view factor is ``F`` it is about
+    ``sqrt((1 - F) / (F * rays_per_face))`` of the load -- 1e-3 on a face
+    looking at the planet from a low orbit at 200 000 rays, several per cent
+    on a face that sees only a sliver of it.
+    """
+
+    scene: RadiativeScene
+    settings: TraceSettings
+    face_nodes: NDArray[np.integer[Any]]
+    resolution: int = 128
+    samples: int = 2
+    config: AccumConfig | None = None
+    node_rows: bool | None = None
+
+    def __post_init__(self) -> None:
+        faces = np.array(self.face_nodes, dtype=np.int64).reshape(-1)
+        # the engine's node accumulator takes 32-bit node numbers, -1 for no node
+        faces = np.where(faces < 0, -1, faces).astype(np.int32)
+        faces.setflags(write=False)
+        object.__setattr__(self, "face_nodes", faces)
+        if not 1 <= self.resolution <= _OCTAHEDRAL_MAX_RESOLUTION or self.samples < 1:
+            msg = (
+                f"resolution must be 1 to {_OCTAHEDRAL_MAX_RESOLUTION} and samples at least 1, "
+                f"got {self.resolution} and {self.samples}"
+            )
+            raise ValueError(msg)
+        if getattr(self.settings, "normal_emission", False):
+            msg = "the maps need diffuse emission: trace them without normal_emission"
+            raise ValueError(msg)
+
+    def direction_maps(self, bands: Sequence[str] = _BANDS) -> DirectionMaps:
+        """The maps of the given bands (``"infrared"``, ``"solar"``), one trace each."""
+        from pycanha import radiative  # noqa: PLC0415 - the GPU engine is loaded on first use
+
+        # untyped on purpose: the tally is newer than some engines' type stubs
+        engine: Any = radiative
+        for band in bands:
+            _check_band(band)
+        if not hasattr(engine, "EscapeTallyConfig"):
+            msg = "this pycanha-core has no escape-direction tally (EscapeTallyConfig)"
+            raise RuntimeError(msg)
+        node_rows = self.node_rows
+        if node_rows is None:
+            node_rows = hasattr(engine, "NodeExchangeAccumulator")
+        config = self.config if self.config is not None else engine.AccumConfig()
+        escape = engine.EscapeTallyConfig(self.resolution)
+        results: dict[str, object] = {}
+        for band in bands:
+            engine_band = getattr(engine.Band, _ENGINE_BANDS[band])
+            if node_rows:
+                accumulator = engine.NodeExchangeAccumulator(
+                    self.scene, engine_band, self.face_nodes, config, escape=escape
+                )
+            else:
+                accumulator = engine.ExchangeAccumulator(self.scene, engine_band, config, escape)
+            self.scene.accumulate_exchange(accumulator, self.settings)
+            results[band] = accumulator.result()
+        return DirectionMaps.from_tallies(
+            infrared=results.get("infrared"),
+            solar=results.get("solar"),
+            face_nodes=self.face_nodes,
+            samples=self.samples,
         )
 
 
