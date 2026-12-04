@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from .ftypes import Value
     from .storage import FArray, Ref
 
-__all__ = ["ModelView", "NodeTable"]
+__all__ = ["ModelView", "Network", "NodeTable"]
 
 
 class ModelView(Protocol):
@@ -47,4 +47,13 @@ class NodeTable(Protocol):
 
     def node_label(self, number: int) -> str | None:
         """The label of a node; ``None`` when the view holds no labels."""
+        ...
+
+
+@runtime_checkable
+class Network(Protocol):
+    """The conductors a model view offers to the routines computing heat flows."""
+
+    def couplings(self, kind: str) -> list[tuple[int, int, float]]:
+        """Every ``kind`` (``"GL"``, ``"GR"``) conductor as (node, node, value)."""
         ...

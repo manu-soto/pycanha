@@ -1,8 +1,9 @@
-"""Node groups on a small network, against values worked out by hand.
+"""Node groups and heat flows on a small network, against values worked out by hand.
 
 Four capacitive nodes and a boundary sink joined by conductive and radiative
 conductors.  Each expected value is the routine's definition applied to that
-network: a sum, a mean or an extreme over the nodes a group selects.
+network: a sum, a mean, an extreme, or the heat a group receives through its
+conductors.
 """
 
 from __future__ import annotations
@@ -14,11 +15,12 @@ import pytest
 
 from pycanha import ThermalModel
 from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
-from pycanha.io.esatan.ops import ThermalModelView, default_library
+from pycanha.io.esatan.ops import OpsUnsupportedError, ThermalModelView, default_library
 
 from .blocks import run_block
 
 TABS = 273.15
+STEFAN = 5.6686e-8  # the constant of a deck that sets no STEFAN
 NODES = {1: ("PANEL A", 20.0, 100.0, 1.0), 2: ("PANEL B", 60.0, 300.0, 2.0)}
 NODES |= {3: ("RADIATOR", -40.0, 50.0, 0.0), 4: ("BOX", 10.0, 200.0, 4.0)}
 SINK = (9, "SINK", -270.0)
@@ -32,6 +34,22 @@ FOUR = (1, 2, 3, 4)
 EVERY = (*FOUR, SINK[0])
 
 
+def _flow(
+    couplings: list[tuple[int, int, float]], into: tuple[int, ...], source: tuple[int, ...]
+) -> float:
+    """The heat ``into`` receives from ``source``; a node in both adds nothing."""
+    radiative = couplings is GR
+    total = 0.0
+    for a, b, g in couplings:
+        for i, j in ((a, b), (b, a)):
+            if i in into and j in source and j not in into:
+                if radiative:
+                    total += g * STEFAN * ((T[j] + TABS) ** 4 - (T[i] + TABS) ** 4)
+                else:
+                    total += g * (T[j] - T[i])
+    return total
+
+
 GROUPS = {
     "W09": "GRPSUM('#1-4', 'T', CURRENT)",
     "W10": "GRPAVE('#1-4', 'T', CURRENT)",
@@ -43,6 +61,14 @@ GROUPS = {
     "W16": "GRPAVE('#1, 3', 'C', CURRENT)",
 }
 AFTER_SETNDR = {"W17": "QI1", "W18": "QI2", "W19": "QI3"}
+FLOWS = {
+    "W20": "FLUXGL('#1', CURRENT, '#2', CURRENT)",
+    "W21": "FLUXGL('#2', CURRENT, ' ', CURRENT)",
+    "W22": "FLUXGR('#1', CURRENT, '#3', CURRENT)",
+    "W23": "FLUXGR('#3', CURRENT, ' ', CURRENT)",
+    "W24": "FLUXGT('#1-2', CURRENT, '#3-4', CURRENT)",
+    "W25": "FLUXGT('#3', CURRENT, ' ', CURRENT)",
+}
 EXPECTED: dict[str, float | str] = {
     "W09": sum(T[n] for n in FOUR),
     "W10": sum(T[n] for n in FOUR) / 4,
@@ -55,6 +81,12 @@ EXPECTED: dict[str, float | str] = {
     "W17": 7.5,  # SETNDR on nodes 1 and 2
     "W18": 7.5,
     "W19": LOAD[3],
+    "W20": _flow(GL, (1,), (2,)),
+    "W21": _flow(GL, (2,), EVERY),
+    "W22": _flow(GR, (1,), (3,)),
+    "W23": _flow(GR, (3,), EVERY),
+    "W24": _flow(GL, (1, 2), (3, 4)) + _flow(GR, (1, 2), (3, 4)),
+    "W25": _flow(GL, (3,), EVERY) + _flow(GR, (3,), EVERY),
 }
 
 
@@ -97,6 +129,17 @@ def test_group_routines_on_the_network() -> None:
     lines.append("CALL SETNDR('#1-2', 'QI', 7.5D0, CURRENT)")
     lines += [f"{name} = {entity}" for name, entity in AFTER_SETNDR.items()]
     _check(lines, [*GROUPS, *AFTER_SETNDR])
+
+
+def test_flow_routines_on_the_network() -> None:
+    _check([f"{name} = {call}" for name, call in FLOWS.items()], list(FLOWS))
+
+
+def test_overlapping_flow_groups_are_refused() -> None:
+    _, view = _model()
+    with pytest.raises(OpsUnsupportedError) as caught:
+        run_block(view, "W20 = FLUXGL('#1-2', CURRENT, '#2-3', CURRENT)", library=default_library())
+    assert caught.value.construct == "overlapping node groups in a heat flow"
 
 
 def test_empty_groups_give_nan_and_set_nothing() -> None:

@@ -250,6 +250,16 @@ class ThermalModelView:
             return None
         return self.labels.get(number, "")
 
+    # -- Network -------------------------------------------------------------
+
+    def couplings(self, kind: str) -> list[tuple[int, int, float]]:
+        """Every ``GL`` or ``GR`` conductor of the model as (node, node, value)."""
+        attribute = _COUPLINGS.get(kind.upper())
+        if attribute is None:
+            raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")
+        first, second, values = getattr(self.tmm, attribute).to_arrays()
+        return [(int(a), int(b), float(g)) for a, b, g in zip(first, second, values, strict=True)]
+
     # -- ModelView -----------------------------------------------------------
 
     def lookup(self, name: str) -> Ref | FArray | None:
