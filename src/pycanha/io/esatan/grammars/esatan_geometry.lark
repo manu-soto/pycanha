@@ -36,8 +36,10 @@ model: MODEL_HEADER statement* _MODEL_END
 
 // TYPE name [dims] [= value];  -- covers `GEOMETRY DISC;`, `BULK Delrin;`,
 // `REAL v[3] = {...};` and `GROUP g = {...};` alike.  The type name is a plain
-// identifier so that an ESATAN type we have never seen still parses.
-declaration: CONST? NAME NAME dims? ("=" expr)? ";"
+// identifier so that an ESATAN type we have never seen still parses.  One
+// statement may declare several names of the type: `REAL a, b[4], c = 2.0;`.
+declaration: CONST? NAME declarator ("," declarator)* ";"
+declarator: NAME dims? ("=" expr)?
 dims: "[" expr ("," expr)* "]"
 
 assignment: lvalue "=" expr ";"

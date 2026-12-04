@@ -397,6 +397,16 @@ def test_node_numbers_land_on_the_same_faces_as_the_source(tmp_path: Path) -> No
     ]
 
 
+def test_variables_declared_together_are_each_read(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        "REAL width = 0.5, depth = 0.25;\nGEOMETRY R;\n"
+        "R = SHELL_SCS_RECTANGLE(xmax = width, ymax = depth, nbase1 = 1);",
+    )
+    assert model.get_item("R").primitive.surface_area() == pytest.approx(0.125)
+    assert not diagnostics.codes()
+
+
 def test_a_zero_increment_puts_every_face_on_one_node(tmp_path: Path) -> None:
     """ndelta = 0 is the ESATAN idiom for one node over a whole surface."""
     model, _ = build(

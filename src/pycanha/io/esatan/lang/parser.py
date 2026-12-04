@@ -160,9 +160,39 @@ class _ElsePart(_Aux):
         self.body = tuple(_statements(children))
 
 
+class _Declarator(_Aux):
+    """One ``name [dims] [= value]`` of a declaration."""
+
+    __slots__ = ("dims", "init", "name")
+
+    def __init__(self, children: Sequence[object]) -> None:
+        super().__init__(children)
+        self.name = str(_token(children[0]))
+        rest = list(children[1:])
+        found = rest.pop(0) if rest and isinstance(rest[0], _Dims) else None
+        self.dims: tuple[ast.Expr, ...] = found.items if isinstance(found, _Dims) else ()
+        self.init = _expr(rest[0]) if rest else None
+
+
+class _Declarations(_Aux):
+    """A declaration naming several symbols: one Declaration statement each."""
+
+    __slots__ = ("items",)
+
+    def __init__(self, items: Sequence[ast.Declaration]) -> None:
+        super().__init__(items)
+        self.items = tuple(items)
+
+
 def _statements(children: Iterable[object]) -> list[ast.Statement]:
-    """Keep only the statements from a rule's children."""
-    return [child for child in children if isinstance(child, ast.Statement)]
+    """Keep only the statements from a rule's children, a declaration list spread out."""
+    statements: list[ast.Statement] = []
+    for child in children:
+        if isinstance(child, _Declarations):
+            statements.extend(child.items)
+        elif isinstance(child, ast.Statement):
+            statements.append(child)
+    return statements
 
 
 def _drift(expected: str, value: object) -> EsatanParseError:
@@ -334,20 +364,28 @@ class _AstBuilder(Transformer[Token, object]):
         subscript = suffix.items if isinstance(suffix, _SubscriptSuffix) else ()
         return ast.Lvalue(ref.path, subscript, **self._pos(children))
 
-    def declaration(self, children: list[object]) -> ast.Declaration:
+    def declarator(self, children: list[object]) -> _Declarator:
+        return _Declarator(children)
+
+    def declaration(self, children: list[object]) -> ast.Declaration | _Declarations:
+        """One Declaration per name; a list of names gives them in order.
+
+        Each name takes the type, ``CONST`` and the span of the whole statement,
+        and only its own dimensions and initial value.
+        """
         rest = list(children)
         leading = rest[0] if rest else None
         is_const = isinstance(leading, Token) and leading.type == "CONST"
         if is_const:
             rest.pop(0)
         kind = str(rest.pop(0))
-        name = str(rest.pop(0))
-        dims: tuple[ast.Expr, ...] = ()
-        if rest and isinstance(rest[0], _Dims):
-            declared_dims = rest.pop(0)
-            dims = declared_dims.items if isinstance(declared_dims, _Dims) else ()
-        init = _expr(rest.pop(0)) if rest else None
-        return ast.Declaration(kind, name, dims, init, is_const, **self._pos(children))
+        position = self._pos(children)
+        declared = [
+            ast.Declaration(kind, item.name, item.dims, item.init, is_const, **position)
+            for item in rest
+            if isinstance(item, _Declarator)
+        ]
+        return declared[0] if len(declared) == 1 else _Declarations(declared)
 
     def assignment(self, children: list[object]) -> ast.Assignment:
         target, value = children

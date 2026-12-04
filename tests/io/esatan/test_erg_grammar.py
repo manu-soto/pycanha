@@ -36,6 +36,27 @@ def test_declaration_and_assignment() -> None:
     assert assignment.value.args["rmax"] == ast.Num(0.5, line=3, end_line=3, source="<string>")
 
 
+def test_one_declaration_may_name_several_symbols() -> None:
+    """``REAL a[3], b[2];`` declares both; each name keeps its own dimensions and value."""
+    parsed = parse(
+        "BEGIN_MODEL M\nREAL first[30], second[2];\nCONST INTEGER p, q = 4, r;\n"
+        "IF (TRUE) THEN\nPOINT u, v;\nEND_IF\nEND_MODEL\n"
+    )
+    first, second, p, q, r, block = parsed.statements
+    assert all(isinstance(item, ast.Declaration) for item in (first, second, p, q, r))
+    assert [(d.kind, d.name) for d in (first, second)] == [("REAL", "first"), ("REAL", "second")]
+    assert [d.dims[0] for d in (first, second)] == [
+        ast.Num(30, line=2, end_line=2, source="<string>"),
+        ast.Num(2, line=2, end_line=2, source="<string>"),
+    ]
+    assert [d.init for d in (p, r)] == [None, None]
+    assert q.init == ast.Num(4, line=3, end_line=3, source="<string>")
+    assert all(d.is_const and d.kind == "INTEGER" for d in (p, q, r))
+    assert (first.line, second.line) == (2, 2)
+    assert isinstance(block, ast.IfBlock)
+    assert [d.name for d in block.body if isinstance(d, ast.Declaration)] == ["u", "v"]
+
+
 def test_attribute_names_are_case_insensitive() -> None:
     """The same attribute appears lower-cased in constructors and upper in overrides."""
     parsed = parse("BEGIN_MODEL M\nX = F(NBASE1 = 10, nbase2 = 20);\nEND_MODEL\n")
