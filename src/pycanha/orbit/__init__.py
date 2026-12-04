@@ -50,6 +50,7 @@ from .planet import (
     Sphere,
     planet_loads,
 )
+from .sunlight import SceneTracer, Sunlight, SunlightTracer, SunSchedule
 from .timeline import Event, Mission, Timeline
 
 __all__ = [
@@ -76,8 +77,12 @@ __all__ = [
     "PlanetLoads",
     "Plate",
     "Pointing",
+    "SceneTracer",
     "Sphere",
     "Sun",
+    "SunSchedule",
+    "Sunlight",
+    "SunlightTracer",
     "SurfaceMap",
     "Timeline",
     "grid",

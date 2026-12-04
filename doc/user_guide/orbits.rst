@@ -199,6 +199,45 @@ When that place changes at every position (an inertial or Sun-pointed body, an
 eccentric orbit), each position pays for its own view over all the grid's
 samples, and surface maps are read at every position.
 
+Sunlight on the spacecraft
+--------------------------
+
+On a rigid spacecraft the absorbed sunlight changes along an orbit only
+through the direction the light comes from in the body frame; the solar
+constant and the sunlit fraction scale it. :class:`~pycanha.orbit.Sunlight`
+therefore traces once per distinct body direction and keeps the results:
+
+.. code-block:: python
+
+   import numpy as np
+   import pycanha as pc
+
+   model = pc.ThermalModel("craft")       # geometry added and meshed beforehand
+   scene = pc.radiative.RadiativeScene(
+       pc.radiative.Device.create(), model.gmm.mesh_parts(), model.gmm.material_table()
+   )
+   tracer = orb.SceneTracer(
+       scene=scene,
+       settings=pc.radiative.TraceSettings(rays_per_face=20_000),
+       face_nodes=np.asarray(model.gmm.mesh.node_numbers),
+   )
+   sunlight = orb.Sunlight(tracer)
+   qs = sunlight.loads(tl)        # Q = sunlit_fraction * solar_constant * q(direction)
+   sunlight.traces
+
+Positions in full shadow are not traced, and a second time line with the same
+attitude reuses the traces already made. A direction within ``reuse_angle``
+(degrees, 0.01 by default) of a traced one reuses it: the error on a lit face
+is at most about that angle (in radians) times its irradiance, more where a
+shadow edge moves. With the default, a body axis pointed at the Sun in a low
+orbit needs one trace per orbit although the light it receives turns by the
+orbit's parallax; an inertially fixed body sees the same parallax.
+
+Any function that takes the unit vector from the spacecraft towards the Sun
+in the body frame and returns the power each node absorbs at 1 W/m^2 is a
+tracer (:class:`~pycanha.orbit.SunlightTracer`); pass its node numbers with
+``nodes=``.
+
 Out of scope
 ------------
 

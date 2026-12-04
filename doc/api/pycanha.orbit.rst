@@ -96,3 +96,17 @@ Planet infrared and albedo
 
 .. autoclass:: Sphere
    :members:
+
+Sunlight
+--------
+
+.. autoclass:: Sunlight
+   :members:
+
+.. autoclass:: SunSchedule
+
+.. autoclass:: SunlightTracer
+   :members:
+
+.. autoclass:: SceneTracer
+   :members:
