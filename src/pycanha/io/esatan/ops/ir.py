@@ -27,14 +27,20 @@ __all__ = [
     "Binary",
     "Block",
     "Bound",
+    "Branch",
     "Call",
+    "Case",
+    "CaseRange",
     "CharConst",
     "Continue",
     "Declaration",
     "Declarator",
+    "DoLoop",
+    "DoWhile",
     "Expr",
     "Genmor",
     "GoTo",
+    "IfBlock",
     "IntConst",
     "Io",
     "LogicalConst",
@@ -42,11 +48,14 @@ __all__ = [
     "Parameter",
     "RealConst",
     "Refused",
+    "Repeat",
     "Return",
+    "SelectCase",
     "Slice",
     "Stmt",
     "Stop",
     "Unary",
+    "While",
 ]
 
 # -- expressions ---------------------------------------------------------------
@@ -156,6 +165,82 @@ class Call(_Stmt):
 
 
 @dataclass(frozen=True, slots=True)
+class Branch:
+    """One ``IF`` / ``ELSE IF`` condition and the statements it guards."""
+
+    condition: Expr
+    body: tuple[Stmt, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class IfBlock(_Stmt):
+    """A block IF, or a logical IF (one branch holding one statement)."""
+
+    branches: tuple[Branch, ...]
+    orelse: tuple[Stmt, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DoLoop(_Stmt):
+    """``DO [label] var = start, stop [, step]``."""
+
+    variable: str
+    start: Expr
+    stop: Expr
+    step: Expr | None
+    body: tuple[Stmt, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DoWhile(_Stmt):
+    """``DO WHILE (condition)`` ... ``END DO``."""
+
+    condition: Expr
+    body: tuple[Stmt, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class While(_Stmt):
+    """Mortran ``WHILE (condition)`` ... ``ENDWHILE``: tested before each pass."""
+
+    condition: Expr
+    body: tuple[Stmt, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Repeat(_Stmt):
+    """Mortran ``REPEAT`` ... ``UNTIL (condition)``: tested after each pass."""
+
+    body: tuple[Stmt, ...]
+    condition: Expr
+
+
+@dataclass(frozen=True, slots=True)
+class CaseRange:
+    """A case value (``upper`` is ``lower``) or a range ``lower:upper``, ends optional."""
+
+    lower: Expr | None
+    upper: Expr | None
+
+
+@dataclass(frozen=True, slots=True)
+class Case:
+    """One ``CASE`` and its statements."""
+
+    ranges: tuple[CaseRange, ...]
+    body: tuple[Stmt, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SelectCase(_Stmt):
+    """Mortran ``SELECT CASE (selector)``; the first matching case runs."""
+
+    selector: Expr
+    cases: tuple[Case, ...]
+    default: tuple[Stmt, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class GoTo(_Stmt):
     """``GOTO label``."""
 
@@ -251,6 +336,12 @@ class Refused(_Stmt):
 Stmt = (
     Assign
     | Call
+    | IfBlock
+    | DoLoop
+    | DoWhile
+    | While
+    | Repeat
+    | SelectCase
     | GoTo
     | Continue
     | Return
@@ -305,6 +396,10 @@ def _walk(body: tuple[Stmt, ...]) -> Iterator[Stmt]:
 
 
 def _bodies(stmt: Stmt) -> list[tuple[Stmt, ...]]:
-    """The statement lists nested in ``stmt`` (none for a simple statement)."""
-    del stmt
+    if isinstance(stmt, IfBlock):
+        return [branch.body for branch in stmt.branches] + [stmt.orelse]
+    if isinstance(stmt, DoLoop | DoWhile | While | Repeat):
+        return [stmt.body]
+    if isinstance(stmt, SelectCase):
+        return [case.body for case in stmt.cases] + [stmt.default]
     return []
