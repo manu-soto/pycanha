@@ -34,6 +34,7 @@ __all__ = [
     "ModelFile",
     "Num",
     "Positioned",
+    "ProcedureDef",
     "RepeatBlock",
     "Statement",
     "Str",
@@ -179,6 +180,8 @@ class Lvalue(Positioned):
 
     path: tuple[str, ...]
     subscript: tuple[Expr, ...] = ()
+    element_path: tuple[str, ...] = ()
+    """The attribute path after the subscript, as in ``c[2].NODES1``."""
 
     @property
     def name(self) -> str:
@@ -261,9 +264,30 @@ class Define(Positioned):
 
 @dataclass(frozen=True)
 class Delete(Positioned):
-    """``DELETE a, b;``"""
+    """``DELETE a, b;``
+
+    ``names`` are whole symbols; ``elements`` the names given with a subscript
+    -- an array element (``s[2, 1]``) or a property environment (``opt[BOL]``)
+    -- with that subscript.
+    """
 
     names: tuple[str, ...]
+    elements: tuple[tuple[str, tuple[Expr, ...]], ...] = ()
+
+
+@dataclass(frozen=True)
+class ProcedureDef(Positioned):
+    """A user-defined procedure, ``RTYPE name (p, q) IN TYPE p; ... BEGIN_PROCEDURE ...``.
+
+    The body ends at ``END_PROCEDURE``.  ``parameters`` holds each parameter's
+    ``(mode, type, name)``, mode being ``IN`` or ``VAR``; the body's
+    ``RETURN (value);`` is a call statement.
+    """
+
+    return_type: str
+    name: str
+    parameters: tuple[tuple[str, str, str], ...] = ()
+    body: tuple[Statement, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -324,6 +348,7 @@ Statement = (
     | Include
     | Define
     | Delete
+    | ProcedureDef
     | IfBlock
     | ForBlock
     | WhileBlock

@@ -407,6 +407,21 @@ def test_variables_declared_together_are_each_read(tmp_path: Path) -> None:
     assert not diagnostics.codes()
 
 
+def test_a_user_procedure_and_an_element_attribute_are_reported_not_misread(
+    tmp_path: Path,
+) -> None:
+    """Valid language the reader does not apply: named, and the read goes on."""
+    model, diagnostics = build(
+        tmp_path,
+        "REAL twice (value)\nIN REAL value;\nBEGIN_PROCEDURE\nRETURN (2.0 * value);\n"
+        "END_PROCEDURE\nREAL sizes[2] = {1.0, 2.0};\nsizes[2].X = 3.0;\n"
+        "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = sizes[2], ymax = 1.0, nbase1 = 1);",
+    )
+    assert {"ERG_USER_PROCEDURE", "ERG_ELEMENT_ATTRIBUTE"} <= diagnostics.codes()
+    # The element itself is untouched.
+    assert model.get_item("R").primitive.surface_area() == pytest.approx(2.0)
+
+
 def test_a_zero_increment_puts_every_face_on_one_node(tmp_path: Path) -> None:
     """ndelta = 0 is the ESATAN idiom for one node over a whole surface."""
     model, _ = build(

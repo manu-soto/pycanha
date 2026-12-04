@@ -57,6 +57,59 @@ def test_one_declaration_may_name_several_symbols() -> None:
     assert [d.name for d in block.body if isinstance(d, ast.Declaration)] == ["u", "v"]
 
 
+def test_elements_and_environments_can_be_deleted() -> None:
+    (delete,) = parse(
+        "BEGIN_MODEL M\nDELETE grid[2, 1], paint[EOL], plain;\nEND_MODEL\n"
+    ).statements
+    assert isinstance(delete, ast.Delete)
+    assert delete.names == ("plain",)
+    assert [(name, len(subscript)) for name, subscript in delete.elements] == [
+        ("grid", 2),
+        ("paint", 1),
+    ]
+
+
+def test_an_attribute_of_an_array_element_is_a_target() -> None:
+    (assignment,) = parse("BEGIN_MODEL M\nplates[2].NODES1 = 3;\nEND_MODEL\n").statements
+    assert isinstance(assignment, ast.Assignment)
+    target = assignment.target
+    assert (target.path, len(target.subscript), target.element_path) == (
+        ("plates",),
+        1,
+        ("NODES1",),
+    )
+
+
+def test_a_user_defined_procedure_is_parsed_whole() -> None:
+    """Its parameters with their modes, and its body, RETURN being a call."""
+    parsed = parse(
+        "BEGIN_MODEL M\n"
+        "INTEGER smaller (left, right, out)\nIN INTEGER left;\nIN INTEGER right;\n"
+        "VAR INTEGER out;\nBEGIN_PROCEDURE\nINTEGER pick;\n"
+        "IF (left < right) THEN pick = left; ELSE pick = right; END_IF\n"
+        "out = pick;\nRETURN (pick);\nEND_PROCEDURE\n"
+        "VOID nothing ()\nBEGIN_PROCEDURE\nEND_PROCEDURE\n"
+        "REAL after = 1.0;\nEND_MODEL\n"
+    )
+    procedure, empty, after = parsed.statements
+    assert isinstance(procedure, ast.ProcedureDef)
+    assert (procedure.return_type, procedure.name) == ("INTEGER", "smaller")
+    assert procedure.parameters == (
+        ("IN", "INTEGER", "left"),
+        ("IN", "INTEGER", "right"),
+        ("VAR", "INTEGER", "out"),
+    )
+    assert [type(s).__name__ for s in procedure.body] == [
+        "Declaration",
+        "IfBlock",
+        "Assignment",
+        "CallStmt",
+    ]
+    assert isinstance(empty, ast.ProcedureDef)
+    assert (empty.name, empty.parameters, empty.body) == ("nothing", (), ())
+    assert isinstance(after, ast.Declaration)
+
+
 def test_attribute_names_are_case_insensitive() -> None:
     """The same attribute appears lower-cased in constructors and upper in overrides."""
     parsed = parse("BEGIN_MODEL M\nX = F(NBASE1 = 10, nbase2 = 20);\nEND_MODEL\n")

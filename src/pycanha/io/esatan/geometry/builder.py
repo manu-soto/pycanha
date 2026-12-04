@@ -557,6 +557,13 @@ class _Builder:
         elif isinstance(statement, ast.Include):
             # parse_file already spliced the included statements in.
             pass
+        elif isinstance(statement, ast.ProcedureDef):
+            self.diagnostics.unsupported(
+                "ERG_USER_PROCEDURE",
+                f"'{statement.name}' is a user-defined procedure: it is not run, so a call to "
+                "it is not applied",
+                line=statement.line,
+            )
         elif isinstance(statement, ast.Define):
             self.diagnostics.unsupported(
                 "ERG_DEFINE",
@@ -604,6 +611,14 @@ class _Builder:
 
     def _assignment(self, statement: ast.Assignment) -> None:
         target = statement.target
+        if target.element_path:
+            self.diagnostics.unsupported(
+                "ERG_ELEMENT_ATTRIBUTE",
+                f"'{target.name}[...].{'.'.join(target.element_path)}' was not applied: an "
+                "attribute of one array element is not read",
+                line=statement.line,
+            )
+            return
         if target.attribute is not None:
             self._dotted_override(statement)
             return

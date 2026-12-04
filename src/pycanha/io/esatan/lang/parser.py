@@ -175,6 +175,28 @@ class _Declarator(_Aux):
         self.init = _expr(rest[0]) if rest else None
 
 
+class _Names(_Aux):
+    """A run of names: the ``.A.B`` after an element, or one procedure parameter."""
+
+    __slots__ = ("items",)
+
+    def __init__(self, children: Sequence[object]) -> None:
+        super().__init__(children)
+        self.items = tuple(str(child) for child in children if isinstance(child, Token))
+
+
+class _DeleteItem(_Aux):
+    """One ``name [subscript]`` of a DELETE."""
+
+    __slots__ = ("name", "subscript")
+
+    def __init__(self, children: Sequence[object]) -> None:
+        super().__init__(children)
+        self.name = ".".join(_ref(children[0]).path)
+        suffix = children[1] if len(children) > 1 else None
+        self.subscript = suffix.items if isinstance(suffix, _SubscriptSuffix) else ()
+
+
 class _Declarations(_Aux):
     """A declaration naming several symbols: one Declaration statement each."""
 
@@ -359,11 +381,14 @@ class _AstBuilder(Transformer[Token, object]):
     def dims(self, children: list[object]) -> _Dims:
         return _Dims(children)
 
+    def element_attribute(self, children: list[object]) -> _Names:
+        return _Names(children)
+
     def lvalue(self, children: list[object]) -> ast.Lvalue:
         ref = _ref(children[0])
-        suffix = children[1] if len(children) > 1 else None
-        subscript = suffix.items if isinstance(suffix, _SubscriptSuffix) else ()
-        return ast.Lvalue(ref.path, subscript, **self._pos(children))
+        subscript = next((c.items for c in children if isinstance(c, _SubscriptSuffix)), ())
+        element = next((c.items for c in children if isinstance(c, _Names)), ())
+        return ast.Lvalue(ref.path, subscript, element, **self._pos(children))
 
     def declarator(self, children: list[object]) -> _Declarator:
         return _Declarator(children)
@@ -408,9 +433,32 @@ class _AstBuilder(Transformer[Token, object]):
     def define_stmt(self, children: list[Token]) -> ast.Define:
         return ast.Define(str(children[0]), str(children[1])[1:-1], **self._pos(children))
 
-    def delete_stmt(self, children: list[ast.Ref]) -> ast.Delete:
-        names = tuple(".".join(ref.path) for ref in children)
-        return ast.Delete(names, **self._pos(children))
+    def delete_item(self, children: list[object]) -> _DeleteItem:
+        return _DeleteItem(children)
+
+    def delete_stmt(self, children: list[object]) -> ast.Delete:
+        items = [child for child in children if isinstance(child, _DeleteItem)]
+        names = tuple(item.name for item in items if not item.subscript)
+        elements = tuple((item.name, item.subscript) for item in items if item.subscript)
+        return ast.Delete(names, elements, **self._pos(children))
+
+    def parameter(self, children: list[object]) -> _Names:
+        return _Names(children)
+
+    def procedure_def(self, children: list[object]) -> ast.ProcedureDef:
+        return_type, name = str(_token(children[0])), str(_token(children[1]))
+        declared = {
+            c.items[2]: (c.items[0].upper(), c.items[1], c.items[2])
+            for c in children
+            if isinstance(c, _Names) and len(c.items) == 3
+        }
+        parameters = tuple(
+            declared.get(str(token), ("IN", "", str(token)))
+            for token in children[2:]
+            if isinstance(token, Token)
+        )
+        body = tuple(_statements(children[2:]))
+        return ast.ProcedureDef(return_type, name, parameters, body, **self._pos(children))
 
     def else_part(self, children: list[object]) -> _ElsePart:
         return _ElsePart(children)
