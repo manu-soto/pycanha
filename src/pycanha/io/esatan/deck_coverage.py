@@ -175,7 +175,10 @@ _ROWS: tuple[Row, ...] = (
         "$CONTROL constants",
         "$CONSTANTS",
         "ignored",
-        note="stored as parameters; TABS, STEFAN and the solver settings are not applied",
+        note=(
+            "stored as parameters; TABS gives the unit of the temperatures, STEFAN and the "
+            "solver settings are not applied"
+        ),
     ),
     Row(
         "repeated $CONSTANTS or $ARRAYS block",
@@ -220,18 +223,30 @@ _ROWS: tuple[Row, ...] = (
     ),
     Row(
         "TABS or STEFAN in an expression",
-        "$NODES, $CONDUCTORS",
-        "dropped",
-        "DECK_FORMULA_NOT_BUILT",
-        "unknown unless $CONTROL sets them",
+        "$CONSTANTS, $NODES, $CONDUCTORS",
+        "supported",
+        note="ESATAN-TMS's defaults unless $CONTROL sets them",
     ),
     # -- $NODES
     Row("D and B nodes", "$NODES", "supported", note="entities by name or by position"),
     Row(
         "node temperature T",
         "$NODES",
-        "ignored",
-        note="stored as written (degC by default) where pycanha expects kelvin",
+        "supported",
+        note="stored in kelvin: the written value plus TABS (273.15 by default)",
+    ),
+    Row(
+        "temperature expression of a D node",
+        "$NODES",
+        "supported",
+        note="an initial value, computed once, as ESATAN-TMS does; a B node's is a formula",
+    ),
+    Row(
+        "TABS assigned in an operations block",
+        "operations",
+        "dropped",
+        "DECK_OPERATIONS_TABS",
+        "the temperatures are read with the TABS of $CONSTANTS",
     ),
     Row(
         "unit designator on a literal, 72.5[K]",

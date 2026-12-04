@@ -14,7 +14,7 @@ import numpy as np
 import pycanha_core as pcc
 
 from pycanha import log
-from pycanha.io.esatan import fortran
+from pycanha.io.esatan import control, fortran
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
 from pycanha.io.esatan.errors import EsatanParseError
@@ -31,12 +31,11 @@ from pycanha.io.esatan.preprocessor import (
 from pycanha.io.esatan.statement_translator import count_statements, translate_block
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from pycanha.io.diagnostics import Diagnostic
     from pycanha.thermalmodel import ThermalModel
 
-_KELVIN_OFFSET: Final[float] = 273.15
 _ANALYSIS_GROUP: Final[str] = "AnalysisSet1"
 _DATA_GROUP: Final[str] = "DataGroup1"
 _NODE_ATTRIBUTE_INDICES: Final[dict[str, int]] = {
@@ -228,6 +227,12 @@ _INCIDENT_FLUXES: Final[frozenset[str]] = frozenset({"QAI", "QEI", "QSI"})
 _GEOMETRIC_ENTITIES: Final[frozenset[str]] = frozenset({"A", "ALP", "EPS", "FX", "FY", "FZ"})
 # A call of VFAC, which turns GV conductors into GR ones, outside a comment.
 _VFAC_CALL_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*\bCALL\s+VFAC\b", re.MULTILINE)
+# An assignment to TABS in an operations block (a comment line excluded).
+_OPERATIONS_TABS_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bTABS\s*=", re.MULTILINE)
+# A node temperature read in an expression (``T12``), not part of a longer name.
+_NODE_T_REF_RE = re.compile(r"(?<![A-Za-z0-9_.:])T(\d+)\b")
+# A name of :data:`control.DEFAULTS` read in an expression.
+_CONTROL_REF_RE = re.compile(r"\b(TABS|STEFAN)\b")
 _OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
     "$SUBROUTINES",
     "$INITIAL",
@@ -355,6 +360,13 @@ class ESATANReader:
         self._inactive_conductors: list[tuple[str, int, int, float | str]] = []
         # INTEGER constants folded into a node or conductor expression.
         self._folded_constants: set[str] = set()
+        # TABS of the model: a temperature is stored as the written one plus
+        # TABS (pycanha works in kelvin). A $CONTROL TABS resets it.
+        self._tabs: float = control.TABS
+        self._tabs_prescanned = False
+        # The D-node temperatures given by an expression: initial values,
+        # computed once the nodes are read (ESATAN-TMS does not re-evaluate them).
+        self._initial_temperature_exprs: list[tuple[int, str]] = []
 
     # --------------------------------------------------- public accessors
 
@@ -386,6 +398,15 @@ class ESATANReader:
         entries on ``tm.thermal_data.tables``.
         """
         return dict(self._arrays)
+
+    @property
+    def tabs(self) -> float:
+        """The model's ``TABS``: a temperature is stored as the written one plus this.
+
+        273.15 (temperatures written in degC) unless ``$CONSTANTS`` resets it
+        in a ``$CONTROL`` section; 0.0 means the file is written in kelvin.
+        """
+        return self._tabs
 
     @property
     def aliases(self) -> dict[str, int]:
@@ -482,7 +503,7 @@ class ESATANReader:
                 )
 
             # Temperatures are stored relative to the file's TAbs.
-            t_abs = float(analysis_group.attrs.get("TAbs", _KELVIN_OFFSET))
+            t_abs = float(analysis_group.attrs.get("TAbs", control.TABS))
             self._add_tmd_nodes(
                 active_node_numbers,
                 active_node_types,
@@ -580,6 +601,10 @@ class ESATANReader:
         to the source file (or to ``python_script_path`` if given).  The
         model is never mutated by the imperative blocks.
 
+        Temperatures are stored in kelvin, as the written value plus the
+        model's ``TABS`` (:attr:`tabs`; 273.15 unless ``$CONTROL`` resets it).
+        Readers of earlier versions stored them as written.
+
         An ``$INCLUDE`` that cannot be found raises.  ``relocate_includes=True``
         reads include paths written for another folder from this deck's folder
         (or one above it), with one old -> new folder pair for the whole read.
@@ -652,6 +677,7 @@ class ESATANReader:
             if block in self._block_texts:
                 method = getattr(self, "parse_" + block.lstrip("$").lower())
                 method(self._block_texts[block])
+        self._check_operations_tabs()
 
         if emit_python_script:
             target = (
@@ -717,6 +743,9 @@ class ESATANReader:
         """
         if "$LOCALS" in parts:
             self.parse_locals(parts["$LOCALS"][-1])
+        # TABS from whichever $CONSTANTS block sets it, before any is read.
+        for part in parts.get("$CONSTANTS", []):
+            self._read_tabs(_apply_substitutions(part, self._locals))
         for part in parts.get("$CONSTANTS", []):
             self.parse_constants(part)
         for part in parts.get("$ARRAYS", []):
@@ -930,10 +959,38 @@ class ESATANReader:
                 value = self._safe_constant_value(name, expr)
                 if value is None:
                     continue
+                if type_name == "CONTROL" and name.upper() == "TABS" and not params.contains(name):
+                    self._set_tabs(float(value))
                 if kind == "INTEGER":
                     params.add_parameter(name, int(value))
                 else:
                     params.add_parameter(name, float(value))
+
+    def _read_tabs(self, text: str) -> None:
+        """Take a literal TABS from the ``$CONTROL`` sections of a ``$CONSTANTS`` block.
+
+        Run over every block before any is read, so a temperature is read
+        with the model's TABS whichever block sets it.  The first definition
+        counts, as for any constant.
+        """
+        for type_name, section in self._split_by_type_header(strip_data_comments(text)):
+            for match in _CONSTANT_DEF_RE.finditer(section):
+                if type_name != "CONTROL" or match.group(2).upper() != "TABS":
+                    continue
+                try:
+                    tabs = float(fortran.evaluate(match.group(3).strip()).value)
+                except fortran.FortranError:
+                    continue  # Reported when the block is read.
+                if not self._tabs_prescanned:
+                    self._tabs, self._tabs_prescanned = tabs, True
+
+    def _set_tabs(self, tabs: float) -> None:
+        self._tabs = tabs
+        if tabs != control.TABS:
+            self._diagnostics.info(
+                "DECK_TABS",
+                f"$CONTROL TABS = {tabs!r}: temperatures are stored as the written value plus TABS",
+            )
 
     def parse_arrays(
         self,
@@ -1026,6 +1083,7 @@ class ESATANReader:
 
         for definition in _split_top_level(text, ";"):
             self._parse_one_node(definition)
+        self._compute_initial_temperatures()
 
     def parse_alias(self, text: str, subs: dict[str, str] | None = None) -> dict[str, int]:
         """Parse an ``$ALIAS`` block: ``name = D|F n;`` definitions.
@@ -1197,13 +1255,73 @@ class ESATANReader:
             return None
 
     def _constant_value(self, name: str) -> fortran.Value:
-        """A user constant as a Fortran value: an INTEGER one is an integer."""
+        """A constant as a Fortran value: an INTEGER one is an integer.
+
+        TABS and STEFAN are known with ESATAN-TMS's defaults when the file
+        does not set them.
+        """
         params = self._tmm.parameters
+        if not params.contains(name) and name in control.DEFAULTS:
+            return fortran.Value("R8", self._control_value(name))
         value = params.get_parameter(name) if params.contains(name) else None
         if isinstance(value, bool) or not isinstance(value, int | float):
             msg = f"{name} is not a numeric constant"
             raise fortran.FortranError(msg)
         return fortran.Value("I", value) if isinstance(value, int) else fortran.Value("R8", value)
+
+    def _control_value(self, name: str) -> float:
+        """The value of the control constant ``name`` of :data:`control.DEFAULTS`."""
+        return self._tabs if name == "TABS" else control.DEFAULTS[name]
+
+    def _entity_value(self, name: str) -> fortran.Value:
+        """A constant or a node entity (``T5``, ``QI5``) as a Fortran value.
+
+        A temperature is given in the model's unit, kelvin minus TABS, as the
+        file's expressions read it.
+        """
+        try:
+            return self._constant_value(name)
+        except fortran.FortranError:
+            pass
+        match = _INACTIVE_ENTITY_REF_RE.fullmatch(name)
+        if match is None:
+            msg = f"{name} is neither a constant nor a node entity"
+            raise fortran.FortranError(msg)
+        attr = ESATAN_NODE_ATTRS[match.group(1).upper()]
+        num = int(match.group(2))
+        nodes = self._tmm.nodes
+        if nodes.is_node(num):
+            value = float(getattr(nodes, "get_" + attr)(num))
+        elif num in self._inactive_nodes:
+            value = float(getattr(self._inactive_nodes[num], attr))
+        else:
+            msg = f"{name}: node {num} is not defined"
+            raise fortran.FortranError(msg)
+        return fortran.Value("R8", value - self._tabs if attr == "T" else value)
+
+    def _compute_initial_temperatures(self) -> None:
+        """Set the D-node temperatures given by an expression, once.
+
+        ESATAN-TMS takes such a temperature as the node's initial value and
+        does not re-evaluate it, unlike the other entities' expressions.
+        """
+        nodes = self._tmm.nodes
+        exprs, self._initial_temperature_exprs = self._initial_temperature_exprs, []
+        for num, expr in exprs:
+            try:
+                value = float(fortran.evaluate(expr, self._entity_value).value) + self._tabs
+            except fortran.FortranError as exc:
+                self._diagnostics.error(
+                    "DECK_FORMULA_NOT_BUILT",
+                    f"T{num} = {expr!r}: the initial temperature cannot be computed ({exc}); "
+                    "left at its default",
+                )
+                continue
+            if num in self._inactive_nodes:
+                self._inactive_nodes[num].T = value
+            else:
+                nodes.set_T(num, value)
+            self._initial_temps[num] = value
 
     def _integer_constant(self, name: str) -> int | None:
         """The value of an INTEGER user constant, or None."""
@@ -1349,17 +1467,23 @@ class ESATANReader:
                 )
                 continue
             python_attr = ESATAN_NODE_ATTRS[attr_name]
-            value = self._resolve_node_attribute_value(node_num, attr_name, expr)
+            value = self._resolve_node_attribute_value(
+                node_num, attr_name, expr, boundary=node.type == pcc.NodeType.BOUNDARY
+            )
             if value is not None:
-                setattr(node, python_attr, value)
                 if attr_name == "T":
+                    # Written in the model's unit, stored in kelvin.
+                    value += self._tabs
                     self._initial_temps[node_num] = value
+                setattr(node, python_attr, value)
 
     def _resolve_node_attribute_value(
         self,
         node_num: int,
         attr_name: str,
         expr: str,
+        *,
+        boundary: bool = False,
     ) -> float | None:
         """Return a numeric value for a node attribute, or ``None``.
 
@@ -1367,7 +1491,8 @@ class ESATANReader:
         directly.  Anything referencing a symbol is recorded as a pending
         formula (attached once the network is fully built) and ``None`` is
         returned so the attribute keeps its default until the formula is
-        applied.
+        applied.  The temperature of a node that is not a ``boundary`` one is
+        an initial value: its expression is computed once the nodes are read.
         """
         clean = sanitise_d_notation(expr).strip().rstrip(";").strip()
         if clean.upper() == "U":
@@ -1392,8 +1517,14 @@ class ESATANReader:
             return safe_arithmetic(clean)
         except SafeEvalError:
             pass
-        if attr_name in FORMULA_ENTITY_ATTRS:
-            self._pending_formulas.append(_PendingFormula(clean, attr_name, node_num))
+        if attr_name == "T" and not boundary:
+            self._initial_temperature_exprs.append((node_num, clean))
+        elif attr_name in FORMULA_ENTITY_ATTRS:
+            formula = self._in_user_temperatures(clean)
+            if attr_name == "T" and self._tabs != 0.0:
+                # The expression gives the temperature in the model's unit.
+                formula = f"({formula}) + {self._tabs!r}"
+            self._pending_formulas.append(_PendingFormula(formula, attr_name, node_num))
         else:
             self._diagnostics.error(
                 "DECK_FORMULA_NOT_BUILT",
@@ -1463,6 +1594,8 @@ class ESATANReader:
                 "reader.inactive_conductors",
             )
             return
+        if value is None:
+            clean_expr = self._in_user_temperatures(clean_expr)
         self._add_conductor(kind, n1, n2, clean_expr, value)
 
     def _report_unread_conductor(self, text: str) -> None:
@@ -1499,6 +1632,49 @@ class ESATANReader:
             self._diagnostics.error(
                 "DECK_CONDUCTOR_NOT_READ", f"{label}: not a conductor definition"
             )
+
+    def _in_user_temperatures(self, expr: str) -> str:
+        """``expr`` with every node temperature ``Tn`` read in the model's unit.
+
+        Node temperatures are stored in kelvin; an expression of the file reads
+        them in the model's unit, which is kelvin minus TABS.  A user constant
+        of the same name is left alone.
+        """
+        if self._tabs == 0.0:
+            return expr
+        params = self._tmm.parameters
+
+        def user(match: re.Match[str]) -> str:
+            name = match.group(0)
+            return name if params.contains(name) else f"({name} - {self._tabs!r})"
+
+        return _NODE_T_REF_RE.sub(user, expr)
+
+    def _register_control_constants(self, exprs: Iterable[str]) -> None:
+        """Add TABS and STEFAN as parameters, at their values, when ``exprs`` read them.
+
+        ESATAN-TMS defines both whether or not the file sets them.
+        """
+        params = self._tmm.parameters
+        for expr in exprs:
+            for name in _CONTROL_REF_RE.findall(expr):
+                if not params.contains(name):
+                    params.add_parameter(name, self._control_value(name))
+
+    def _check_operations_tabs(self) -> None:
+        """Warn when an operations block assigns TABS.
+
+        The stored temperatures were read with the TABS of ``$CONSTANTS``; a
+        later assignment would give the same numbers another meaning, and the
+        operations blocks are not applied.
+        """
+        for block in _OPERATIONS_BLOCKS:
+            if _OPERATIONS_TABS_RE.search(self._block_texts.get(block, "")):
+                self._diagnostics.warning(
+                    "DECK_OPERATIONS_TABS",
+                    f"{block}: TABS is assigned, which is not applied; the temperatures "
+                    f"were read with TABS = {self._tabs!r} and stored in kelvin",
+                )
 
     def _vfac_called(self) -> bool:
         """Whether an operations block of the file calls VFAC."""
@@ -1586,6 +1762,7 @@ class ESATANReader:
         """
         if not self._pending_formulas:
             return
+        self._register_control_constants(pending.expr for pending in self._pending_formulas)
         network = self._tmm.network
         formulas = self._tmm.formulas
         attached = 0

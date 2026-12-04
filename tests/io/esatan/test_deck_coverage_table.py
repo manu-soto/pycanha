@@ -180,6 +180,15 @@ EXAMPLES: dict[str, Example] = {
     "node temperature T": Example(
         _TWO_NODES, probe=lambda tm, _r: _t(tm, 1) == pytest.approx(293.15)
     ),
+    "temperature expression of a D node": Example(
+        "$CONSTANTS\n$REAL\nTFIX = 50.0;\n$NODES\nD1 = 'a', T = TFIX, C = 1.0;\n",
+        probe=lambda tm, _r: (
+            _t(tm, 1) == pytest.approx(323.15) and not list(tm.tmm.formulas.formulas)
+        ),
+    ),
+    "TABS assigned in an operations block": Example(
+        _TWO_NODES + "$EXECUTION\n      TABS = 0.0\n      CALL SOLVFM\n"
+    ),
     "unit designator on a literal, 72.5[K]": Example(
         "$NODES\nD1 = 'a', T = 68.0[F], C = 1.0;\n",
         probe=lambda tm, _r: _t(tm, 1) == pytest.approx(293.15),

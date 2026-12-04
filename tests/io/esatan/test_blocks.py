@@ -150,7 +150,8 @@ class TestParseNodes:
     def test_diffusive_with_attrs(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D1 = 'a', T = 300.0, C = 100.0;\n")
         node = reader._tmm.nodes.get_node_from_node_num(1)
-        assert pytest.approx(300.0) == node.T
+        # Written in degC (the default TABS), stored in kelvin.
+        assert pytest.approx(573.15) == node.T
         assert pytest.approx(100.0) == node.C
         assert node.type == pc.NodeType.DIFFUSIVE
 
@@ -167,7 +168,7 @@ class TestParseNodes:
     def test_d_notation_attribute(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D2 = 'b', T = 0.D+00, C = 9.76D-06;\n")
         node = reader._tmm.nodes.get_node_from_node_num(2)
-        assert node.T == 0.0
+        assert pytest.approx(273.15) == node.T
         assert pytest.approx(9.76e-06) == node.C
 
     def test_with_locals(self, reader: ESATANReader) -> None:
@@ -204,7 +205,7 @@ class TestParseNodes:
         # ESATAN's order: T, C, QA, QE, QI, QS, QR, A, ALP, EPS, ...
         reader.parse_nodes("D4, 15.0, 3.0;\nD5 = 'p', 20.0, 2.0, 0.0, 0.0, 7.5, 0.0, 0.0, 0.25;\n")
         node4 = reader._tmm.nodes.get_node_from_node_num(4)
-        assert pytest.approx(15.0) == node4.T
+        assert pytest.approx(288.15) == node4.T
         assert pytest.approx(3.0) == node4.C
         node5 = reader._tmm.nodes.get_node_from_node_num(5)
         assert pytest.approx(7.5) == node5.qi
@@ -213,7 +214,7 @@ class TestParseNodes:
     def test_entities_by_position_then_by_name(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D6 = 'p', 10.0, 4.0, EPS = 0.8, A = 0.5;\n")
         node = reader._tmm.nodes.get_node_from_node_num(6)
-        assert pytest.approx(10.0) == node.T
+        assert pytest.approx(283.15) == node.T
         assert pytest.approx(4.0) == node.C
         assert pytest.approx(0.8) == node.eps
         assert pytest.approx(0.5) == node.a

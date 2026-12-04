@@ -128,6 +128,18 @@ node pairs of conductors, ``GL(5, probe)``, and in entity references,
 ``T:probe``, of ``$NODES`` and ``$CONDUCTORS``; character strings are left
 alone (``reader.aliases``).
 
+Temperatures are stored in kelvin. An analysis file writes them in the unit of
+its model -- degrees Celsius unless ``$CONSTANTS`` resets the control constant
+``TABS`` in a ``$CONTROL`` section -- and the reader stores the written value
+plus ``TABS`` (273.15 by default, ``reader.tabs``). Earlier versions stored the
+written value. A node or conductor expression that reads a node temperature,
+``QI5 = 0.1 * T7``, is given that temperature in the model's unit, so it keeps
+its meaning, and ``TABS`` and ``STEFAN`` are known in expressions with the
+defaults of ESATAN-TMS when the file does not set them. As in ESATAN-TMS, the
+temperature of a diffusion node given by an expression is an initial value,
+computed once, while that of a boundary node is a formula. An operations block
+that assigns ``TABS`` is reported: it is not applied.
+
 ``$LOCALS`` are computed in order, each from literals and the locals defined
 before it, and take their declared type (``$INTEGER``, ``$REAL``,
 ``$CHARACTER``), or the type of their value when they have none; their

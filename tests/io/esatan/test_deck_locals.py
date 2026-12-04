@@ -40,7 +40,7 @@ def test_a_reference_is_replaced_by_the_value_not_the_text(tmp_path: Path) -> No
     nodes = tm.tmm.nodes
     assert nodes.get_qi(1) == pytest.approx(6.0)
     assert nodes.get_qi(2) == pytest.approx(9.0)
-    assert nodes.get_T(2) == pytest.approx(-3.0)
+    assert nodes.get_T(2) == pytest.approx(273.15 - 3.0)
     # A character string is not a reference.
     assert tm.tmm.parameters.get_parameter("S") == "L"
     assert not diagnostics.codes()
