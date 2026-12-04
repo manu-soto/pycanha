@@ -1234,6 +1234,83 @@ def test_a_shell_assigned_again_before_joining_a_group(tmp_path: Path) -> None:
     assert "ERG_MEMBER_REDEFINED" not in diagnostics.codes()
 
 
+def test_a_group_given_a_second_sum_holds_the_last_one(tmp_path: Path) -> None:
+    """A name holds its last definition; what only the first sum held is in no group."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2", "P3", "P4")
+        + "GEOMETRY G;\nG = P1 + P2;\nG = P2 + P3;\nGEOMETRY M;\nM = G + P4;",
+    )
+    assert _built_items(model) == {"P2", "P3", "P4"}
+    assert {child.name for child in model.get_group("G").children} == {"P2", "P3"}
+    assert "ERG_REUSED_GEOMETRY" not in diagnostics.codes()
+    assert "ERG_GROUP_REDEFINED" in diagnostics.codes()
+
+
+def test_a_member_a_second_sum_gave_back_can_join_another(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2", "P3")
+        + "GEOMETRY G;\nG = P1 + P2;\nG = P2 + P3;\nGEOMETRY M;\nM = G + P1;",
+    )
+    assert _built_items(model) == {"P1", "P2", "P3"}
+    assert "ERG_REUSED_GEOMETRY" not in diagnostics.codes()
+
+
+def test_a_sum_that_names_its_own_group_adds_to_it_once(tmp_path: Path) -> None:
+    """``G = G + S`` extends G; S assigned again stays one member, as in a loop."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2", "S")
+        + "GEOMETRY G;\nG = P1 + P2;\nG = G + S;\n"
+        + _plate("S", 3.0, 3.5, 0.5, 30).replace("GEOMETRY S;\n", "")
+        + "G = G + S;\nGEOMETRY M;\nM = G;",
+    )
+    assert [child.name for child in model.get_group("G").children] == ["P1", "P2", "S"]
+    assert model.get_item("S").thermal_mesh.node1_start == 30
+    assert not {"ERG_REUSED_GEOMETRY", "ERG_SELF_SUM"} & diagnostics.codes()
+
+
+def test_an_operand_added_to_a_cut_is_cut_too(tmp_path: Path) -> None:
+    """``X = A - K; X = X + D`` is ``X = A + D - K``: one cut with both targets."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("A", "D")
+        + "GEOMETRY K;\nK = SHELL_BOX(point1 = [0.0, 0.0, -0.5], point2 = [0.5, 0.0, -0.5], "
+        "point3 = [0.0, 1.0, -0.5], point4 = [0.0, 0.0, 0.5], sense = -1);\n"
+        "GEOMETRY X;\nX = A - K;\nX = X + D;\nGEOMETRY M;\nM = X;",
+    )
+    cut = next(g for g in model.children_recursive() if g.name == "X")
+    assert isinstance(cut, GeometryGroupCutted)
+    assert [target.name for target in cut.targets] == ["A", "D"]
+    assert len(cut.cutters) == 1
+    assert "ERG_SELF_SUM" not in diagnostics.codes()
+
+
+def test_an_operand_added_to_a_moved_group_is_moved_with_it(tmp_path: Path) -> None:
+    """``G`` holds A, is moved, then ``G = G + D``: D joins G where G stands."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("A", "D")
+        + "GEOMETRY G;\nG = SINGLE_COMBINATION(geometry = A);\n"
+        + "G = TRANSLATE(object_name = G, z_dist = 2.0);\nG = G + D;\nGEOMETRY M;\nM = G;",
+    )
+    group = model.get_group("G")
+    assert [child.name for child in group.children] == ["A", "D"]
+    assert list(np.asarray(group.transform.translation)) == pytest.approx([0.0, 0.0, 2.0])
+    assert not diagnostics.codes()
+
+
+def test_adding_to_a_name_that_holds_a_single_shell_is_refused(tmp_path: Path) -> None:
+    """A sum can only be extended; a name holding one shell has no sum to extend."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("T", "S") + "GEOMETRY ALL;\nALL = T;\nALL = ALL + S;\nGEOMETRY M;\nM = ALL;",
+    )
+    assert _built_items(model) == {"T"}
+    assert "ERG_SELF_SUM" in diagnostics.codes()
+
+
 def test_renamed_objects_are_moved_by_their_new_name(tmp_path: Path) -> None:
     # Nodes 1001, 2001 and 3001 where asserted below, on items labelled
     # PANEL_A, P2 and PANEL_C.

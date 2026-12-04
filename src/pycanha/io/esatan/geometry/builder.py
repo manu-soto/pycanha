@@ -1754,6 +1754,10 @@ class _Builder:
         terms, operators = _flatten(expr)
         # The leading term has no operator of its own; it is always combined.
         signs = ["+", *operators]
+        if any(_names(term, name) for term in terms):
+            self._extend_sum(name, signs, terms, line)
+            return
+        self._release_members(name, line)
         # A term that cannot be resolved -- most often a primitive this reader
         # skipped -- must not take its siblings down with it: the surviving
         # operands are still combined, and only the missing one is reported.
@@ -1783,6 +1787,112 @@ class _Builder:
             )
             return
         self._cut(name, targets, cutters, line)
+
+    def _release_members(self, name: str, line: int) -> None:
+        """Give back what the sum *name* holds, before *name* is given another value.
+
+        A name holds its last definition: ``G = P1 + P2; G = P2 + P3`` leaves
+        G holding P2 and P3, and P1 in no group -- outside the model until a
+        later sum takes it, and free for one to take.
+        """
+        old = self.geometries.get(name)
+        if isinstance(old, GeometryGroupCutted):
+            members: list[object] = [*old.targets, *old.cutters]
+        elif isinstance(old, GeometryGroup):
+            children = list(old.children)
+            for child in children:
+                old.remove_child(child)
+            members = list(children)
+        else:
+            return
+        released = [
+            known
+            for known, geometry in self.geometries.items()
+            if known in self.consumed and any(geometry is member for member in members)
+        ]
+        for known in released:
+            self.consumed.discard(known)
+            self._released.add(known)
+        if released:
+            self.diagnostics.info(
+                "ERG_GROUP_REDEFINED",
+                f"'{name}' is given a new value; what it held ({', '.join(released)}) is in no "
+                "group unless a later sum takes it",
+                line=line,
+            )
+
+    def _extend_sum(
+        self, name: str, signs: Sequence[str], terms: Sequence[ast.Expr], line: int
+    ) -> None:
+        """``G = G + X``: the sum G holds, with X added, read as one sum.
+
+        A sum that names its own target is that target's sum written out with
+        the new operands: ``c = a - b; c = c + d;`` is ``c = a + d - b``, so the
+        cut reaches d too.  An operand G already holds stays one member -- a loop
+        that adds a re-assigned shell to its group adds it once -- and one added
+        to a group moved by ROTATE / TRANSLATE is moved with it.  A target that
+        holds no sum is refused.
+        """
+        current = self.geometries.get(name)
+        selves = [sign for sign, term in zip(signs, terms, strict=True) if _names(term, name)]
+        if not isinstance(current, GeometryGroup | GeometryGroupCutted) or selves != ["+"]:
+            self.diagnostics.error(
+                "ERG_SELF_SUM",
+                f"'{name}' is added to its own value, which is not a sum it can be added to "
+                "(a combination or a cut, named once, with '+'); the statement was skipped",
+                line=line,
+            )
+            return
+        if isinstance(current, GeometryGroupCutted):
+            targets: list[GeometryItem | GeometryGroup | GeometryGroupCutted] = [*current.targets]
+            kept: list[GeometryItem] = [*current.cutters]
+        else:
+            targets, kept = list(current.children), []
+        added, cutters = self._new_operands(name, signs, terms, [*targets, *kept], line)
+        if not added and not cutters:
+            return
+        if isinstance(current, GeometryGroup) and not cutters:
+            for child in added:
+                current.add(child)
+            return
+        if isinstance(current, GeometryGroup):
+            for child in targets:
+                current.remove_child(child)
+        self._cut(name, [*targets, *added], cutters, line, kept=kept)
+        # What is added joins the sum where it stands: moved with it, as ESATAN
+        # moves an operand added to a group that was rotated before.
+        self.geometries[name].transform = current.transform
+
+    def _new_operands(
+        self,
+        name: str,
+        signs: Sequence[str],
+        terms: Sequence[ast.Expr],
+        held: Sequence[object],
+        line: int,
+    ) -> tuple[
+        list[GeometryItem | GeometryGroup | GeometryGroupCutted],
+        list[tuple[ast.Expr, GeometryItem | GeometryGroup | GeometryGroupCutted]],
+    ]:
+        """The operands a sum adds to *name*'s, other than *name* and what it *held*."""
+        added: list[GeometryItem | GeometryGroup | GeometryGroupCutted] = []
+        cutters: list[tuple[ast.Expr, GeometryItem | GeometryGroup | GeometryGroupCutted]] = []
+        for sign, term in zip(signs, terms, strict=True):
+            known = self.geometries.get(term.name) if isinstance(term, ast.Ref) else None
+            if _names(term, name) or (
+                known is not None and any(known is member for member in held)
+            ):
+                continue
+            child = self._geometry_operand(term, name, line)
+            if child is None:
+                continue
+            if isinstance(term, ast.Ref):
+                self.consumed.add(term.name)
+            if sign == "+":
+                added.append(child)
+            else:
+                cutters.append((term, child))
+        return added, cutters
 
     def _geometry_operand(
         self, expr: ast.Expr, owner: str, line: int
@@ -1853,14 +1963,17 @@ class _Builder:
         targets: Sequence[GeometryItem | GeometryGroup | GeometryGroupCutted],
         candidates: Sequence[tuple[ast.Expr, GeometryItem | GeometryGroup | GeometryGroupCutted]],
         line: int,
+        *,
+        kept: Sequence[GeometryItem] = (),
     ) -> None:
         """Build a cut group, rejecting the cutter modes that are not representable.
 
         Every added operand is a target: the cut takes the combination, and a
         cut group holds the several targets that expresses directly, so the
         expression survives a round trip through the writer unchanged.
+        *kept* are cutters already read, from the cut this one extends.
         """
-        cutters: list[GeometryItem] = []
+        cutters: list[GeometryItem] = list(kept)
         for term, candidate in candidates:
             cutter_name = term.name if isinstance(term, ast.Ref) else "<expression>"
             # A box arrives here as its six faces and a prism as its three walls;
@@ -2234,6 +2347,11 @@ def _name_of(expr: ast.Expr | None) -> str:
     if isinstance(expr, ast.Str):
         return expr.value
     return ""
+
+
+def _names(expr: ast.Expr, name: str) -> bool:
+    """Whether *expr* is the plain symbol *name*."""
+    return isinstance(expr, ast.Ref) and expr.path == (name,)
 
 
 def _move_key[V](table: dict[str, V], old: str, new: str) -> None:

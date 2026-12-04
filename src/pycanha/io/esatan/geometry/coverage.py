@@ -110,7 +110,11 @@ _INVENTORY: Mapping[str, _Entry] = {
     "NON_GEOMETRIC_THERMAL_NODE": _Entry("node", "a thermal node with no geometry"),
     "NON_GEOMETRIC_FLUID_NODE": _Entry("node", "a fluid node; no thermo-hydraulic model here"),
     # -- composition and placement
-    "combine (+)": _Entry("structure", status="supported"),
+    "combine (+)": _Entry(
+        "structure",
+        "a name holds its last sum; a sum that names its own target adds to it",
+        status="supported",
+    ),
     "cut (-), sense = -1": _Entry("structure", status="supported"),
     "cut (-), sense = +1": _Entry(
         "structure",
