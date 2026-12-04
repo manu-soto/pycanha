@@ -554,6 +554,13 @@ class _Builder:
         elif isinstance(statement, ast.Delete):
             for name in statement.names:
                 self._delete(name, statement.line)
+            for name, _subscript in statement.elements:
+                self.diagnostics.unsupported(
+                    "ERG_DELETE_ELEMENT",
+                    f"DELETE of '{name}[...]' was not applied: deleting one element or one "
+                    "property environment is not read",
+                    line=statement.line,
+                )
         elif isinstance(statement, ast.Include):
             # parse_file already spliced the included statements in.
             pass

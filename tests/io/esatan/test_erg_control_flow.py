@@ -143,3 +143,14 @@ def test_a_deleted_name_can_be_declared_again(tmp_path: Path) -> None:
 def test_deleting_a_symbol_that_does_not_exist_is_reported(tmp_path: Path) -> None:
     _, diagnostics = build(tmp_path, "DELETE nothing_here;")
     assert diagnostics.codes() == {"ERG_DELETE_TARGET"}
+
+
+def test_deleting_one_element_is_reported_and_keeps_the_array(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        "REAL widths[2] = {0.5, 0.75};\nDELETE widths[1];\nGEOMETRY P;\n"
+        + plate("P", "widths[1]")
+        + "GEOMETRY M;\nM = P;",
+    )
+    assert diagnostics.codes() == {"ERG_DELETE_ELEMENT"}
+    assert items(model)["P"].primitive.surface_area() == pytest.approx(0.5)

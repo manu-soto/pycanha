@@ -265,6 +265,15 @@ _INVENTORY: Mapping[str, _Entry] = {
     "DELETE": _Entry(
         "statement", "the name is free again; a geometry leaves the model", status="supported"
     ),
+    "DELETE of one element or environment": _Entry(
+        "statement", "parsed and reported; the whole array or optical stays", status="unsupported"
+    ),
+    "attribute of an array element": _Entry(
+        "statement", "parsed and reported; the element is left as it was", status="unsupported"
+    ),
+    "user-defined procedure": _Entry(
+        "statement", "parsed and reported; it is not run, nor are calls to it", status="unsupported"
+    ),
     "DEFINE (substitution)": _Entry("statement", status="unsupported"),
     "DEFINE_GEOMETRY_ATTRIBUTES": _Entry(
         "statement",
@@ -384,6 +393,9 @@ _PATTERNS: Mapping[str, str] = {
     "IF / SWITCH": r"^\s*(IF|SWITCH)\s*\(",
     "FOR / WHILE / REPEAT": r"^\s*(FOR\s*\(|WHILE\s*\(|REPEAT\b)",
     "DELETE": r"^\s*DELETE\s+\w",
+    "DELETE of one element or environment": r"^\s*DELETE\s+[^;]*\[",
+    "attribute of an array element": r"^\s*\w+\s*\[[^]]*\]\s*\.\s*\w+\s*=",
+    "user-defined procedure": r"\bBEGIN_PROCEDURE\b",
     "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": (
         r"\b(TOTAL_AREA_HEAT_LOAD|TOTAL_VOLUME_HEAT_LOAD|HEAT_LOAD_PER_\w+|TEMPERATURE"
         r"|INITIAL_TEMPERATURE)\s*\("
