@@ -66,6 +66,34 @@ directly; between rows it is interpolated with cubic Hermite polynomials.
 :func:`~pycanha.orbit.grid` builds values a step apart, or a number of them,
 from a start to a stop, both always included.
 
+Attitude
+--------
+
+An attitude law gives, at each position, the rotation that takes a body
+vector to the inertial frame: its columns are the body axes in inertial
+coordinates.
+
+:class:`~pycanha.orbit.Pointing` puts a primary body vector exactly on a
+primary direction, then turns the body about it until a secondary body vector
+comes as close as it can to a secondary direction. Body vectors are ``"+X"``
+to ``"-Z"`` or three components; directions are ``nadir``, ``zenith``,
+``sun``, ``anti_sun``, ``velocity``, ``anti_velocity``, ``orbit_normal``
+(along position x velocity), ``anti_orbit_normal`` -- also spelled
+``true_sun``, ``anti_true_sun``, ``normal_to_orbit``, ``anti_normal_to_orbit``
+-- or three components in the inertial frame.
+
+:class:`~pycanha.orbit.LocalFrame` uses a local orbital frame: ``"planet"``
+(Z to the zenith, X along the velocity in the orbital plane), ``"true_sun"``
+(Z to the Sun, Y in the equatorial plane, X on the north side) or ``"sun"``
+(the same with the Sun's declination ignored).
+
+:class:`~pycanha.orbit.Euler` then turns the body about its own axes: ``phi``
+turns Y towards X about Z, ``psi`` turns X towards Z about Y, ``omega`` turns Y
+towards Z about X, each about the axes left by the previous ones, in a
+configurable order. Each angle is a constant, an ``(m, 2)`` table of (clock
+time, angle) read as written, or a function of the clock time, plus a rate
+that counts from ``start_time``.
+
 Out of scope
 ------------
 

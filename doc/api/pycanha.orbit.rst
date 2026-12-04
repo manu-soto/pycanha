@@ -34,3 +34,23 @@ Orbits
 
 .. autofunction:: sun_synchronous_inclination
 .. autofunction:: grid
+
+Attitude
+--------
+
+.. autoclass:: Pointing
+   :members:
+
+.. autoclass:: LocalFrame
+   :members:
+
+.. autoclass:: Euler
+   :members:
+
+.. autoclass:: OrbitState
+   :members:
+
+.. autoclass:: AttitudeLaw
+   :members:
+
+.. autodata:: DIRECTIONS
