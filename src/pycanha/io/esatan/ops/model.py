@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from .ftypes import Value
     from .storage import FArray, Ref
 
-__all__ = ["ModelView", "Network", "NodeTable"]
+__all__ = ["ModelView", "Network", "NodeStatus", "NodeTable"]
 
 
 class ModelView(Protocol):
@@ -56,4 +56,17 @@ class Network(Protocol):
 
     def couplings(self, kind: str) -> list[tuple[int, int, float]]:
         """Every ``kind`` (``"GL"``, ``"GR"``) conductor as (node, node, value)."""
+        ...
+
+
+@runtime_checkable
+class NodeStatus(Protocol):
+    """Node status as ESATAN names it: ``"D"`` diffusive, ``"B"`` boundary."""
+
+    def node_status(self, number: int) -> str:
+        """The status of a node."""
+        ...
+
+    def set_node_status(self, number: int, status: str) -> None:
+        """Make a node diffusive (``"D"``) or a boundary (``"B"``)."""
         ...

@@ -1,4 +1,4 @@
-"""Node groups and heat flows on a small network, against values worked out by hand.
+"""Node groups, heat flows and node status on a small network, against values worked out by hand.
 
 Four capacitive nodes and a boundary sink joined by conductive and radiative
 conductors.  Each expected value is the routine's definition applied to that
@@ -87,6 +87,12 @@ EXPECTED: dict[str, float | str] = {
     "W23": _flow(GR, (3,), EVERY),
     "W24": _flow(GL, (1, 2), (3, 4)) + _flow(GR, (1, 2), (3, 4)),
     "W25": _flow(GL, (3,), EVERY) + _flow(GR, (3,), EVERY),
+    "S01": "D",
+    "S02": "B",
+    "S03": "ON",
+    # Node 3 made a boundary keeps its temperature and its conductors.
+    "W26": sum(T[n] for n in FOUR),
+    "W27": _flow(GL, (3,), EVERY),
 }
 
 
@@ -140,6 +146,27 @@ def test_overlapping_flow_groups_are_refused() -> None:
     with pytest.raises(OpsUnsupportedError) as caught:
         run_block(view, "W20 = FLUXGL('#1-2', CURRENT, '#2-3', CURRENT)", library=default_library())
     assert caught.value.construct == "overlapping node groups in a heat flow"
+
+
+def test_status_routines_on_the_network() -> None:
+    lines = [
+        "S01 = STATRP('N3')",
+        "CALL STATST('N3', 'B')",
+        "S02 = STATRP('N3')",
+        "S03 = STATRP('GL(1,2)')",
+        # A boundary node still counts in a group and in a flow.
+        "W26 = GRPSUM('#1-4', 'T', CURRENT)",
+        "W27 = FLUXGL('#3', CURRENT, ' ', CURRENT)",
+    ]
+    _check(lines, ["S01", "S02", "S03", "W26", "W27"])
+
+
+def test_a_conductor_set_off_is_refused() -> None:
+    _, view = _model()
+    run_block(view, "CALL STATST('GL(1, 2)', 'ON')", library=default_library())
+    with pytest.raises(OpsUnsupportedError) as caught:
+        run_block(view, "CALL STATST('GL(1, 2)', 'OFF')", library=default_library())
+    assert caught.value.construct == "conductor status OFF"
 
 
 def test_empty_groups_give_nan_and_set_nothing() -> None:

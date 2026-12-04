@@ -31,6 +31,8 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
+import pycanha_core as pcc
+
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
@@ -249,6 +251,24 @@ class ThermalModelView:
         if self.labels is None:
             return None
         return self.labels.get(number, "")
+
+    # -- NodeStatus ----------------------------------------------------------
+
+    def node_status(self, number: int) -> str:
+        """``"D"`` for a diffusive node, ``"B"`` for a boundary node."""
+        self._node_entity("T", number)  # an unknown node is an error
+        node_type = self.tmm.nodes.get_type(number)
+        return "B" if node_type == pcc.tmm.NodeType.BOUNDARY else "D"
+
+    def set_node_status(self, number: int, status: str) -> None:
+        """Make a node diffusive (``"D"``) or a boundary (``"B"``), keeping its values.
+
+        This changes the network's structure; a solver set up before must be
+        set up again (the model's ``structure_version`` tells).
+        """
+        self._node_entity("T", number)
+        kinds = {"D": pcc.tmm.NodeType.DIFFUSIVE, "B": pcc.tmm.NodeType.BOUNDARY}
+        self.tmm.nodes.set_type(number, kinds[status])
 
     # -- Network -------------------------------------------------------------
 
