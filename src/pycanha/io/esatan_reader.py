@@ -230,6 +230,11 @@ _TEMP_OPTION_RE = re.compile(r"^TEMP\s*=\s*([A-Za-z])$", re.IGNORECASE)
 _SIGNED_LITERAL_RE = re.compile(r"^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?$")
 # The TABS of a $CONTROL section (up to the next keyword).
 _CONTROL_TABS_RE = re.compile(r"^\s*\$CONTROL\b[^$]*?\bTABS\s*=", re.MULTILINE | re.IGNORECASE)
+# A name followed by a parenthesised list without parentheses inside: an
+# array element when the name is an array's (``KVEC(2)``, ``CX(1, N)``).
+_ARRAY_ELEMENT_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_]\w*)\s*\(([^()]*)\)")
+# How deep an element may be nested in the index of another one.
+_MAX_ELEMENT_NESTING: Final[int] = 8
 # A name of :data:`control.DEFAULTS` read in an expression.
 _CONTROL_REF_RE = re.compile(r"\b(TABS|STEFAN)\b")
 _OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
@@ -329,8 +334,9 @@ class ESATANReader:
         self._locals: dict[str, str] = {}
         # Initial node temperatures (recorded as nodes are parsed).
         self._initial_temps: dict[int, float] = {}
-        # Parsed $ARRAYS (currently informational; see intrinsics.py).
+        # Parsed $ARRAYS: as numpy arrays, and as written (for their elements).
         self._arrays: dict[str, np.ndarray] = {}
+        self._array_definitions: dict[str, deck_arrays.DeckArray] = {}
         # Non-numeric NODE/CONDUCTOR expressions, attached as formulas only
         # after the whole network is built (entities need their nodes /
         # couplings to exist).
@@ -1134,6 +1140,7 @@ class ESATANReader:
             return
         array = parsed.as_array()
         self._arrays[parsed.name] = array
+        self._array_definitions[parsed.name] = parsed
         if parsed.type != "CHARACTER" and array.ndim == 2 and array.shape[1] >= 2:
             # A lookup table of the complete x, y rows; two points make a table.
             rows = array[~np.isnan(array.astype(float)).any(axis=1)]
@@ -1346,7 +1353,7 @@ class ESATANReader:
         try:
             if fortran.has_names(expr):
                 self._note_literal_division(f"$CONSTANTS '{name}'", expr)
-                return fortran.evaluate(expr, self._constant_value).value
+                return fortran.evaluate(expr, self._constant_value, self._element_value).value
             return safe_arithmetic(expr)
         except (SafeEvalError, fortran.FortranError) as exc:
             self._diagnostics.error(
@@ -1449,15 +1456,17 @@ class ESATANReader:
         """``expr`` with its integer parts folded, for the core's real-valued formulas.
 
         ESATAN-TMS computes a data-block expression that reads an INTEGER
-        constant with Fortran's integer division; the core's formulas compute
-        in doubles and take no integer parameter, so those parts are folded
-        into their values here (an info diagnostic names the constants).
-        An expression of literals only is left to real arithmetic.
+        constant or an element of an INTEGER array with Fortran's integer
+        division; the core's formulas compute in doubles and take no integer
+        parameter, so those parts are folded into their values here (an info
+        diagnostic names the constants).  The elements of the other numeric
+        arrays then enter by value.  An expression of literals only is left to
+        real arithmetic.
         """
         if not fortran.has_names(expr):
             return expr
         self._note_literal_division(label, expr)
-        folded, names = fortran.fold_integers(expr, self._integer_constant)
+        folded, names = fortran.fold_integers(expr, self._integer_constant, self._integer_element)
         if names:
             self._folded_constants.update(names)
             self._diagnostics.info(
@@ -1465,7 +1474,71 @@ class ESATANReader:
                 f"{label}: the INTEGER constants {sorted(names)} are folded into the "
                 "expression at reading",
             )
-        return folded
+        return self._inline_array_elements(label, folded)
+
+    def _integer_element(self, name: str, indices: tuple[int, ...]) -> int | None:
+        """The element of an INTEGER array, or None."""
+        array = self._array_definitions.get(name)
+        if array is None or array.type != "INTEGER":
+            return None
+        try:
+            element = array.element(indices)
+        except deck_arrays.ArrayDefinitionError:
+            return None
+        return element if isinstance(element, int) else None
+
+    def _element_value(self, name: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
+        """An array element as a Fortran value, for :func:`fortran.evaluate`."""
+        array = self._array_definitions.get(name)
+        if array is None or array.type == "CHARACTER":
+            msg = f"{name}(...) is not an element of a numeric array"
+            raise fortran.FortranError(msg)
+        if any(arg.kind != "I" for arg in args):
+            msg = f"{name}: an index is not an integer"
+            raise fortran.FortranError(msg)
+        try:
+            element = array.element(tuple(int(arg.value) for arg in args))
+        except deck_arrays.ArrayDefinitionError as exc:
+            raise fortran.FortranError(str(exc)) from exc
+        if element is None or isinstance(element, str):
+            msg = f"{name}{tuple(int(a.value) for a in args)} is undefined"
+            raise fortran.FortranError(msg)
+        return fortran.Value("I" if array.type == "INTEGER" else "R8", element)
+
+    def _inline_array_elements(self, label: str, expr: str) -> str:
+        """``expr`` with every element of a numeric array replaced by its value.
+
+        ``KVEC(2)`` and ``CX(1, 3)`` -- indices made of integers and INTEGER
+        constants -- read the array as written: the operations blocks that
+        could change it are not applied either.  An element out of bounds or
+        undefined is an error diagnostic and is left as written.
+        """
+        if not self._array_definitions:
+            return expr
+
+        def value(match: re.Match[str]) -> str:
+            name = match.group(1)
+            if name not in self._array_definitions:
+                return match.group(0)
+            try:
+                element = fortran.evaluate(
+                    match.group(0), self._constant_value, self._element_value
+                )
+            except fortran.FortranError as exc:
+                self._diagnostics.error(
+                    "DECK_ARRAY_ELEMENT", f"{label}: {match.group(0)}: {exc}; left as written"
+                )
+                return match.group(0)
+            number = float(element.value)
+            return f"({number!r})" if number < 0 else repr(number)
+
+        # Innermost first, so an index may itself be an element.
+        for _ in range(_MAX_ELEMENT_NESTING):
+            replaced = map_outside_strings(expr, lambda s: _ARRAY_ELEMENT_RE.sub(value, s))
+            if replaced == expr:
+                break
+            expr = replaced
+        return expr
 
     @staticmethod
     def _split_by_type_header(text: str, default: str = "REAL") -> list[tuple[str, str]]:

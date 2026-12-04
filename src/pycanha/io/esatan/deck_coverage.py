@@ -406,10 +406,19 @@ _ROWS: tuple[Row, ...] = (
     ),
     Row(
         "array element in an expression, KVEC(2)",
+        "$CONSTANTS, $NODES, $CONDUCTORS",
+        "supported",
+        note=(
+            "by value, the array as written; an INTEGER array's element divides as an "
+            "integer (IARR(3) / 2 * 1.0 is 2.0)"
+        ),
+    ),
+    Row(
+        "array element out of bounds or undefined",
         "$NODES, $CONDUCTORS",
         "dropped",
-        "DECK_FORMULA_NOT_BUILT",
-        "no formula is attached",
+        "DECK_ARRAY_ELEMENT",
+        "left as written, so the expression gets no formula",
     ),
     # -- operations blocks
     Row("$EVENTS", "$EVENTS", "dropped", "DECK_BLOCK_NOT_APPLIED", "stored as text"),

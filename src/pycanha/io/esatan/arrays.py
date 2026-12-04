@@ -53,6 +53,32 @@ class DeckArray:
     length: int
     values: tuple[float | int | str, ...]
 
+    def element(self, indices: tuple[int, ...]) -> float | int | str | None:
+        """The element at 1-based ``indices``, or ``None`` when it is undefined.
+
+        A single index addresses the array as one-dimensional storage, as
+        Fortran does with a whole array; otherwise there must be one index per
+        dimension, each within it.
+        """
+        if len(indices) == 1:
+            flat = indices[0] - 1
+            if not 0 <= flat < self.length:
+                msg = f"{self.name}({indices[0]}) is outside the array (1..{self.length})"
+                raise ArrayDefinitionError(msg)
+        else:
+            if len(indices) != len(self.dims):
+                msg = f"{self.name}: {len(indices)} indices for {len(self.dims)} dimensions"
+                raise ArrayDefinitionError(msg)
+            flat = 0
+            stride = 1
+            for index, dim in zip(indices, self.dims, strict=True):
+                if not 1 <= index <= dim:
+                    msg = f"{self.name}{indices}: index {index} is outside 1..{dim}"
+                    raise ArrayDefinitionError(msg)
+                flat += (index - 1) * stride
+                stride *= dim
+        return self.values[flat] if flat < len(self.values) else None
+
     def as_array(self) -> np.ndarray:
         """The array as numpy: shape ``reversed(dims)``, so ``a[j-1, i-1]`` is ``NAME(i, j)``.
 

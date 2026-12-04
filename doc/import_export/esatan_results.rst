@@ -117,7 +117,10 @@ on ``reader.arrays`` as a numpy array, ``NAME(i, j)`` being
 ``arrays[NAME][j-1, i-1]``. The numeric two-dimensional ones of x, y rows are
 also registered as lookup tables on ``model.tmm.thermal_data.tables``. A
 ``/DEFERRED/`` array, whose values are in the analysis case definition file,
-and a definition that cannot be read are reported as errors.
+and a definition that cannot be read are reported as errors. An element of a
+numeric array in an expression, ``KVEC(2)`` or ``CX(1, N)``, takes its value,
+the array as written; an element of an ``INTEGER`` array is an integer, so
+``IARR(3) / 2 * 1.0`` is 2.0 when ``IARR(3)`` is 5, as in ESATAN-TMS.
 
 A line whose first non-blank character is ``$`` holds a keyword, as in
 ESATAN-TMS. A model may hold several ``$CONSTANTS`` and ``$ARRAYS`` blocks: each

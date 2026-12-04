@@ -287,6 +287,9 @@ EXAMPLES: dict[str, Example] = {
         _KVEC_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = KVEC(2);\n",
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(2.0),
     ),
+    "array element out of bounds or undefined": Example(
+        _KVEC_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = KVEC(7);\n"
+    ),
     "$EVENTS": Example(_TWO_NODES + "$EVENTS\n$TIMESTEP\nE1 = 10.0;\n"),
     "$INITIAL": Example(
         _TWO_NODES + "$INITIAL\n      QI1 = 5.0\n",
