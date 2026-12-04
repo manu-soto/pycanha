@@ -1065,6 +1065,19 @@ def test_define_geometry_attributes_spells_its_attributes_without_a_side(
     assert list(mesh.side2_color.rgb) == list(pcc.gmm.Color.get_rgb_from_color_palette("RED"))
 
 
+def test_define_geometry_attributes_spells_the_mesh_its_own_way(tmp_path: Path) -> None:
+    """It writes ``mesh_type1`` / ``mesh_positions1`` where a shell writes ``meshType1``."""
+    model, diagnostics = build(
+        tmp_path,
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase = 1);\n"
+        "REAL cuts[2] = {0.25, 0.5};\n"
+        'DEFINE_GEOMETRY_ATTRIBUTES(geometry = P, mesh_type1 = "positions", '
+        "mesh_positions1 = cuts);",
+    )
+    assert list(model.get_item("P").thermal_mesh.dir1_mesh) == pytest.approx([0, 0.25, 0.5, 1])
+    assert not diagnostics.codes()
+
+
 def test_define_geometry_attributes_with_a_face_selection_is_skipped(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path,

@@ -2911,10 +2911,15 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
     """DEFINE_GEOMETRY_ATTRIBUTES with its side-less attributes spelled per side.
 
     The statement writes ``optical = X`` for the surfaces it selects where a
-    primitive writes ``opt1`` / ``opt2``; respelling it once here lets the one
-    attribute path serve both.
+    primitive writes ``opt1`` / ``opt2``, and ``mesh_type1`` /
+    ``mesh_positions1`` where a primitive writes ``meshtype1`` /
+    ``meshpositions1``; respelling it once here lets the one attribute path
+    serve both.
     """
-    args = dict(call.args)
+    args = {
+        key.replace("mesh_type", "meshtype").replace("mesh_positions", "meshpositions"): expr
+        for key, expr in call.args.items()
+    }
     for key, prefix in _SIDELESS_ATTRIBUTES.items():
         expr = args.pop(key, None)
         if expr is None:
