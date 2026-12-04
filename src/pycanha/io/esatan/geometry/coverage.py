@@ -245,9 +245,26 @@ _INVENTORY: Mapping[str, _Entry] = {
         "statement", "evaluated eagerly; trigonometry in degrees", status="supported"
     ),
     "dynamic re-binding": _Entry(
-        "statement", "values are frozen at first use, and it is reported", status="dropped"
+        "statement",
+        "values are frozen at first use; a REAL or POINT a shell used, changed later, is reported",
+        status="dropped",
     ),
-    "INCLUDE": _Entry("statement", "spliced, keeping per-file line numbers", status="supported"),
+    "INCLUDE": _Entry(
+        "statement",
+        "spliced, keeping per-file line numbers; inside a construct, read with its branch",
+        status="supported",
+    ),
+    "IF / SWITCH": _Entry(
+        "statement",
+        "run as the source format runs them; a malformed one is refused",
+        status="supported",
+    ),
+    "FOR / WHILE / REPEAT": _Entry(
+        "statement", "run until the test ends them, up to an iteration limit", status="supported"
+    ),
+    "DELETE": _Entry(
+        "statement", "the name is free again; a geometry leaves the model", status="supported"
+    ),
     "DEFINE (substitution)": _Entry("statement", status="unsupported"),
     "DEFINE_GEOMETRY_ATTRIBUTES": _Entry(
         "statement",
@@ -364,6 +381,9 @@ _PATTERNS: Mapping[str, str] = {
     "expressions and functions": r"=\s*(TAN|SQRT|SIN|COS)\s*\(",
     "dotted attribute assignment": r"^\w+\.\w+\s*=",
     "REMOVE_FACE / RESTORE_FACES": r"REMOVE_FACE\s*\(",
+    "IF / SWITCH": r"^\s*(IF|SWITCH)\s*\(",
+    "FOR / WHILE / REPEAT": r"^\s*(FOR\s*\(|WHILE\s*\(|REPEAT\b)",
+    "DELETE": r"^\s*DELETE\s+\w",
     "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": (
         r"\b(TOTAL_AREA_HEAT_LOAD|TOTAL_VOLUME_HEAT_LOAD|HEAT_LOAD_PER_\w+|TEMPERATURE"
         r"|INITIAL_TEMPERATURE)\s*\("

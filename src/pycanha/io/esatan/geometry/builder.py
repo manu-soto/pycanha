@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pycanha_core as pcc
@@ -44,6 +44,7 @@ from ..includes import IncludeResolver
 from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
 from ..lang.evaluate import EvaluationError, as_int, as_vector, evaluate
+from ..lang.interpreter import Interpreter
 from ..lang.parser import INCLUDE_SUFFIXES as _INCLUDE_SUFFIXES
 from ..lang.parser import parse_file
 from .deferred import (
@@ -106,6 +107,9 @@ _BULK_FIELDS = {"density": 0, "sp_heat": 1, "cond": 2}
 
 #: Declaration keywords whose value is a plain number, string or point.
 _VALUE_KINDS = frozenset({"REAL", "INTEGER", "LOGICAL", "STRING", "POINT", "COORDINATE"})
+
+#: The variable kinds a shell keeps a reference to and follows when they change.
+_FOLLOWED_KINDS = frozenset({"REAL", "POINT"})
 
 #: Statements that transform an already-built object rather than creating one.
 _TRANSFORMS = frozenset({"ROTATE", "TRANSLATE"})
@@ -270,15 +274,16 @@ class _Builder:
         #: that last named it with the node's place among that sum's shapes.
         self._nodes: dict[str, ModelNode] = {}
         self._node_owners: dict[str, tuple[str, int]] = {}
+        #: The variables a shell was built from (see _store_value).
+        self._shell_inputs: set[str] = set()
 
     # -- entry point -------------------------------------------------------
 
     def run(self, parsed: ast.ModelFile, *, number_automatically: bool = True) -> None:
         """Interpret every statement, then attach whatever ended up at the top."""
-        for statement in parsed.statements:
-            # Diagnostics name the file each statement comes from.
-            self.diagnostics.current_source = statement.source or None
-            self._statement(statement)
+        # The interpreter runs the control flow and hands every other statement
+        # to `execute`; diagnostics name the file each statement comes from.
+        Interpreter(self, self.diagnostics, prefix="ERG").run(parsed.statements)
         self.diagnostics.current_source = None
         self._number_automatically(self._attach_roots(parsed.name), apply=number_automatically)
         self._attach_nodes(parsed.name)
@@ -531,6 +536,14 @@ class _Builder:
 
     # -- statement dispatch ------------------------------------------------
 
+    def execute(self, statement: ast.Statement) -> None:
+        """Apply one statement that is not control flow (:class:`Executor`)."""
+        self._statement(statement)
+
+    def value(self, expr: ast.Expr, line: int, *, quiet: bool = False) -> Value | None:
+        """Evaluate a test or a loop's inputs for the interpreter (:class:`Executor`)."""
+        return self._evaluate(expr, line, quiet=quiet)
+
     def _statement(self, statement: ast.Statement) -> None:
         if isinstance(statement, ast.Declaration):
             self._declaration(statement)
@@ -538,6 +551,9 @@ class _Builder:
             self._assignment(statement)
         elif isinstance(statement, ast.CallStmt):
             self._call_statement(statement)
+        elif isinstance(statement, ast.Delete):
+            for name in statement.names:
+                self._delete(name, statement.line)
         elif isinstance(statement, ast.Include):
             # parse_file already spliced the included statements in.
             pass
@@ -606,7 +622,8 @@ class _Builder:
             self._defer_group(name, value)
         elif isinstance(value, ast.Call):
             self._assign_call(name, value, statement.line)
-        elif isinstance(value, ast.BinOp) and value.op in "+-":
+        elif isinstance(value, ast.BinOp) and value.op in "+-" and kind not in _VALUE_KINDS:
+            # A sum given to a number or a point is arithmetic, not a combination.
             self._assign_composition(name, value, statement.line)
         elif isinstance(value, ast.Ref) and value.name in self.geometries:
             # `MODEL = X;` and other plain aliases name an existing object
@@ -659,12 +676,9 @@ class _Builder:
 
     def _assign_call(self, name: str, call: ast.Call, line: int) -> None:
         function = call.name.upper()
-        if function in PRIMITIVES:
-            self._build_item(name, call, line)
-        elif function in BOXES:
-            self._build_box(name, call, line)
-        elif function in PRISMS:
-            self._build_prism(name, call, line)
+        if function in PRIMITIVES or function in BOXES or function in PRISMS:
+            self._shell_inputs.update(_names_read(call))
+            self._build_shell(function, name, call, line)
         elif function == "SHELL_HALF_SPACE":
             self._half_space(name, call, line)
         elif function in UNSUPPORTED_PRIMITIVES:
@@ -697,6 +711,15 @@ class _Builder:
             )
         else:
             self._store_value(name, call, line)
+
+    def _build_shell(self, function: str, name: str, call: ast.Call, line: int) -> None:
+        """A shell primitive, a box or a prism, by the table that names it."""
+        if function in PRIMITIVES:
+            self._build_item(name, call, line)
+        elif function in BOXES:
+            self._build_box(name, call, line)
+        else:
+            self._build_prism(name, call, line)
 
     def _defer_construct(self, name: str, call: ast.Call, line: int) -> None:
         """Keep a non-geometric node or a solid as a record."""
@@ -1020,6 +1043,41 @@ class _Builder:
                         self.consumed.discard(known_name)
                         self._released.add(known_name)
 
+    def _delete(self, name: str, line: int) -> None:
+        """``DELETE name;``: the symbol is gone, and its name free to declare again.
+
+        A geometry leaves the model as with DELETE_GEOMETRY; one that is part
+        of the hierarchy keeps its name, unassigned, as the language does.  A
+        material already given to a shell stays on it.
+        """
+        if name in self.geometries:
+            in_hierarchy = name in self.consumed
+            reference = ast.Ref((name,), line=line, source=self.diagnostics.current_source or "")
+            self._delete_geometry(ast.Call("DELETE", {"geometry": reference}, line=line))
+            if not in_hierarchy and name not in self.geometries:
+                self.declared.pop(name, None)
+            return
+        tables: tuple[dict[str, Any], ...] = (
+            self.declared,
+            self.variables,
+            self.arrays,
+            self.unassigned,
+            self.bulks,
+            self.bulk_values,
+            self.opticals,
+            self._optical_rows,
+        )
+        if not any(name in table for table in tables):
+            self.diagnostics.warning(
+                "ERG_DELETE_TARGET",
+                f"DELETE names a symbol that does not exist ('{name}')",
+                line=line,
+            )
+            return
+        for table in tables:
+            table.pop(name, None)
+        self.multi_dim.discard(name)
+
     def _rename(self, call: ast.Call) -> None:
         """``RENAME(old_name = "X", new_name = "Y")``, and the older
         ``RENAME_GEOMETRY(geometry = X, new_name = "Y")``.
@@ -1278,10 +1336,15 @@ class _Builder:
         value = self._evaluate(expr, line)
         if value is None:
             return
-        if name in self.variables and self.variables[name] != value:
-            # The source format keeps the *reference*, not the number: a surface
-            # given `semi_ang = S` follows S wherever it goes, so redefining a
-            # variable changes every surface already written in terms of it.
+        if (
+            name in self._shell_inputs
+            and self.declared.get(name) in _FOLLOWED_KINDS
+            and self.variables.get(name, value) != value
+        ):
+            # The source format keeps the *reference* of a REAL or a POINT: a
+            # surface given `semi_ang = S` follows S wherever it goes, so
+            # redefining it changes every surface already written in terms of
+            # it.  An INTEGER (a node number, a loop counter) is not followed.
             # This reader evaluates where it reads, which is the one place the
             # two disagree, and a redefinition is where that shows -- so it is
             # reported with the value that would have been used instead.
@@ -2799,6 +2862,27 @@ def _numbers(value: object) -> list[float]:
     if not isinstance(value, tuple):
         return []
     return [float(item) for item in value if isinstance(item, int | float)]
+
+
+def _names_read(call: ast.Call) -> set[str]:
+    """The plain names a call's arguments read, except inside ``EVAL``, which freezes them."""
+    names: set[str] = set()
+    pending: list[ast.Expr] = [*call.args.values(), *call.positional]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.Ref):
+            names.add(current.name)
+        elif isinstance(current, ast.Index):
+            pending.extend((current.target, *current.indices))
+        elif isinstance(current, ast.Vector | ast.Array):
+            pending.extend(current.items)
+        elif isinstance(current, ast.BinOp):
+            pending.extend((current.left, current.right))
+        elif isinstance(current, ast.UnaryOp):
+            pending.append(current.operand)
+        elif isinstance(current, ast.Call) and current.name.upper() != "EVAL":
+            pending.extend((*current.args.values(), *current.positional))
+    return names
 
 
 def _iter_indices(expr: ast.Expr) -> Iterable[ast.Index]:
