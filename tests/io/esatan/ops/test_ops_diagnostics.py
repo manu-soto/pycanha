@@ -6,9 +6,42 @@ import pytest
 
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
-from pycanha.io.esatan.ops import OpsUnsupportedError, ir, parse_block
+from pycanha.io.esatan.ops import Interpreter, OpsUnsupportedError, ir, parse_block
 
-from .blocks import fixed_form, parse
+from .blocks import Constants, fixed_form, parse
+
+
+def _lenient(model: Constants, *lines: str) -> DiagnosticCollector:
+    diagnostics = DiagnosticCollector()
+    Interpreter(model, diagnostics=diagnostics).run(parse_block(fixed_form(*lines)))
+    return diagnostics
+
+
+def test_a_refused_statement_is_reported_once_and_skipped() -> None:
+    m = Constants(X=0.0, Y=0.0)
+    block = parse_block(fixed_form("READ(5, *) X", "Y = 2"))
+    diagnostics = DiagnosticCollector()
+    interpreter = Interpreter(m, diagnostics=diagnostics)
+    interpreter.run(block)
+    interpreter.run(block)
+    assert m["Y"] == 2.0
+    (refusal,) = diagnostics.items
+    assert (refusal.code, refusal.line) == ("OPS_UNSUPPORTED", 1)
+    assert "READ" in refusal.message
+
+
+def test_a_refused_specification_skips_the_block() -> None:
+    m = Constants(X=0.0)
+    diagnostics = _lenient(m, "COMMON /B/ Z", "X = 3")
+    assert m["X"] == 0.0
+    assert diagnostics.codes() == {"OPS_UNSUPPORTED"}
+
+
+def test_a_strict_collector_raises_when_run() -> None:
+    with pytest.raises(OpsUnsupportedError):
+        Interpreter(Constants(), diagnostics=DiagnosticCollector(strict=True)).run(
+            parse_block(fixed_form("READ(5, *) X"))
+        )
 
 
 def test_parse_reports_refused_statements() -> None:
