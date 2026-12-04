@@ -63,6 +63,16 @@ def sanitise_d_notation(text: str) -> str:
     return _FORTRAN_D_NUMBER_RE.sub(r"\1e\2", text)
 
 
+#: A character string of a data block: '...' (a doubled quote inside) or "...".
+STRING_RE = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"")
+
+
+def map_outside_strings(text: str, rewrite: Callable[[str], str]) -> str:
+    """``text`` with ``rewrite`` applied to every stretch outside its character strings."""
+    parts = re.split(f"({STRING_RE.pattern})", text)
+    return "".join(rewrite(part) if i % 2 == 0 else part for i, part in enumerate(parts))
+
+
 def comment_start(line: str) -> int:
     """Index of the ``#`` that starts an ESATAN comment on ``line``, or -1.
 

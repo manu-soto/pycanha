@@ -138,7 +138,7 @@ _ROWS: tuple[Row, ...] = (
         "an obsolete block, skipped with a warning as ESATAN-TMS does",
     ),
     Row(
-        "$CONDUCTORS before $NODES",
+        "$CONDUCTORS or $ALIAS before $NODES",
         "any",
         "lossy",
         "DECK_BLOCK_ORDER",
@@ -172,13 +172,18 @@ _ROWS: tuple[Row, ...] = (
         note="every block is read, in order, from its own start",
     ),
     Row(
-        "repeated $LOCALS, $NODES, $CONDUCTORS or $EVENTS block",
+        "repeated $LOCALS, $NODES, $ALIAS, $CONDUCTORS or $EVENTS block",
         "any",
         "dropped",
         "DECK_REPEATED_BLOCK",
         "ESATAN-TMS refuses it; the last one is read, the others dropped",
     ),
-    Row("$ALIAS", "$ALIAS", "dropped", "DECK_BLOCK_NOT_READ", "the block is skipped"),
+    Row(
+        "$ALIAS",
+        "$ALIAS",
+        "supported",
+        note="names for node numbers in conductor pairs and entity references, T:name",
+    ),
     # -- data-block arithmetic
     Row(
         "arithmetic of literals, 1 / 2 * 10.0",

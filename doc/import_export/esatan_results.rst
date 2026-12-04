@@ -105,8 +105,9 @@ effort basis and never change the model.
    reader = ESATANReader(model)
    reader.parse_analysis_file("model.d")
 
-``$LOCALS``, ``$CONSTANTS``, ``$ARRAYS``, ``$NODES`` and ``$CONDUCTORS`` are
-processed in that fixed order, whatever order the file uses. Node and conductor
+``$LOCALS``, ``$CONSTANTS``, ``$ARRAYS``, ``$ALIAS``, ``$NODES`` and
+``$CONDUCTORS`` are processed in that fixed order, whatever order the file
+uses. Node and conductor
 values that are expressions instead of numbers become parameters and formulas,
 attached once the whole network exists. ``$ARRAYS`` are also registered as
 lookup tables on ``model.tmm.thermal_data.tables``.
@@ -121,6 +122,11 @@ of another block. One-line ``FUNCTION`` definitions in a data block are reported
 and removed. In a data block only ``#`` starts a comment: ``C = 1.0`` in column
 1 is data, and a Fortran comment line (``C`` or ``!`` and a blank in column 1)
 is skipped with a warning. The title block is kept on ``reader.title``.
+
+The names of ``$ALIAS`` (``probe = D103;``) stand for their node numbers in the
+node pairs of conductors, ``GL(5, probe)``, and in entity references,
+``T:probe``, of ``$NODES`` and ``$CONDUCTORS``; character strings are left
+alone (``reader.aliases``).
 
 ``$EVENTS``, ``$SUBROUTINES``, ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1``,
 ``$VARIABLES2`` and ``$OUTPUTS`` are translated to Python.

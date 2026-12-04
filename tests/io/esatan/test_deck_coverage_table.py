@@ -111,7 +111,7 @@ EXAMPLES: dict[str, Example] = {
     ),
     "$FLUID, $USER_... keywords": Example(_TWO_NODES + "$USER_LIBRARY\n"),
     "$PARAMETERS": Example(_TWO_NODES + "$PARAMETERS\nOLD = 1.0;\n"),
-    "$CONDUCTORS before $NODES": Example(
+    "$CONDUCTORS or $ALIAS before $NODES": Example(
         "$CONDUCTORS\nGL(1, 2) = 1.5;\n" + _TWO_NODES,
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.5),
     ),
@@ -145,14 +145,14 @@ EXAMPLES: dict[str, Example] = {
             and _array(r, "CB") is not None
         ),
     ),
-    "repeated $LOCALS, $NODES, $CONDUCTORS or $EVENTS block": Example(
+    "repeated $LOCALS, $NODES, $ALIAS, $CONDUCTORS or $EVENTS block": Example(
         _TWO_NODES + "$NODES\nD3 = 'c', T = 1.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.num_nodes == 3,
     ),
     "$ALIAS": Example(
         "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\nD2 = 'b', T = 30.0;\n"
         "$ALIAS\nPROBE = D2;\n$CONDUCTORS\nGL(1, PROBE) = 1.5;\n",
-        probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.5),
+        probe=lambda tm, r: _gl(tm, 1, 2) == pytest.approx(1.5) and r.aliases == {"PROBE": 2},
     ),
     "arithmetic of literals, 1 / 2 * 10.0": Example(
         "$NODES\nD1 = 'a', T = 20.0, C = 1.0, QI = 1 / 2 * 10.0;\n",

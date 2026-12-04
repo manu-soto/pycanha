@@ -20,8 +20,10 @@ from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.expressions import SafeEvalError, safe_arithmetic
 from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
 from pycanha.io.esatan.preprocessor import (
+    STRING_RE,
     esatan_float,
     expand_includes,
+    map_outside_strings,
     sanitise_d_notation,
     strip_data_comments,
 )
@@ -89,6 +91,7 @@ def _tmd_node_columns(analysis_group: Any) -> dict[str, int]:
 _BLOCK_KEYWORDS: Final[tuple[str, ...]] = (
     "$LOCALS",
     "$NODES",
+    "$ALIAS",
     "$CONDUCTORS",
     "$CONSTANTS",
     "$ARRAYS",
@@ -102,7 +105,7 @@ _BLOCK_KEYWORDS: Final[tuple[str, ...]] = (
 )
 
 _DATA_BLOCKS: Final[frozenset[str]] = frozenset(
-    {"$LOCALS", "$NODES", "$CONDUCTORS", "$CONSTANTS", "$ARRAYS"}
+    {"$LOCALS", "$NODES", "$ALIAS", "$CONDUCTORS", "$CONSTANTS", "$ARRAYS"}
 )
 # Blocks a model may hold several of: $CONSTANTS and $ARRAYS (ESATAN User
 # Manual, data format rules), each read from its own start, and the
@@ -123,8 +126,16 @@ _REPEATABLE_BLOCKS: Final[frozenset[str]] = frozenset(
 _SECTION_KEYWORDS: Final[frozenset[str]] = frozenset(
     {"$REAL", "$INTEGER", "$CHARACTER", "$TABLE", "$CONTROL", "$TIMESTEP", "$OUTPUT"}
 )
-# Blocks of an analysis file this reader does not read yet.
-_UNREAD_BLOCKS: Final[frozenset[str]] = frozenset({"$ALIAS"})
+# An alias definition: ``name = D|F n``.
+_ALIAS_DEF_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*([DF])\s*(\d+)\s*$")
+# A conductor's node pair, in a definition or a reference.
+_CONDUCTOR_PAIR_RE = re.compile(
+    r"\b(GL|GR|GF|GV|GP|M)(\s*\(\s*)([A-Za-z0-9_]+)(\s*,\s*)([A-Za-z0-9_]+)(\s*[,)])"
+)
+# A node entity referenced through an alias: ``T:probe``.
+_ALIAS_ENTITY_RE = re.compile(r"\b([A-Z]{1,3})\s*:\s*([A-Za-z][A-Za-z0-9_]*)\b")
+# The node entities an alias may stand in for.
+_ALIAS_ENTITIES: Final[frozenset[str]] = frozenset({*ESATAN_NODE_ATTRS, "QAI", "QEI", "QSI"})
 # An obsolete block ESATAN-TMS still accepts with a warning.
 _OBSOLETE_BLOCKS: Final[frozenset[str]] = frozenset({"$PARAMETERS"})
 # Keywords of the other inputs of ESATAN-TMS: global and fluid-property files.
@@ -328,6 +339,8 @@ class ESATANReader:
         # Best-effort Python translation of the imperative blocks, keyed by
         # block keyword (e.g. "$INITIAL"); emitted to <basename>.py on request.
         self._translated_blocks: dict[str, list[str]] = {}
+        # $ALIAS: node names usable wherever a node number is.
+        self._aliases: dict[str, int] = {}
         # Fluid nodes met in $NODES: not in the model, so neither are the
         # conductors that reach them.
         self._fluid_nodes: set[int] = set()
@@ -366,6 +379,11 @@ class ESATANReader:
         entries on ``tm.thermal_data.tables``.
         """
         return dict(self._arrays)
+
+    @property
+    def aliases(self) -> dict[str, int]:
+        """Node aliases of the ``$ALIAS`` block: name -> node number."""
+        return dict(self._aliases)
 
     @property
     def title(self) -> str:
@@ -696,6 +714,9 @@ class ESATANReader:
             self.parse_constants(part)
         for part in parts.get("$ARRAYS", []):
             self.parse_arrays(part)
+        # $ALIAS before $NODES: the aliases are read wherever a node number is.
+        if "$ALIAS" in parts:
+            self.parse_alias(parts["$ALIAS"][-1])
         if "$NODES" in parts:
             self.parse_nodes(parts["$NODES"][-1])
         if "$CONDUCTORS" in parts:
@@ -758,10 +779,6 @@ class ESATANReader:
             self._diagnostics.warning(
                 "DECK_OBSOLETE_BLOCK", f"{line!r}: an obsolete block; its content is skipped"
             )
-        elif keyword in _UNREAD_BLOCKS:
-            self._diagnostics.error(
-                "DECK_BLOCK_NOT_READ", f"{line!r}: this block is not read yet; skipped"
-            )
         elif keyword in _FOREIGN_KEYWORDS:
             self._diagnostics.error(
                 "DECK_FOREIGN_KEYWORD",
@@ -775,16 +792,15 @@ class ESATANReader:
         return False
 
     def _check_block_order(self, keywords: list[str]) -> None:
-        """Report a $CONDUCTORS before $NODES, which ESATAN-TMS refuses."""
-        if (
-            "$CONDUCTORS" in keywords
-            and "$NODES" in keywords
-            and keywords.index("$CONDUCTORS") < keywords.index("$NODES")
-        ):
-            self._diagnostics.error(
-                "DECK_BLOCK_ORDER",
-                "$CONDUCTORS comes before $NODES, which ESATAN-TMS refuses; both are read",
-            )
+        """Report a $CONDUCTORS or $ALIAS before $NODES, which ESATAN-TMS refuses."""
+        if "$NODES" not in keywords:
+            return
+        for block in ("$ALIAS", "$CONDUCTORS"):
+            if block in keywords and keywords.index(block) < keywords.index("$NODES"):
+                self._diagnostics.error(
+                    "DECK_BLOCK_ORDER",
+                    f"{block} comes before $NODES, which ESATAN-TMS refuses; both are read",
+                )
 
     def _without_line_options(self, keyword: str, block_text: str) -> str:
         """``block_text`` without the options written on its keyword's line.
@@ -941,9 +957,61 @@ class ESATANReader:
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
         text = self._drop_functions(_apply_substitutions(text, substitutions))
+        text = self._resolve_aliases(text)
 
         for definition in _split_top_level(text, ";"):
             self._parse_one_node(definition)
+
+    def parse_alias(self, text: str, subs: dict[str, str] | None = None) -> dict[str, int]:
+        """Parse an ``$ALIAS`` block: ``name = D|F n;`` definitions.
+
+        An alias stands for its node number in the node pairs of conductors
+        (``GL(5, probe)``) and in node entity references (``T:probe``) of the
+        ``$NODES`` and ``$CONDUCTORS`` blocks.  Returns every alias known so far.
+        """
+        text = self._strip_comments(text)
+        text = _apply_substitutions(text, self._effective_subs(subs))
+        for definition in _split_top_level(text, ";"):
+            match = _ALIAS_DEF_RE.match(definition)
+            if match is None:
+                self._diagnostics.error(
+                    "DECK_ALIAS_NOT_READ", f"$ALIAS: cannot read {definition!r} as 'name = D|F n'"
+                )
+                continue
+            self._aliases[match.group(1)] = int(match.group(3))
+        return dict(self._aliases)
+
+    def _resolve_aliases(self, text: str) -> str:
+        """``text`` with every alias in a node pair or entity reference made a number.
+
+        Character strings (node labels) are left alone.
+        """
+        if not self._aliases:
+            return text
+        aliases = self._aliases
+
+        def pair(match: re.Match[str]) -> str:
+            first, second = match.group(3), match.group(5)
+            return "".join(
+                (
+                    match.group(1),
+                    match.group(2),
+                    str(aliases.get(first, first)),
+                    match.group(4),
+                    str(aliases.get(second, second)),
+                    match.group(6),
+                )
+            )
+
+        def entity(match: re.Match[str]) -> str:
+            name, alias = match.group(1), match.group(2)
+            if alias in aliases and name in _ALIAS_ENTITIES:
+                return f"{name}{aliases[alias]}"
+            return match.group(0)
+
+        return map_outside_strings(
+            text, lambda code: _ALIAS_ENTITY_RE.sub(entity, _CONDUCTOR_PAIR_RE.sub(pair, code))
+        )
 
     def parse_conductors(
         self,
@@ -968,6 +1036,7 @@ class ESATANReader:
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
         text = self._drop_functions(_apply_substitutions(text, substitutions))
+        text = self._resolve_aliases(text)
 
         self._parallel_counts = {}
         for definition in _split_top_level(text, ";"):
@@ -1480,7 +1549,7 @@ class ESATANReader:
 
 def _without_strings(text: str) -> str:
     """``text`` with the content of its quoted strings removed."""
-    return re.sub(r"'[^']*'|\"[^\"]*\"", "''", text)
+    return STRING_RE.sub("''", text)
 
 
 def _node_entity_assignments(
