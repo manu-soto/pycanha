@@ -15,6 +15,14 @@ DerivativeParameterRegistry = pcc.parameters.DerivativeParameterRegistry
 Formula = pcc.parameters.Formula
 FormulaDependencies = pcc.parameters.FormulaDependencies
 FormulaKind = pcc.parameters.FormulaKind
+Origin = pcc.parameters.Origin
+
+# What a generator (a reader, the conduction builder, the orbit loads) hands
+# to Formulas.add_generated_formulas and what it reports back.
+FailedFormula = pcc.parameters.FailedFormula
+FormulaTemplate = pcc.parameters.FormulaTemplate
+GeneratedFormula = pcc.parameters.GeneratedFormula
+GenerationReport = pcc.parameters.GenerationReport
 
 # These add nothing on top of the pycanha-core versions, so they are
 # re-exported rather than subclassed, like Formula above: an object handed back

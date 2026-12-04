@@ -9,13 +9,18 @@ if TYPE_CHECKING:
         CallableFormula,
         DerivativeParameterRegistry,
         ExpressionFormula,
+        FailedFormula,
         Formula,
         FormulaDependencies,
         FormulaKind,
+        FormulaTemplate,
         GeneralFormula,
+        GeneratedFormula,
+        GenerationReport,
+        Origin,
     )
     from .formulas import Formulas
-    from .parameters import Parameters, Table
+    from .parameters import Parameters, Table, TableGeneration, TableRange
 
 __all__ = [
     "CallableFormula",
@@ -23,13 +28,20 @@ __all__ = [
     "Entity",
     "EntityType",
     "ExpressionFormula",
+    "FailedFormula",
     "Formula",
     "FormulaDependencies",
     "FormulaKind",
+    "FormulaTemplate",
     "Formulas",
     "GeneralFormula",
+    "GeneratedFormula",
+    "GenerationReport",
+    "Origin",
     "Parameters",
     "Table",
+    "TableGeneration",
+    "TableRange",
 ]
 
 
@@ -49,13 +61,20 @@ def __getattr__(name: str) -> Any:
         "Entity": (".entity", "Entity"),
         "EntityType": (".entity", "EntityType"),
         "ExpressionFormula": (".formula", "ExpressionFormula"),
+        "FailedFormula": (".formula", "FailedFormula"),
         "Formula": (".formula", "Formula"),
         "FormulaDependencies": (".formula", "FormulaDependencies"),
         "FormulaKind": (".formula", "FormulaKind"),
+        "FormulaTemplate": (".formula", "FormulaTemplate"),
         "Formulas": (".formulas", "Formulas"),
         "GeneralFormula": (".formula", "GeneralFormula"),
+        "GeneratedFormula": (".formula", "GeneratedFormula"),
+        "GenerationReport": (".formula", "GenerationReport"),
+        "Origin": (".formula", "Origin"),
         "Parameters": (".parameters", "Parameters"),
         "Table": (".parameters", "Table"),
+        "TableGeneration": (".parameters", "TableGeneration"),
+        "TableRange": (".parameters", "TableRange"),
     }
 
     if name in _REMOVED:

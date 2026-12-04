@@ -147,6 +147,15 @@ class Formulas(pcc.parameters.Formulas):
             self.keep_general_formulas_last()
         return moved
 
+    def add_formulas(self, *args: Any, **kwargs: Any) -> None:
+        super().add_formulas(*args, **kwargs)
+        self.keep_general_formulas_last()
+
+    def add_generated_formulas(self, *args: Any, **kwargs: Any) -> pcc.parameters.GenerationReport:
+        report = super().add_generated_formulas(*args, **kwargs)
+        self.keep_general_formulas_last()
+        return report
+
     def remove_formula(self, entity: pcc.parameters.Entity | str) -> bool:
         removed = super().remove_formula(entity)
         if removed:

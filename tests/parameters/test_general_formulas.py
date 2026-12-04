@@ -1,5 +1,6 @@
 """General formulas: their place among the formulas, and the names of pycanha 0.24."""
 
+import numpy as np
 import pytest
 
 import pycanha as pc
@@ -43,6 +44,30 @@ def test_general_formulas_keep_their_order_at_the_end() -> None:
 
     order = [f.entity.string_representation() for f in tmm.formulas.formulas]
     assert order == ["C1", "GL(1,2)", "QI1", "QI2"]
+
+
+def test_general_formulas_stay_after_generated_formulas() -> None:
+    tmm = coupled_model()
+    tmm.add_node(3)
+    tmm.formulas.add_general_formula("QI1", update=ten_times_gl)
+    template = pc.parameters.FormulaTemplate("GL({a},{b})", "{g} * k")
+    tmm.add_conductive_coupling(2, 3, 1.0)
+    tmm.formulas.add_formulas(
+        template,
+        {"a": np.array([1, 2], dtype=np.int32), "b": np.array([2, 3], dtype=np.int32)},
+        {"g": np.array([1.0, 2.0])},
+    )
+    report = tmm.formulas.add_generated_formulas(
+        pc.parameters.Origin.ORBITAL_LOADS,
+        [pc.parameters.GeneratedFormula(tmm.entity("QI2"), "k")],
+    )
+    assert report.added == 1
+    tmm.parameters.set_parameter("k", 5.0)
+    tmm.formulas.apply_formulas()
+
+    order = [f.entity.string_representation() for f in tmm.formulas.formulas]
+    assert order[-1] == "QI1"
+    assert tmm.nodes.get_qi(1) == pytest.approx(50.0)
 
 
 def test_a_general_formula_at_its_place_in_the_insertion_order() -> None:
