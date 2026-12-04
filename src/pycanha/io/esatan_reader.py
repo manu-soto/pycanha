@@ -29,6 +29,7 @@ from pycanha.io.esatan.preprocessor import (
     strip_data_comments,
 )
 from pycanha.io.esatan.statement_translator import count_statements, translate_block
+from pycanha.io.esatan.units import UNITS, convert_designators, has_designators, to_celsius
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -231,6 +232,12 @@ _VFAC_CALL_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*\bCALL\s+VFAC\b", re.MULT
 _OPERATIONS_TABS_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bTABS\s*=", re.MULTILINE)
 # A node temperature read in an expression (``T12``), not part of a longer name.
 _NODE_T_REF_RE = re.compile(r"(?<![A-Za-z0-9_.:])T(\d+)\b")
+# ``TEMP = unit`` on the $MODEL line.
+_TEMP_OPTION_RE = re.compile(r"^TEMP\s*=\s*([A-Za-z])$", re.IGNORECASE)
+# A signed numeric literal and nothing else.
+_SIGNED_LITERAL_RE = re.compile(r"^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?$")
+# The TABS of a $CONTROL section (up to the next keyword).
+_CONTROL_TABS_RE = re.compile(r"^\s*\$CONTROL\b[^$]*?\bTABS\s*=", re.MULTILINE | re.IGNORECASE)
 # A name of :data:`control.DEFAULTS` read in an expression.
 _CONTROL_REF_RE = re.compile(r"\b(TABS|STEFAN)\b")
 _OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
@@ -367,6 +374,10 @@ class ESATANReader:
         # The D-node temperatures given by an expression: initial values,
         # computed once the nodes are read (ESATAN-TMS does not re-evaluate them).
         self._initial_temperature_exprs: list[tuple[int, str]] = []
+        # Unit of the literal temperatures of $NODES ($MODEL ..., TEMP = unit).
+        self._temperature_unit = "C"
+        # Whether a designator in a model with another TABS was reported.
+        self._designator_tabs_reported = False
 
     # --------------------------------------------------- public accessors
 
@@ -643,6 +654,7 @@ class ESATANReader:
         model_match = _MODEL_RE.search(sanitised)
         if model_match is not None:
             options = (model_match.group(2) or "").strip().lstrip(",").strip()
+            options = self._read_model_options(model_match.group(1), options)
             if options:
                 self._diagnostics.warning(
                     "DECK_MODEL_OPTION",
@@ -659,6 +671,7 @@ class ESATANReader:
         parts = self._split_into_blocks(body)
         self._block_texts = {keyword: "\n".join(texts) for keyword, texts in parts.items()}
         self._parse_data_blocks(parts)
+        self._check_designator_order(body)
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
@@ -688,6 +701,90 @@ class ESATANReader:
             emit_script(target, path.stem, self._translated_blocks)
         self._diagnostics.report()
         return self._diagnostics
+
+    def _read_model_options(self, model: str, options: str) -> str:
+        """Apply the ``$MODEL`` options the reader knows; return the others.
+
+        ``TEMP = unit`` sets the unit of the literal temperatures of ``$NODES``.
+        """
+        rest: list[str] = []
+        for option in (part.strip() for part in options.split(",")):
+            temp = _TEMP_OPTION_RE.match(option)
+            if temp is None:
+                if option:
+                    rest.append(option)
+                continue
+            unit = temp.group(1).upper()
+            if unit not in UNITS:
+                self._diagnostics.error(
+                    "DECK_TEMP_UNIT",
+                    f"$MODEL {model}: TEMP = {unit} is not a temperature unit (C, K, F, R); "
+                    "not applied",
+                )
+                continue
+            self._temperature_unit = unit
+        return ", ".join(rest)
+
+    def _convert_designators(
+        self, text: str, temperature_axes: dict[str, tuple[bool, bool]] | None = None
+    ) -> str:
+        """Convert the unit-designated literals of a data block to degrees Celsius."""
+        if not has_designators(text):
+            return text
+        self._report_designator_tabs()
+        errors: list[str] = []
+        text = convert_designators(text, errors, temperature_axes)
+        for error in errors:
+            self._diagnostics.error("DECK_DESIGNATOR_NOT_READ", f"{error}; left as written")
+        return text
+
+    def _report_designator_tabs(self) -> None:
+        """Warn, once, of a designated temperature in a model whose TABS is reset.
+
+        ESATAN-TMS converts it to degrees Celsius all the same, and the
+        model then reads that number in its own unit (300.0[K] is 26.85 K
+        with TABS = 0); the reader does the same.
+        """
+        if self._tabs == control.TABS or self._designator_tabs_reported:
+            return
+        self._designator_tabs_reported = True
+        self._diagnostics.warning(
+            "DECK_DESIGNATOR_WITH_TABS",
+            f"a designated temperature in a model with TABS = {self._tabs!r}: converted to "
+            "degrees Celsius and read in the model's unit, as ESATAN-TMS does",
+        )
+
+    def _check_designator_order(self, body: str) -> None:
+        """Report a TABS reset that follows a unit designator, which ESATAN-TMS refuses."""
+        if self._tabs == control.TABS:
+            return
+        text = _data_block_text(body)
+        reset = _CONTROL_TABS_RE.search(text)
+        if reset is not None and has_designators(text[: reset.start()]):
+            self._diagnostics.error(
+                "DECK_TABS_AFTER_DESIGNATOR",
+                "$CONTROL resets TABS after a unit designator is used, which ESATAN-TMS "
+                "refuses; the designated values are read in degrees Celsius",
+            )
+
+    def _literal_temperature(self, node_num: int, expr: str) -> float | None:
+        """A node's literal temperature in the unit of ``$MODEL ..., TEMP =``, in degC.
+
+        ``None`` without a ``TEMP`` option, or for an expression, which the
+        option does not concern.
+        """
+        if self._temperature_unit == "C":
+            return None
+        clean = sanitise_d_notation(expr).strip()
+        if _SIGNED_LITERAL_RE.match(clean) is None:
+            self._diagnostics.info(
+                "DECK_TEMP_OPTION_EXPRESSION",
+                f"T{node_num} = {clean!r}: TEMP = {self._temperature_unit} concerns literal "
+                "temperatures only; the expression is read in the model's unit",
+            )
+            return None
+        self._report_designator_tabs()
+        return to_celsius(esatan_float(clean.replace(" ", "")), self._temperature_unit)
 
     def _read_envelope(
         self, raw: str, sanitised: str, uncommented: str, model: re.Match[str]
@@ -940,7 +1037,8 @@ class ESATANReader:
         # (``INTEGER*N = 9;``) overrides its section's.
         sections = self._split_by_type_header(text)
         params = self._tmm.parameters
-        for type_name, section_text in sections:
+        for type_name, written in sections:
+            section_text = self._convert_designators(written)
             for match in _CONSTANT_DEF_RE.finditer(section_text):
                 kind = (match.group(1) or type_name).upper()
                 name = match.group(2)
@@ -1007,7 +1105,10 @@ class ESATANReader:
         """
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        temperature_axes: dict[str, tuple[bool, bool]] = {}
+        text = self._convert_designators(
+            _apply_substitutions(text, substitutions), temperature_axes
+        )
 
         if _TABLE_KEYWORD_RE.search(text):
             self._diagnostics.warning(
@@ -1041,7 +1142,7 @@ class ESATANReader:
                 )
                 continue
             self._arrays[name] = table
-            self._register_array_table(name, table)
+            self._register_array_table(name, table, temperature_axes.get(name, (False, False)))
 
         # 1-D-only arrays: reported and left out.
         for match in _ARRAY_1D_RE.finditer(text):
@@ -1050,8 +1151,15 @@ class ESATANReader:
                 f"$ARRAYS '{match.group(1)}': 1-D-only arrays are skipped in this phase",
             )
 
-    def _register_array_table(self, name: str, table: np.ndarray) -> None:
-        """Register a 2-D array as a LookupTableVec1D in ThermalData."""
+    def _register_array_table(
+        self, name: str, table: np.ndarray, temperatures: tuple[bool, bool] = (False, False)
+    ) -> None:
+        """Register a 2-D array as a LookupTableVec1D in ThermalData.
+
+        ``temperatures`` says whether its x and y values are temperatures (a
+        ``[K, .]`` designator): those are in kelvin in the table, as the
+        node temperatures are, while :attr:`arrays` keeps the file's unit.
+        """
         thermal_data = getattr(self._tmm, "thermal_data", None)
         if thermal_data is None:
             return
@@ -1059,9 +1167,12 @@ class ESATANReader:
         lookup_cls = getattr(pcc.tmm, "LookupTableVec1D", None)
         if tables_attr is None or lookup_cls is None:
             return
+        x_offset, y_offset = (
+            self._tabs if is_temperature else 0.0 for is_temperature in temperatures
+        )
         try:
-            x = np.ascontiguousarray(table[:, 0], dtype=float)
-            y = np.ascontiguousarray(table[:, 1:], dtype=float)
+            x = np.ascontiguousarray(table[:, 0] + x_offset, dtype=float)
+            y = np.ascontiguousarray(table[:, 1:] + y_offset, dtype=float)
             lookup = lookup_cls(x, y)
             tables_attr.add_table(name, lookup)
         except Exception as exc:
@@ -1159,7 +1270,7 @@ class ESATANReader:
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
         text = self._drop_functions(_apply_substitutions(text, substitutions))
-        text = self._resolve_aliases(text)
+        text = self._convert_designators(self._resolve_aliases(text))
 
         self._parallel_counts = {}
         for definition in _split_top_level(text, ";"):
@@ -1452,7 +1563,7 @@ class ESATANReader:
     def _read_node_entities(self, node: Any, rest: str) -> None:
         """Set the entities of a node definition, after its head, on ``node``."""
         node_num = node.node_num
-        for attr_name, expr in _node_entity_assignments(node_num, rest, self._diagnostics):
+        for attr_name, written in _node_entity_assignments(node_num, rest, self._diagnostics):
             if attr_name in _INCIDENT_FLUXES:
                 self._diagnostics.warning(
                     "DECK_INCIDENT_FLUX",
@@ -1467,9 +1578,16 @@ class ESATANReader:
                 )
                 continue
             python_attr = ESATAN_NODE_ATTRS[attr_name]
-            value = self._resolve_node_attribute_value(
-                node_num, attr_name, expr, boundary=node.type == pcc.NodeType.BOUNDARY
-            )
+            # Per entity: a designator gives the unit of its own literal, and
+            # the $MODEL unit applies only to a temperature that has none.
+            expr = self._convert_designators(written)
+            value = None
+            if attr_name == "T" and expr == written:
+                value = self._literal_temperature(node_num, expr)
+            if value is None:
+                value = self._resolve_node_attribute_value(
+                    node_num, attr_name, expr, boundary=node.type == pcc.NodeType.BOUNDARY
+                )
             if value is not None:
                 if attr_name == "T":
                     # Written in the model's unit, stored in kelvin.
@@ -1832,6 +1950,24 @@ class ESATANReader:
 
 
 # ---------------------------------------------------------- module helpers
+
+
+def _data_block_text(body: str) -> str:
+    """The data blocks of a model body, in file order, without their comments.
+
+    The title block and the operations blocks are free text or code, not data.
+    """
+    found = [
+        match
+        for match in _ANY_KEYWORD_RE.finditer(body)
+        if match.group(1).upper() not in _SECTION_KEYWORDS and match.group(1).upper() != "$INCLUDE"
+    ]
+    parts = [
+        body[match.start() : found[i + 1].start() if i + 1 < len(found) else len(body)]
+        for i, match in enumerate(found)
+        if match.group(1).upper() in _DATA_BLOCKS
+    ]
+    return strip_data_comments("\n".join(parts))
 
 
 def _without_strings(text: str) -> str:

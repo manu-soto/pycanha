@@ -55,9 +55,8 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "$MODEL ..., TEMP = unit",
         "header",
-        "dropped",
-        "DECK_MODEL_OPTION",
-        "the unit of the literal temperatures of $NODES is not applied",
+        "supported",
+        note="the unit of the literal temperatures of $NODES; an expression is not converted",
     ),
     Row(
         "$MODEL ..., ACDFILE",
@@ -251,9 +250,23 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "unit designator on a literal, 72.5[K]",
         "data blocks",
-        "dropped",
-        "DECK_FORMULA_NOT_BUILT",
-        "the value is not read",
+        "supported",
+        note="converted to degrees Celsius, a sign before it included (-40.0[F] is -40 C)",
+    ),
+    Row(
+        "unit designator in a model whose TABS is reset",
+        "data blocks",
+        "lossy",
+        "DECK_DESIGNATOR_WITH_TABS",
+        "converted to degrees Celsius all the same, as ESATAN-TMS does (300.0[K] is 26.85 K "
+        "with TABS = 0)",
+    ),
+    Row(
+        "TABS reset after a unit designator",
+        "$CONSTANTS",
+        "lossy",
+        "DECK_TABS_AFTER_DESIGNATOR",
+        "ESATAN-TMS refuses the file; the designated values are read in degrees Celsius",
     ),
     Row(
         "QAI / QEI / QSI",
@@ -357,8 +370,8 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "unit designators on an array, (2, n)[K, .]",
         "$ARRAYS",
-        "ignored",
-        note="the array is skipped",
+        "supported",
+        note="the x or y values converted to degrees Celsius; in kelvin in the lookup table",
     ),
     Row("$TABLE", "$ARRAYS", "dropped", "DECK_ARRAY_NOT_READ"),
     Row("/DEFERRED/ array", "$ARRAYS", "ignored", note="the array is skipped"),

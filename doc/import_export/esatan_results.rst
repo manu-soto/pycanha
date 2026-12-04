@@ -140,6 +140,17 @@ temperature of a diffusion node given by an expression is an initial value,
 computed once, while that of a boundary node is a formula. An operations block
 that assigns ``TABS`` is reported: it is not applied.
 
+Unit designators are converted as ESATAN-TMS converts them, to degrees Celsius:
+on a literal (``72.5[K]``, ``-40.0[F]``, whose sign is part of the literal), on
+the x and y values of an array (``CX(2, 4)[K, .]``), and the ``TEMP = unit``
+option of ``$MODEL`` for the literal temperatures of ``$NODES``. The lookup
+table of such an array holds its temperatures in kelvin, like the nodes; the
+other arrays are registered as written. In a model that resets ``TABS``,
+ESATAN-TMS still converts a designator to degrees Celsius and reads the number
+in the model's unit (``300.0[K]`` is 26.85 K with ``TABS = 0``); the reader does
+the same, with a warning, and reports as an error a ``TABS`` reset that follows
+a designator, which ESATAN-TMS refuses.
+
 ``$LOCALS`` are computed in order, each from literals and the locals defined
 before it, and take their declared type (``$INTEGER``, ``$REAL``,
 ``$CHARACTER``), or the type of their value when they have none; their

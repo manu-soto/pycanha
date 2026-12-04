@@ -193,6 +193,13 @@ EXAMPLES: dict[str, Example] = {
         "$NODES\nD1 = 'a', T = 68.0[F], C = 1.0;\n",
         probe=lambda tm, _r: _t(tm, 1) == pytest.approx(293.15),
     ),
+    "unit designator in a model whose TABS is reset": Example(
+        "$CONSTANTS\n$CONTROL\nTABS = 0.0;\n$NODES\nD1 = 'a', T = 300.0[K], C = 1.0;\n",
+        probe=lambda tm, _r: _t(tm, 1) == pytest.approx(26.85),
+    ),
+    "TABS reset after a unit designator": Example(
+        "$CONSTANTS\n$REAL\nTS = 300.0[K];\n$CONSTANTS\n$CONTROL\nTABS = 0.0;\n" + _TWO_NODES
+    ),
     "QAI / QEI / QSI": Example("$NODES\nD1 = 'a', T = 20.0, QAI = 2.0, QEI = 1.0, QSI = 3.0;\n"),
     "unknown node entity": Example("$NODES\nD1 = 'a', T = 20.0, NOSUCH = 2.0;\n"),
     "inactive X nodes": Example(
