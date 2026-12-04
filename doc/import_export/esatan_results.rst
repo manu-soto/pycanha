@@ -128,6 +128,15 @@ node pairs of conductors, ``GL(5, probe)``, and in entity references,
 ``T:probe``, of ``$NODES`` and ``$CONDUCTORS``; character strings are left
 alone (``reader.aliases``).
 
+``$LOCALS`` are computed in order, each from literals and the locals defined
+before it, and take their declared type (``$INTEGER``, ``$REAL``,
+``$CHARACTER``), or the type of their value when they have none; their
+arithmetic is that of the data blocks, below. A reference
+in another block is replaced by the value, not by the text that defines it:
+with ``L = 1.0 + 2.0`` the value of ``2.0 * L`` is 6.0. Character strings are
+left alone, and an ``$INTEGER`` local can stand for a node number,
+``GL(N1, 2)``.
+
 Arithmetic follows ESATAN-TMS. An expression of literals only is computed in
 real arithmetic, as its preprocessor does (``7 / 2`` is 3.5). One that reads a
 constant follows Fortran 77: an ``$INTEGER`` constant is an integer and the

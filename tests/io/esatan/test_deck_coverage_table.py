@@ -120,8 +120,12 @@ EXAMPLES: dict[str, Example] = {
         probe=lambda _tm, r: r.block_texts["$SUBROUTINES"].split() == ["C", "first", "C", "second"],
     ),
     "$LOCALS": Example(
-        "$LOCALS\n$REAL\nCP = 2.0;\n$NODES\nD1 = 'a', T = 20.0, C = CP * 3.0;\n",
+        "$LOCALS\n$REAL\nCP = 1.0 + 1.0;\n$NODES\nD1 = 'a', T = 20.0, C = CP * 3.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.get_C(1) == pytest.approx(6.0),
+    ),
+    "local constant that cannot be computed": Example(
+        "$LOCALS\n$REAL\nCP = LATER * 2.0;\n" + _TWO_NODES,
+        probe=lambda _tm, r: "CP" in r.locals,
     ),
     "$REAL / $INTEGER / $CHARACTER constants": Example(
         "$CONSTANTS\n$REAL\nK1 = 1.5;\nK2 = K1 * 2.0;\n$INTEGER\nN1 = 3;\n"

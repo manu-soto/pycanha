@@ -152,7 +152,19 @@ _ROWS: tuple[Row, ...] = (
         "joined in order (an info record)",
     ),
     # -- $LOCALS and $CONSTANTS
-    Row("$LOCALS", "$LOCALS", "supported", note="substituted as text into the data blocks"),
+    Row(
+        "$LOCALS",
+        "$LOCALS",
+        "supported",
+        note="computed in order with Fortran's typing; a reference is replaced by the value",
+    ),
+    Row(
+        "local constant that cannot be computed",
+        "$LOCALS",
+        "dropped",
+        "DECK_LOCAL_NOT_READ",
+        "e.g. one that reads a local defined after it; its references are left as names",
+    ),
     Row(
         "$REAL / $INTEGER / $CHARACTER constants",
         "$CONSTANTS",

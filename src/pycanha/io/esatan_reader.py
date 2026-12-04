@@ -167,9 +167,13 @@ _IMPLICIT_MODEL_RE = re.compile(
     r"^\s*\$(ELEMENT|EXTERNAL|REPEAT|VIRTUAL)\b", re.MULTILINE | re.IGNORECASE
 )
 _TYPE_HEADER_RE = re.compile(r"^\s*\$(REAL|INTEGER|CHARACTER|TABLE|CONTROL)\b", re.MULTILINE)
-_DEFINITION_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?);", re.DOTALL)
-# A $CONSTANTS definition, with its optional own type (``CHARACTER*NAME = 'x';``,
-# ESATAN User Manual, $CONSTANTS); a ';' inside a character string is kept.
+# A value that replaces a reference without parentheses: an unsigned number,
+# a name or a character string.
+_PLAIN_VALUE_RE = re.compile(
+    r"(?:\d+\.?\d*|\.\d+)(?:[EeDd][+-]?\d+)?|[A-Za-z_][A-Za-z0-9_]*|'(?:[^']|'')*'"
+)
+# A $CONSTANTS or $LOCALS definition, with its optional own type
+# (``CHARACTER*NAME = 'x';``); a ';' inside a character string is kept.
 _CONSTANT_DEF_RE = re.compile(
     r"(?:\b(REAL|INTEGER|CHARACTER)\s*\*\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
     r"((?:'(?:[^']|'')*'|[^;'])+?)\s*;",
@@ -823,17 +827,75 @@ class ESATANReader:
     # -------------------------------------------------------- block parsers
 
     def parse_locals(self, text: str) -> dict[str, str]:
-        """Parse a ``$LOCALS`` block; returns and caches the substitution dict."""
+        """Parse a ``$LOCALS`` block; returns and caches the substitution dict.
+
+        As in ESATAN-TMS, each local constant is computed in order, from
+        literals and the locals defined before it, with Fortran's arithmetic
+        (with INTEGER locals ``I1 = 16`` and ``I2 = 19``, ``(I1 + I2) / 2`` is
+        17; literals only are computed in real arithmetic, as in the data
+        blocks), and takes its declared type -- or the type of its value when
+        it has none.  A reference in another
+        block is replaced by the value, so ``2 * L`` with ``L = 1 + 2`` is 6.
+        The dictionary maps each name to the text of its value.
+        """
         text = self._strip_comments(text)
-        # Drop any $REAL/$INTEGER/$CHARACTER subheaders.
-        text = _TYPE_HEADER_RE.sub("", text)
-        result: dict[str, str] = {}
-        for match in _DEFINITION_RE.finditer(text):
-            name = match.group(1)
-            value_text = match.group(2).strip()
-            result[name] = value_text
-        self._locals = result
-        return result
+        values: dict[str, fortran.Value | str] = {}
+        for type_name, section in self._split_by_type_header(text, default=""):
+            for match in _CONSTANT_DEF_RE.finditer(section):
+                kind = (match.group(1) or type_name).upper()
+                name = match.group(2)
+                value = self._local_value(name, kind, match.group(3).strip(), values)
+                if value is not None:
+                    values[name] = value
+        self._locals = {name: _local_text(value) for name, value in values.items()}
+        return dict(self._locals)
+
+    def _local_value(
+        self, name: str, kind: str, expr: str, known: dict[str, fortran.Value | str]
+    ) -> fortran.Value | str | None:
+        """The value of one local constant, or None (reported)."""
+        if kind == "CHARACTER" or (not kind and expr.startswith("'")):
+            known_string = known.get(expr)
+            string = known_string if isinstance(known_string, str) else _character_literal(expr)
+            if string is None:
+                self._diagnostics.error(
+                    "DECK_LOCAL_NOT_READ",
+                    f"$LOCALS '{name}': {expr!r} is not a character literal; not defined",
+                )
+            return string
+
+        def local(reference: str) -> fortran.Value:
+            value = known.get(reference)
+            if not isinstance(value, fortran.Value):
+                msg = f"{reference} is not a numeric local constant defined before {name}"
+                raise fortran.FortranError(msg)
+            return value
+
+        # A definition may run over several lines.
+        expr = " ".join(expr.split())
+        try:
+            value = fortran.evaluate(expr, local)
+            if not fortran.has_names(expr) and fortran.truncating_literal_division(expr):
+                # Literals only: real arithmetic, as for the data blocks (7 / 2 is 3.5).
+                value = fortran.Value("R8", safe_arithmetic(expr))
+        except (fortran.FortranError, SafeEvalError) as exc:
+            self._diagnostics.error(
+                "DECK_LOCAL_NOT_READ", f"$LOCALS '{name}': {expr!r} cannot be computed ({exc})"
+            )
+            return None
+        wanted = {"INTEGER": "I", "REAL": "R8"}.get(kind, value.kind)
+        if wanted != value.kind:
+            # ESATAN-TMS takes the declared type, with a warning of its own.
+            self._diagnostics.info(
+                "DECK_LOCAL_TYPE_MISMATCH",
+                f"$LOCALS '{name}': {kind} given a value of another type; converted",
+            )
+            value = (
+                fortran.Value("I", int(value.value))
+                if wanted == "I"
+                else fortran.Value("R8", float(value.value))
+            )
+        return value
 
     def parse_constants(
         self,
@@ -1186,17 +1248,17 @@ class ESATANReader:
         return folded
 
     @staticmethod
-    def _split_by_type_header(text: str) -> list[tuple[str, str]]:
+    def _split_by_type_header(text: str, default: str = "REAL") -> list[tuple[str, str]]:
         """Split text into ``[(type_name, section_text), ...]`` chunks."""
         positions = list(_TYPE_HEADER_RE.finditer(text))
         if not positions:
-            return [("REAL", text)]
+            return [(default, text)]
         result: list[tuple[str, str]] = []
-        # Anything before the first header gets the default REAL type.
+        # Anything before the first header gets the default type.
         if positions[0].start() > 0:
             head = text[: positions[0].start()].strip()
             if head:
-                result.append(("REAL", head))
+                result.append((default, head))
         for i, match in enumerate(positions):
             type_name = match.group(1).upper()
             start = match.end()
@@ -1648,15 +1710,41 @@ def _character_literal(expr: str) -> str | None:
     return None
 
 
+def _local_text(value: fortran.Value | str) -> str:
+    """The text that replaces a reference to a local constant."""
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    return str(int(value.value)) if value.kind == "I" else repr(float(value.value))
+
+
 def _apply_substitutions(text: str, subs: dict[str, str]) -> str:
-    """Whole-symbol replacement of every ``name`` -> ``value`` in ``subs``."""
+    """Every whole-word reference to a name of ``subs`` replaced by its value, in one pass.
+
+    Character strings are left alone.  A value that is not an unsigned
+    number or a string is put in parentheses unless it stands alone
+    (``T = N;``, ``GL(N, 2)``, ``N[C]``), so ``2 * N`` and ``N ** 2`` keep
+    their meaning when ``N`` is negative or an expression.
+    """
     if not subs:
         return text
-    # Match longest first so e.g. "Cp_Delrin_X" beats "Cp_Delrin".
-    for name, value in sorted(subs.items(), key=lambda kv: len(kv[0]), reverse=True):
-        pattern = re.compile(r"\b" + re.escape(name) + r"\b")
-        text = pattern.sub(value, text)
-    return text
+    # Longest first, so "Cp_Delrin_X" is not read as "Cp_Delrin".
+    names = sorted(subs, key=len, reverse=True)
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b")
+
+    def rewrite(stretch: str) -> str:
+        def value_of(match: re.Match[str]) -> str:
+            value = subs[match.group(0)]
+            if _PLAIN_VALUE_RE.fullmatch(value):
+                return value
+            before = stretch[: match.start()].rstrip()[-1:]
+            after = stretch[match.end() :].lstrip()[:1]
+            if before in ("", "=", ",", "(") and after in ("", ",", ";", ")", "["):
+                return value
+            return f"({value})"
+
+        return pattern.sub(value_of, stretch)
+
+    return map_outside_strings(text, rewrite)
 
 
 def _split_top_level(text: str, sep: str, *, keep_empty: bool = False) -> list[str]:
