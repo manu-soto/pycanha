@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
     from ...diagnostics import DiagnosticCollector
 
-__all__ = ["parse_block"]
+__all__ = ["parse_block", "parse_lines"]
 
 #: Specification statements this package does not take: they change the
 #: meaning of the whole block, so a block holding one cannot run.
@@ -116,6 +116,17 @@ def parse_block(
     raise :class:`~.errors.OpsUnsupportedError`.
     """
     lines = logical_lines(text, first_line=first_line, source=source)
+    return parse_lines(lines, name=name, source=source, diagnostics=diagnostics)
+
+
+def parse_lines(
+    lines: list[LogicalLine],
+    *,
+    name: str = "",
+    source: str = "",
+    diagnostics: DiagnosticCollector | None = None,
+) -> ir.Block:
+    """Read logical statements already split by :func:`~.source.logical_lines`."""
     block = ir.Block(name, _Nester(lines, source).parse(), source)
     if diagnostics is not None:
         for refused in block.refused():

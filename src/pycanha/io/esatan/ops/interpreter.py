@@ -107,9 +107,11 @@ class _Frame:
 
     def __init__(self, block: ir.Block) -> None:
         self.source = block.source
-        self.names: dict[str, Variable | FArray] = {}
+        self.names: dict[str, Ref | FArray] = {}
         self.parameters: dict[str, Value] = {}
         self.declared: set[int] = set()
+        #: Dummy arguments and a function's result: their declarations are allowed.
+        self.bound: set[str] = set()
 
 
 class _Converted(Ref):
@@ -192,7 +194,64 @@ class Interpreter:
         instead.  Errors in the block itself (an undefined variable, an unknown
         node...) raise.
         """
-        frame = _Frame(block)
+        self._run_frame(block, _Frame(block))
+
+    def call_user(
+        self,
+        body: ir.Block,
+        bindings: dict[str, Ref | FArray],
+        result: Variable | None = None,
+    ) -> Value | None:
+        """Run a routine of the model's ``$SUBROUTINES`` block.
+
+        ``bindings`` maps each dummy argument to the place passed for it;
+        ``result`` is a FUNCTION's result variable, whose value is returned.
+        """
+        frame = _Frame(body)
+        frame.names.update(bindings)
+        frame.bound.update(bindings)
+        if result is not None:
+            frame.names[result.name] = result
+            frame.bound.add(result.name)
+        self._run_frame(body, frame)
+        if result is None:
+            return None
+        found = frame.names[result.name]
+        if not isinstance(found, Ref):  # pragma: no cover - the result is a variable
+            raise OpsRuntimeError(f"{result.name} has no value")
+        return found.get()
+
+    def bind_argument(self, place: Ref, ftype: FType, where: str, line: int) -> Ref:
+        """``place`` passed for a parameter of type ``ftype``, as Fortran would.
+
+        Another numeric type is refused by name, or converted with a warning
+        when ``argument_mismatch`` is ``"convert"``.
+        """
+        if place.ftype is ftype:
+            return place
+        if not (place.ftype.numeric and ftype.numeric):
+            msg = f"{where} must be {ftype.value}, not {place.ftype.value}"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
+        if self.argument_mismatch == "refuse":
+            hint = (
+                " (write a D exponent for a double-precision constant)"
+                if place.ftype is FType.REAL and ftype is FType.DOUBLE
+                else ""
+            )
+            raise OpsUnsupportedError(
+                f"{place.ftype.value} argument for a {ftype.value} parameter",
+                f"{where} is {place.ftype.value} where the routine takes {ftype.value}; "
+                f"the compiled program would read it as another type{hint}",
+                code="OPS_UNSUPPORTED_ARGUMENT",
+            )
+        token = ("OPS_ARGUMENT_CONVERTED", "", line, where)
+        if token not in self._warned:
+            self._warned.add(token)
+            msg = f"{where}: {place.ftype.value} value converted to {ftype.value}"
+            self.diagnostics.warning("OPS_ARGUMENT_CONVERTED", msg, line=line)
+        return _Converted(place, ftype)
+
+    def _run_frame(self, block: ir.Block, frame: _Frame) -> None:
         for refused in block.refused():
             if not refused.executable:
                 error = OpsUnsupportedError(
@@ -401,6 +460,13 @@ class Interpreter:
         frame.declared.add(id(stmt))
         for item in stmt.items:
             key = item.name.upper()
+            if key in frame.bound:
+                # A dummy's type was matched when the routine was called; a
+                # function's result takes its declared type.
+                result = frame.names.get(key)
+                if isinstance(result, Variable) and result.value is None and stmt.type:
+                    frame.names[key] = Variable(key, _TYPES[stmt.type], item.length)
+                continue
             if key in frame.names or key in frame.parameters:
                 msg = f"{item.name} is declared twice"
                 raise OpsUnsupportedError("a name declared twice", msg)
@@ -681,26 +747,7 @@ class Interpreter:
             return place
         if isinstance(place, FArray):
             raise OpsRuntimeError(f"{where} must not be a whole array", code="OPS_CALL")
-        if place.ftype is param:
-            return place
-        if not (place.ftype.numeric and param.numeric):
-            msg = f"{where} must be {param.value}, not {place.ftype.value}"
-            raise OpsRuntimeError(msg, code="OPS_CALL")
-        if self.argument_mismatch == "refuse":
-            hint = (
-                " (write a D exponent for a double-precision constant)"
-                if place.ftype is FType.REAL and param is FType.DOUBLE
-                else ""
-            )
-            raise OpsUnsupportedError(
-                f"{place.ftype.value} argument for a {param.value} parameter",
-                f"{where} is {place.ftype.value} where the routine takes {param.value}; "
-                f"the compiled program would read it as another type{hint}",
-                code="OPS_UNSUPPORTED_ARGUMENT",
-            )
-        msg = f"{where}: {place.ftype.value} value converted to {param.value}"
-        self._warn("OPS_ARGUMENT_CONVERTED", msg, frame, line, where)
-        return _Converted(place, param)
+        return self.bind_argument(place, param, where, line)
 
     def _argument_place(self, arg: ir.Expr, frame: _Frame, line: int) -> Ref | FArray:
         if isinstance(arg, ir.Name):
