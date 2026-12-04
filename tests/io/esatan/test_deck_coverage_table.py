@@ -281,7 +281,13 @@ EXAMPLES: dict[str, Example] = {
             _array(r, "TK") is not None and _array(r, "TK")[0, 0] == pytest.approx(26.85)
         ),
     ),
-    "$TABLE": Example("$ARRAYS\n$TABLE\nTB(X)\n1.0, 2.0,\n3.0, 4.0;\n" + _TWO_NODES),
+    "$TABLE of one or two variables": Example(
+        "$ARRAYS\n$TABLE\nTB(X)\n1.0, 2.0,\n3.0, 4.0;\n" + _TWO_NODES,
+        probe=lambda _tm, r: "TB" in r.tables,
+    ),
+    "$TABLE of three variables, or with a row that does not match its list": Example(
+        "$ARRAYS\n$TABLE\nT2(X, Y)\nX = 1.0, 2.0,\nY = 5.0, 0.1;\n" + _TWO_NODES
+    ),
     "/DEFERRED/ array": Example("$ARRAYS\n$REAL\nDF(2, 3) /DEFERRED/;\n" + _TWO_NODES),
     "array element in an expression, KVEC(2)": Example(
         _KVEC_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = KVEC(2);\n",

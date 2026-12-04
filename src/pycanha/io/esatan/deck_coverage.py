@@ -396,7 +396,18 @@ _ROWS: tuple[Row, ...] = (
         "supported",
         note="the x or y values converted to degrees Celsius; in kelvin in the lookup table",
     ),
-    Row("$TABLE", "$ARRAYS", "dropped", "DECK_ARRAY_NOT_READ"),
+    Row(
+        "$TABLE of one or two variables",
+        "$ARRAYS",
+        "supported",
+        note="on reader.tables as points; only interpolation routines use it",
+    ),
+    Row(
+        "$TABLE of three variables, or with a row that does not match its list",
+        "$ARRAYS",
+        "dropped",
+        "DECK_ARRAY_NOT_READ",
+    ),
     Row(
         "/DEFERRED/ array",
         "$ARRAYS",

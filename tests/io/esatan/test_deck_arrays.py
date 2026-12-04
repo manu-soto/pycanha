@@ -95,12 +95,9 @@ class TestReader:
         assert not reader.diagnostics.codes()
 
     def test_what_cannot_be_read_is_reported(self, reader: ESATANReader) -> None:
-        reader.parse_arrays(
-            "$REAL\nDF(2, 3) /DEFERRED/;\nBAD(2) = 1.0, X;\nGOOD(2) = 1.0, 2.0;\n"
-            "$TABLE\nTQ(X)\n0.0, 1.0,\n1.0, 2.0;\n"
-        )
+        reader.parse_arrays("$REAL\nDF(2, 3) /DEFERRED/;\nBAD(2) = 1.0, X;\nGOOD(2) = 1.0, 2.0;\n")
         assert set(reader.arrays) == {"GOOD"}
         assert reader.diagnostics.counts() == {
             "DECK_ARRAY_DEFERRED": 1,
-            "DECK_ARRAY_NOT_READ": 2,
+            "DECK_ARRAY_NOT_READ": 1,
         }

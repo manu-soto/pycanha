@@ -337,6 +337,8 @@ class ESATANReader:
         # Parsed $ARRAYS: as numpy arrays, and as written (for their elements).
         self._arrays: dict[str, np.ndarray] = {}
         self._array_definitions: dict[str, deck_arrays.DeckArray] = {}
+        # $TABLE arrays of $ARRAYS.
+        self._tables: dict[str, deck_arrays.DeckTable] = {}
         # Non-numeric NODE/CONDUCTOR expressions, attached as formulas only
         # after the whole network is built (entities need their nodes /
         # couplings to exist).
@@ -407,6 +409,11 @@ class ESATANReader:
         entries on ``tm.thermal_data.tables``.
         """
         return dict(self._arrays)
+
+    @property
+    def tables(self) -> dict[str, deck_arrays.DeckTable]:
+        """``$TABLE`` arrays keyed by name: their variables and tabulated points."""
+        return dict(self._tables)
 
     @property
     def tabs(self) -> float:
@@ -1102,8 +1109,10 @@ class ESATANReader:
         numeric two-dimensional array with two or more rows of x, y values
         (``Name(cols, rows)``) is also registered as a
         :class:`pycanha_core.tmm.LookupTableVec1D` in ``tm.thermal_data.tables``.
-        What cannot be read -- a ``/DEFERRED/`` array, whose values are in the
-        analysis case definition file, or a ``$TABLE`` array -- is reported.
+        ``$TABLE`` arrays of one or two independent variables are stored on
+        ``reader.tables``.  What cannot be read -- a ``/DEFERRED/`` array, whose
+        values are in the analysis case definition file, or a table of three
+        variables -- is reported.
         """
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
@@ -1112,13 +1121,26 @@ class ESATANReader:
             _apply_substitutions(text, substitutions), temperature_axes
         )
         for section_type, section_text in self._split_by_type_header(text, default=""):
-            if section_type == "TABLE":
-                self._diagnostics.error(
-                    "DECK_ARRAY_NOT_READ", "$TABLE arrays are not read yet; skipped"
-                )
-                continue
             for definition in _split_top_level(section_text, ";"):
-                self._parse_one_array(definition, section_type or None, temperature_axes)
+                if section_type == "TABLE":
+                    self._parse_one_table(definition)
+                else:
+                    self._parse_one_array(definition, section_type or None, temperature_axes)
+
+    def _parse_one_table(self, definition: str) -> None:
+        try:
+            parsed = deck_arrays.parse_table(definition)
+        except deck_arrays.ArrayDefinitionError as exc:
+            self._diagnostics.error("DECK_ARRAY_NOT_READ", f"$ARRAYS $TABLE: {exc}; skipped")
+            return
+        if isinstance(parsed, str):
+            self._diagnostics.error(
+                "DECK_ARRAY_DEFERRED",
+                f"$ARRAYS: {parsed} is /DEFERRED/: its values are in the analysis case "
+                "definition file; skipped",
+            )
+            return
+        self._tables[parsed.name] = parsed
 
     def _parse_one_array(
         self,

@@ -7,6 +7,11 @@ the array in Fortran order -- the first index varies fastest -- and ``m@v``
 stands for ``m`` copies of ``v``; a line end stands for a comma.  The array
 holds as many elements as its dimensions, its ``SIZE`` or its values call for,
 whichever is most; the elements no value reaches are undefined.
+
+A ``$TABLE`` array tabulates one value against one, two or three independent
+variables, which ESATAN-TMS reads only through its interpolation routines.
+:func:`parse_table` reads the forms with one and two variables into the list
+of points they define.
 """
 
 from __future__ import annotations
@@ -14,12 +19,13 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from typing import Final
 
 import numpy as np
 
 from .preprocessor import esatan_float
 
-__all__ = ["ArrayDefinitionError", "DeckArray", "parse_definition"]
+__all__ = ["ArrayDefinitionError", "DeckArray", "DeckTable", "parse_definition", "parse_table"]
 
 _DEFINITION_RE = re.compile(
     r"^(?:(?P<type>REAL|INTEGER|CHARACTER)\s*\*\s*)?"
@@ -33,6 +39,13 @@ _DEFINITION_RE = re.compile(
 _SIZE_RE = re.compile(r"^\s*SIZE\s*=\s*(\d+)\s*$", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"'(?:[^']|'')*'|[^,\s]+")
 _INTEGER_RE = re.compile(r"^[+-]?\d+$")
+#: The most independent variables of a ``$TABLE`` this module reads.
+_MAX_TABLE_VARIABLES: Final[int] = 2
+_ASSIGNMENT_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+?)\s*$", re.DOTALL)
+_TABLE_HEAD_RE = re.compile(
+    r"^\s*(?:TABLE\s*\*\s*)?([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(/\s*DEFERRED\s*/)?\s*(.*)$",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 class ArrayDefinitionError(ValueError):
@@ -98,6 +111,48 @@ class DeckArray:
         if len(self.dims) <= 1:
             return flat
         return flat[: math.prod(self.dims)].reshape(tuple(reversed(self.dims)))
+
+
+@dataclass(frozen=True)
+class DeckTable:
+    """A ``$TABLE`` array: the value tabulated at each point of its variables.
+
+    ``points`` has one row per tabulated value: the independent variables in
+    the order of ``variables``, then the value.
+    """
+
+    name: str
+    variables: tuple[str, ...]
+    points: np.ndarray
+
+
+def parse_table(definition: str) -> DeckTable | str:
+    """Read one ``$TABLE`` definition; a ``/DEFERRED/`` table returns its name.
+
+    One independent variable: ``V(X) x1, v1, x2, v2, ...``.  Two: a list of
+    values of one variable (``P = p1, p2, ...``) and, for each value of the
+    other, as many values as the list has (``T = t1, v1, v2, ...``); a new
+    list of the first variable may be given at any point.  A row whose
+    length does not match the list, and three variables, raise
+    :class:`ArrayDefinitionError`.
+    """
+    head = _TABLE_HEAD_RE.match(definition)
+    if head is None:
+        msg = f"cannot read {definition.strip()[:60]!r} as a $TABLE definition"
+        raise ArrayDefinitionError(msg)
+    name = head.group(1)
+    if head.group(3):
+        return name
+    variables = tuple(v.strip() for v in head.group(2).split(",") if v.strip())
+    items = [item.strip() for item in head.group(4).replace("\n", " ").split(",") if item.strip()]
+    if len(variables) > _MAX_TABLE_VARIABLES:
+        msg = f"{name}: $TABLE arrays of {len(variables)} independent variables are not read"
+        raise ArrayDefinitionError(msg)
+    if len(variables) == 1:
+        points = _one_variable(name, items)
+    else:
+        points = _two_variables(name, variables, items)
+    return DeckTable(name, variables, np.asarray(points, dtype=np.float64))
 
 
 def parse_definition(definition: str, section_type: str | None) -> DeckArray | str:
@@ -188,3 +243,65 @@ def _value(name: str, array_type: str, token: str) -> float | int | str:
             raise ArrayDefinitionError(msg)
         return int(number)
     return number
+
+
+def _number(name: str, text: str) -> float:
+    try:
+        return esatan_float(text)
+    except ValueError as exc:
+        msg = f"{name}: {text!r} is not a number"
+        raise ArrayDefinitionError(msg) from exc
+
+
+def _one_variable(name: str, items: list[str]) -> list[tuple[float, ...]]:
+    if any("=" in item for item in items) or len(items) % 2:
+        msg = f"{name}: a table of one variable is a list of x, v pairs"
+        raise ArrayDefinitionError(msg)
+    numbers = [_number(name, item) for item in items]
+    return [(numbers[i], numbers[i + 1]) for i in range(0, len(numbers), 2)]
+
+
+def _two_variables(
+    name: str, variables: tuple[str, ...], items: list[str]
+) -> list[tuple[float, ...]]:
+    """Points of a table of two variables: a list of one, then rows of the other.
+
+    The variable of the first list is the list variable throughout: another
+    list of it replaces the current one, and every group of the other
+    variable is a row with one value per listed one.
+    """
+    groups: list[tuple[str, list[float]]] = []
+    for item in items:
+        assignment = _ASSIGNMENT_RE.match(item)
+        if assignment is not None:
+            variable = assignment.group(1)
+            if variable not in variables:
+                msg = f"{name}: {variable} is not one of its variables {variables}"
+                raise ArrayDefinitionError(msg)
+            groups.append((variable, [_number(name, assignment.group(2))]))
+        elif groups:
+            groups[-1][1].append(_number(name, item))
+        else:
+            msg = f"{name}: values before the first variable"
+            raise ArrayDefinitionError(msg)
+    points: list[tuple[float, ...]] = []
+    list_variable = groups[0][0] if groups else ""
+    listed: list[float] = []
+    for variable, numbers in groups:
+        if variable == list_variable:
+            listed = numbers
+            continue
+        if len(numbers) != len(listed) + 1:
+            msg = (
+                f"{name}: the row {variable} = {numbers[0]!r} has {len(numbers) - 1} values for "
+                f"a list of {len(listed)}"
+            )
+            raise ArrayDefinitionError(msg)
+        fixed = numbers[0]
+        for listed_value, value in zip(listed, numbers[1:], strict=True):
+            at = {variable: fixed, list_variable: listed_value}
+            points.append((at[variables[0]], at[variables[1]], value))
+    if not points:
+        msg = f"{name}: no tabulated values"
+        raise ArrayDefinitionError(msg)
+    return points
