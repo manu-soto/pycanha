@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -162,6 +162,7 @@ _FUNCTION_DEF_RE = re.compile(
     r"(?:\b[A-Z][A-Z ]*(?:\*\s*\d+\s*)?\*\s*)?\bFUNCTION\s*\*\s*[A-Za-z]\w*[^=;]*=[^;]*;",
     re.IGNORECASE,
 )
+_FUNCTION_WORD_RE = re.compile(r"FUNCTION", re.IGNORECASE)
 # A character string continued on the next line with '//'.
 _STRING_CONTINUATION_RE = re.compile(r"//[ \t]*$|^[ \t]*//", re.MULTILINE)
 # Keywords that make a model a copy of another one (a template, a preprocessed
@@ -205,6 +206,13 @@ _POSITIONAL_NODE_ATTRS: Final[tuple[str, ...]] = (
 )
 _GL_RE = re.compile(r"\bGL\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 _GR_RE = re.compile(r"\bGR\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
+# A signed numeric literal, a D exponent allowed.
+_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[EeDd][-+]?\d+)?"
+_NUMBER_RE = re.compile(_NUMBER)
+# A conductor given by a number, the common case.
+_LITERAL_CONDUCTOR_RE = re.compile(
+    r"(GL|GR)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(" + _NUMBER + r")"
+)
 _OTHER_COND_RE = re.compile(r"\b(GL|GR|GF|GV|GP|M)\s*\([^)]*\)\s*=", re.IGNORECASE)
 # A statement that is only a call of VFAC.
 _VFAC_ALONE_RE = re.compile(
@@ -401,6 +409,10 @@ class ESATANReader:
         self._node_labels: dict[int, str] = {}
         # View factors (GV) of a model whose operations call VFAC: node pair, expression.
         self._view_factors: list[tuple[int, int, str]] = []
+        # Couplings set and not yet written into the model, per kind: pair -> value.
+        self._coupling_buffer: dict[str, dict[tuple[int, int], float]] = {"GL": {}, "GR": {}}
+        # The node numbers of the model while conductors are read.
+        self._known_nodes: set[int] | None = None
         # The conductors of each pair, in order: the value, None for an expression.
         self._conductor_parts: dict[tuple[str, int, int], list[float | None]] = {}
         # How many of a pair's conductors come from the analysis case definition file.
@@ -849,14 +861,16 @@ class ESATANReader:
         self._apply_acd_fluxes(path.name, data)
         self._parallel_counts = {}
         unknown = 0
+        known = set(self._tmm.nodes.node_numbers().tolist())
         for (n1, n2), value in zip(data.gr_pairs.tolist(), data.gr_values.tolist(), strict=True):
             if n1 in self._inactive_nodes or n2 in self._inactive_nodes:
                 self._inactive_conductors.append(("GR", n1, n2, value))
                 continue
-            if not (self._tmm.nodes.is_node(n1) and self._tmm.nodes.is_node(n2)):
+            if n1 not in known or n2 not in known:
                 unknown += 1
                 continue
             self._add_conductor("GR", n1, n2, repr(value), value, from_acd=True)
+        self._flush_couplings()
         self._report_parallel(path.name)
         if unknown:
             self._diagnostics.error(
@@ -1034,6 +1048,8 @@ class ESATANReader:
             )
             return ""
 
+        if _FUNCTION_WORD_RE.search(text) is None:
+            return text
         return _FUNCTION_DEF_RE.sub(drop, text)
 
     def _parse_data_blocks(self, parts: dict[str, list[str]]) -> None:
@@ -1505,8 +1521,13 @@ class ESATANReader:
         text = self._convert_designators(self._resolve_aliases(text))
 
         self._parallel_counts = {}
-        for definition in _split_top_level(text, ";"):
-            self._parse_one_conductor(definition, wanted)
+        self._known_nodes = set(self._tmm.nodes.node_numbers().tolist())
+        try:
+            for definition in _split_top_level(text, ";"):
+                self._parse_one_conductor(definition, wanted)
+        finally:
+            self._known_nodes = None
+            self._flush_couplings()
         self._report_parallel("$CONDUCTORS")
 
     def _report_parallel(self, source: str) -> None:
@@ -2128,7 +2149,11 @@ class ESATANReader:
         applied.  The temperature of a node that is not a ``boundary`` one is
         an initial value: its expression is computed once the nodes are read.
         """
-        clean = sanitise_d_notation(expr).strip().rstrip(";").strip()
+        clean = expr.strip().rstrip(";").strip()
+        if _NUMBER_RE.fullmatch(clean):
+            # A number, the common case.
+            return _literal_float(clean)
+        clean = sanitise_d_notation(clean)
         if clean.upper() == "U":
             # ESATAN-TMS's undefined value: the entity keeps its default here.
             # Area, optical and position entities do not enter the network's
@@ -2148,14 +2173,9 @@ class ESATANReader:
             # only for the core's formulas).
             self._formula_targets.add((attr_name, node_num))
         clean = folded
-        try:
-            return esatan_float(clean)
-        except ValueError:
-            pass
-        try:
-            return safe_arithmetic(clean)
-        except SafeEvalError:
-            pass
+        value = _arithmetic_value(clean)
+        if value is not None:
+            return value
         if attr_name == "T" and not boundary:
             self._initial_temperature_exprs.append((node_num, clean))
         elif attr_name in FORMULA_ENTITY_ATTRS:
@@ -2181,28 +2201,18 @@ class ESATANReader:
         if not text:
             return
 
-        gl_match = _GL_RE.match(text)
-        gr_match = _GR_RE.match(text)
-        if gl_match is None and gr_match is None:
-            self._report_unread_conductor(text)
-            return
-
-        if gl_match is not None:
-            kind = "GL"
-            n1, n2, expr = (
-                int(gl_match.group(1)),
-                int(gl_match.group(2)),
-                gl_match.group(3),
-            )
-        elif gr_match is not None:
-            kind = "GR"
-            n1, n2, expr = (
-                int(gr_match.group(1)),
-                int(gr_match.group(2)),
-                gr_match.group(3),
-            )
+        # Most conductors of a deck are a number: one match reads them.
+        literal = _LITERAL_CONDUCTOR_RE.fullmatch(text)
+        if literal is not None:
+            kind, first, second, expr = literal.groups()
+            n1, n2 = int(first), int(second)
         else:
-            return
+            match = _GL_RE.match(text) or _GR_RE.match(text)
+            if match is None:
+                self._report_unread_conductor(text)
+                return
+            kind = text[:2]
+            n1, n2, expr = int(match.group(1)), int(match.group(2)), match.group(3)
 
         label = f"{kind}({n1},{n2})"
         if kind not in wanted:
@@ -2213,16 +2223,15 @@ class ESATANReader:
         if self._reaches_unread_node(label, n1, n2):
             return
 
-        # Fast path: pure number or constant arithmetic -> set value directly.
-        written = sanitise_d_notation(expr).rstrip(";").strip()
-        clean_expr = self._fold_integers(label, written)
-        try:
-            value: float | None = esatan_float(clean_expr)
-        except ValueError:
-            try:
-                value = safe_arithmetic(clean_expr)
-            except SafeEvalError:
-                value = None
+        value: float | None
+        if literal is not None:
+            written = clean_expr = expr
+            value = _literal_float(expr)
+        else:
+            # Pure number or constant arithmetic -> set value directly.
+            written = sanitise_d_notation(expr).rstrip(";").strip()
+            clean_expr = self._fold_integers(label, written)
+            value = _arithmetic_value(clean_expr)
 
         if n1 in self._inactive_nodes or n2 in self._inactive_nodes:
             # Out of the solution with its inactive node; kept as written.
@@ -2242,8 +2251,14 @@ class ESATANReader:
         if n1 in self._fluid_nodes or n2 in self._fluid_nodes:
             self._diagnostics.error("DECK_FLUID_NODE", f"{label}: reaches a fluid node; dropped")
             return True
+        known = self._known_nodes
+        if known is not None and n1 in known and n2 in known:
+            return False
         undefined = [
-            n for n in (n1, n2) if not self._tmm.nodes.is_node(n) and n not in self._inactive_nodes
+            n
+            for n in (n1, n2)
+            if not (n in known if known is not None else self._tmm.nodes.is_node(n))
+            and n not in self._inactive_nodes
         ]
         if undefined:
             self._diagnostics.error(
@@ -2391,6 +2406,7 @@ class ESATANReader:
         for a, b in zip(first.tolist(), second.tolist(), strict=True):
             value = float(conductance[a, b])
             self._add_conductor("GR", numbers[a], numbers[b], repr(value), value)
+        self._flush_couplings()
         self._diagnostics.info(
             "DECK_GV_VFAC",
             f"VFAC: {len(pairs)} view factors give {len(first)} radiative conductors, with "
@@ -2481,11 +2497,37 @@ class ESATANReader:
         n2: int,
         value: float,
     ) -> None:
-        if kind == "GL":
-            self._tmm.conductive_couplings.add_coupling(n1, n2, value)
-        else:
+        """Set the coupling of a pair; the model gets it at the next :meth:`_flush_couplings`."""
+        if kind == "GR":
             self._radiative_read = True
-            self._tmm.radiative_couplings.add_coupling(n1, n2, value)
+        self._coupling_buffer[kind][(n1, n2) if n1 < n2 else (n2, n1)] = value
+
+    def _flush_couplings(self) -> None:
+        """Write the couplings set since the last flush into the model, one call per kind.
+
+        A pair set again takes its last value, as ``add_coupling`` does.
+        """
+        for kind, buffer in self._coupling_buffer.items():
+            if not buffer:
+                continue
+            pairs = np.array(list(buffer), dtype=np.int64)
+            values = np.fromiter(buffer.values(), dtype=np.float64, count=len(buffer))
+            couplings = (
+                self._tmm.conductive_couplings if kind == "GL" else self._tmm.radiative_couplings
+            )
+            report = couplings.add_couplings(
+                np.ascontiguousarray(pairs[:, 0]),
+                np.ascontiguousarray(pairs[:, 1]),
+                values,
+                pcc.tmm.CouplingMerge.OVERWRITE,
+            )
+            buffer.clear()
+            if report.rejected:
+                self._diagnostics.error(
+                    "DECK_COUPLINGS_REJECTED",
+                    f"{kind}: {report.rejected} couplings refused by the model "
+                    f"({'; '.join(report.first_rejections)})",
+                )
 
     def _apply_pending_formulas(self) -> None:
         """Attach deferred NODE/CONDUCTOR formulas now the network is built.
@@ -2504,6 +2546,7 @@ class ESATANReader:
         # (``CNDFN1``/``NODFN1``/``INTRP1``/...) to a Python ``GeneralFormula``
         # backend (later moved to C++).
         """
+        self._flush_couplings()
         if not self._pending_formulas:
             return
         self._register_control_constants(pending.expr for pending in self._pending_formulas)
@@ -2620,6 +2663,28 @@ def _block_as_written(text: str, keyword: str) -> str:
     return "\n".join(parts)
 
 
+def _literal_float(text: str) -> float:
+    """The value of a numeric literal, a Fortran D exponent allowed."""
+    return float(text.replace("D", "e").replace("d", "e"))
+
+
+@lru_cache(maxsize=8192)
+def _arithmetic_value(expr: str) -> float | None:
+    """The value of a number or an expression of literals only, or None.
+
+    A deck repeats such expressions (``9.5E-06 * 900.0 * 2700.0``), so each
+    distinct one is evaluated once.
+    """
+    try:
+        return esatan_float(expr)
+    except ValueError:
+        pass
+    try:
+        return safe_arithmetic(expr)
+    except SafeEvalError:
+        return None
+
+
 def _without_strings(text: str) -> str:
     """``text`` with the content of its quoted strings removed."""
     return STRING_RE.sub("''", text)
@@ -2717,32 +2782,33 @@ def _split_top_level(text: str, sep: str, *, keep_empty: bool = False) -> list[s
     neither a separator nor a parenthesis inside a quoted string counts:
     ``D7 = 'PANEL;A(1', T = 0.0;`` is one definition.  Each fragment is
     stripped and empty fragments are dropped, unless ``keep_empty``.
+
+    The text is cut at every separator, and a piece that leaves a string or
+    a parenthesis open is joined to the next: the string methods do the
+    scanning, so a block of many definitions costs little more than its
+    length.
     """
     parts: list[str] = []
-    buf: list[str] = []
-    depth = 0
-    quote = ""
-    for ch in text:
-        if quote:
-            if ch == quote:
-                quote = ""
-            buf.append(ch)
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        if ch == sep and depth == 0:
-            parts.append("".join(buf).strip())
-            buf = []
-        else:
-            buf.append(ch)
-    parts.append("".join(buf).strip())
+    pending = ""
+    for piece in text.split(sep):
+        pending = f"{pending}{sep}{piece}" if pending else piece
+        if _is_closed(pending):
+            parts.append(pending.strip())
+            pending = ""
+    if pending or not parts:
+        parts.append(pending.strip())
     if keep_empty:
         return parts
     return [p for p in parts if p]
+
+
+def _is_closed(text: str) -> bool:
+    """Whether ``text`` closes every string and parenthesis it opens."""
+    if "'" in text or '"' in text:
+        text = STRING_RE.sub("", text)
+        if "'" in text or '"' in text:
+            return False
+    return text.count("(") == text.count(")")
 
 
 def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int], int]:

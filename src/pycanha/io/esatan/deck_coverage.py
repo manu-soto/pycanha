@@ -527,6 +527,8 @@ OTHER_CODES: dict[str, str] = {
     "DECK_ALIAS_NOT_READ": "an $ALIAS definition that is not 'name = D|F n'",
     "DECK_CONDUCTOR_TYPE_FILTER": "a conductor kind the caller left out with conductor_type",
     "DECK_CONSTANT_NOT_READ": "a constant whose expression cannot be computed",
+    "DECK_COUPLINGS_REJECTED": "couplings the model refuses (a node coupled to itself, a "
+    "negative or non-finite value)",
     "DECK_DESIGNATOR_NOT_READ": "a unit designator that cannot be converted",
     "DECK_EMPTY_VALUE": "an empty position in a node definition",
     "DECK_EXECUTION_OPTION": "options on the $EXECUTION line",

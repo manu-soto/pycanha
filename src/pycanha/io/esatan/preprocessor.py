@@ -27,6 +27,9 @@ _INCLUDE_RE = re.compile(r"""\$INCLUDE\s+["']([^"']+)["']""")
 # ``C = ...`` in column 1 of a data block: an assignment, not a comment (but
 # ``C =====`` is a separator line).
 _C_ASSIGNMENT_RE = re.compile(r"[Cc]\s*=(?!=)")
+# The column-1 characters that may open a comment line in a data block ('*' is
+# data there: a product continued from the line before).
+_COLUMN_ONE_COMMENT = frozenset("Cc!")
 
 # Match a Fortran double-precision literal:
 #   - digits with optional decimal point and decimal digits
@@ -60,11 +63,15 @@ def sanitise_d_notation(text: str) -> str:
     Identifiers (``D1``, ``DAMPT``, ``DTIMEI``) are preserved because the
     regex requires the literal to start with a digit or decimal point.
     """
+    if "D" not in text and "d" not in text:
+        return text
     return _FORTRAN_D_NUMBER_RE.sub(r"\1e\2", text)
 
 
 #: A character string of a data block: '...' (a doubled quote inside) or "...".
 STRING_RE = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"")
+# A line up to its first '#' outside a string; a string left open runs to the end.
+_UP_TO_COMMENT_RE = re.compile(r"""(?:[^'"#]+|'[^']*(?:'|$)|"[^"]*(?:"|$))*""")
 
 
 def map_outside_strings(text: str, rewrite: Callable[[str], str]) -> str:
@@ -79,16 +86,9 @@ def comment_start(line: str) -> int:
     A ``#`` inside a character string is data, not a comment: node labels
     (``'PLATE#1'``), node lists (``'#1-100'``) and ``$INCLUDE`` paths.
     """
-    quote = ""
-    for i, ch in enumerate(line):
-        if quote:
-            if ch == quote:
-                quote = ""
-        elif ch in ("'", '"'):
-            quote = ch
-        elif ch == "#":
-            return i
-    return -1
+    match = _UP_TO_COMMENT_RE.match(line)
+    end = match.end() if match is not None else 0
+    return end if end < len(line) and line[end] == "#" else -1
 
 
 def is_fortran_comment_line(line: str) -> bool:
@@ -118,14 +118,17 @@ def strip_data_comments(text: str, skipped: list[str] | None = None) -> str:
     """
     lines: list[str] = []
     for raw in text.splitlines():
-        if raw[:1] != "*" and is_fortran_comment_line(raw) and not _C_ASSIGNMENT_RE.match(raw):
+        if (
+            raw[:1] in _COLUMN_ONE_COMMENT
+            and is_fortran_comment_line(raw)
+            and not _C_ASSIGNMENT_RE.match(raw)
+        ):
             if skipped is not None:
                 skipped.append(raw)
             continue
         # ESATAN end-of-line comment; a '#' inside a string is kept.
-        idx = comment_start(raw)
-        line = raw[:idx] if idx != -1 else raw
-        lines.append(line)
+        idx = comment_start(raw) if "#" in raw else -1
+        lines.append(raw[:idx] if idx != -1 else raw)
     return "\n".join(lines)
 
 

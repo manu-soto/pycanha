@@ -58,6 +58,8 @@ def to_celsius(value: float, unit: str) -> float:
 
 def has_designators(text: str) -> bool:
     """Whether ``text`` holds a unit designator outside its character strings."""
+    if "[" not in text:
+        return False
     found = False
 
     def search(stretch: str) -> str:
