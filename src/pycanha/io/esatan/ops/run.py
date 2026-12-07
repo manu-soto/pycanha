@@ -25,13 +25,15 @@ blocks from its callbacks in ESATAN-TMS's order:
   ``LOOPCT`` its iterations and ``STEPCT`` one more; ``$OUTPUTS`` every
   ``OUTINT`` and at the end.
 
-The iterations of a step's end start, as ESATAN's do, from its forward step
+When the core's Crank-Nicolson offers ESATAN's point iteration
+(``iteration_method``), SLCRNC uses it: the core takes ESATAN's forward step
+and sweeps the nodes one by one as ESATAN does, so ``$VARIABLES1`` sees
+ESATAN's iterates and a step takes ESATAN's number of iterations.  With the
+direct solve, the iterations start, as ESATAN's do, from its forward step
 (:mod:`.forward`; ``forward_step=False`` starts them from the step's start
-temperatures): ``$VARIABLES1`` at ``LOOPCT`` 1 sees ESATAN's temperatures.
-After that ESATAN iterates node by node and pycanha solves the network
-whole, so the temperatures ``$VARIABLES1`` sees at ``LOOPCT`` 2 and the
-number of iterations are each solver's own; the converged temperatures of
-each step are what both compute.  A time step that
+temperatures), and from ``LOOPCT`` 2 on the temperatures ``$VARIABLES1``
+sees and the number of iterations are the direct solve's own; the converged
+temperatures of each step are what both compute.  A time step that
 would change (one that does not divide ``OUTINT`` and the run, or lies
 outside ``DTMIN`` .. ``DTMAX``; ``DTPMAX``, ``DTROCA``, ``ARITH``, ``DAMPT``
 set), ``METHOD`` other than 0 and 2, and a node status changed during the
@@ -57,6 +59,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import pycanha_core as pcc
+
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .forward import ForwardStep
 from .interpreter import Interpreter
@@ -80,6 +84,8 @@ SOLVER_STEFAN = 5.670374419e-8
 #: ESATAN's STEFAN for a deck that does not set it.
 DEFAULT_STEFAN = 5.6686e-8
 _TRANSIENT_SOLVERS = ("SLFWBK", "SLFRWD", "SLGEAR", "SLGRDJ", "SOLCYC")
+#: How SLCRNC iterates a step: ESATAN's point iteration when the core has it, or the direct solve.
+_ITERATIONS = frozenset({"esatan", "direct"})
 #: SLCRNC's time-step controls and the value that leaves a fixed step alone.
 _STEP_CONTROLS = {"ARITH": 0.0, "DAMPT": 1.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
 #: Relative tolerance of the time step dividing the output interval and the run.
@@ -96,8 +102,11 @@ class OpsRun:
     out).  ``trace``, when a list is given, receives one
     ``(block, STEPCT, LOOPCT)`` per block run.  ``stefan`` sets the solver's
     Stefan-Boltzmann constant; by default it is the model's
-    ``stefan_boltzmann`` when the core has one.  ``forward_step`` starts the
-    iterations of a transient step from ESATAN's forward step.
+    ``stefan_boltzmann`` when the core has one.  ``iteration`` chooses how a
+    transient step is iterated: ``"esatan"`` (the default) uses ESATAN's
+    point iteration when the core's Crank-Nicolson offers it, and otherwise
+    the direct solve; ``"direct"`` always the direct solve.  With the direct
+    solve, ``forward_step`` starts the iterations from ESATAN's forward step.
     """
 
     def __init__(
@@ -112,7 +121,12 @@ class OpsRun:
         stefan: Callable[[float], None] | None = None,
         trace: list[tuple[str, int, int]] | None = None,
         forward_step: bool = True,
+        iteration: str = "esatan",
     ) -> None:
+        if iteration not in _ITERATIONS:
+            msg = f"iteration must be one of {sorted(_ITERATIONS)}, not {iteration!r}"
+            raise ValueError(msg)
+        self.iteration = iteration
         self.model = model
         self.view = view
         self.blocks = dict(blocks)
@@ -121,6 +135,7 @@ class OpsRun:
         self.forward_step = forward_step
         self._progress: _Progress | None = None
         self._forward = ForwardStep()
+        self._point_iteration = False
         library = library if library is not None else default_library()
         library.register(Routine("SOLVFM", (), self._solvfm, doc="Steady state"), replace=True)
         library.register(Routine("SLCRNC", (), self._slcrnc, doc="Crank-Nicolson"), replace=True)
@@ -199,6 +214,7 @@ class OpsRun:
         self._check_stefan("SLCRNC")
         solver = _transient_solver(self.model)
         self._iteration_settings(solver)
+        self._point_iteration = _choose_iteration(solver, esatan=self.iteration == "esatan")
         self._set("SOLVER", "TRTH")
         self._set("MODULE", "SLCRNC")
         self._set("DTIMEU", step)
@@ -330,7 +346,8 @@ class OpsRun:
         elif progress.phase == "backward":
             progress.iterations += 1
             self._set("LOOPCT", progress.iterations)
-            if progress.iterations == 1 and self.forward_step:
+            # The core's point iteration takes the forward step itself.
+            if progress.iterations == 1 and self.forward_step and not self._point_iteration:
                 self._forward.apply(self.model, self.view, progress.grid.step)
             if progress.grid.every_iteration or progress.iterations <= 2:
                 self._block("$VARIABLES1")
@@ -438,6 +455,18 @@ def _structure(model: Any) -> object:
     tmm = getattr(model, "tmm", model)
     versions = getattr(tmm, "structure_versions", None)
     return versions() if callable(versions) else None
+
+
+def _choose_iteration(solver: Any, *, esatan: bool) -> bool:
+    """Set the Crank-Nicolson iteration; True when it is ESATAN's point iteration.
+
+    A core without the setting ``iteration_method`` has only the direct solve.
+    """
+    methods = getattr(getattr(pcc, "solvers", None), "IterationMethod", None)
+    if methods is None or not hasattr(solver, "iteration_method"):
+        return False
+    solver.iteration_method = methods.ESATAN if esatan else methods.DIRECT
+    return esatan
 
 
 def _transient_solver(model: Any) -> Any:

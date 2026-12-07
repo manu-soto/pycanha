@@ -102,13 +102,16 @@ def _first_iterates(forward_step: bool) -> list[tuple[int, float, float]]:
         "$VARIABLES1": parse_block(fixed_form("CALL REC"), name="$VARIABLES1"),
         "$EXECUTION": parse_block(fixed_form(*lines), name="$EXECUTION"),
     }
-    OpsRun(tm, view, blocks, library=library, forward_step=forward_step).run()
+    # The driver's own forward step serves the direct solve; a core point
+    # iteration takes the forward step itself.
+    run = OpsRun(tm, view, blocks, library=library, forward_step=forward_step, iteration="direct")
+    run.run()
     return seen
 
 
 def test_the_first_iteration_starts_from_the_forward_step() -> None:
     first = next(row for row in _first_iterates(True) if row[0] == 1)
     assert first[1:] == pytest.approx(RADIATIVE, abs=1e-9)
-    # Without it, pycanha starts from the step's start temperatures.
+    # Without it, the direct solve starts from the step's start temperatures.
     first = next(row for row in _first_iterates(False) if row[0] == 1)
     assert first[1:] == pytest.approx((20.0, 0.0), abs=1e-9)
