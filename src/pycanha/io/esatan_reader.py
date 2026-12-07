@@ -206,6 +206,12 @@ _POSITIONAL_NODE_ATTRS: Final[tuple[str, ...]] = (
 _GL_RE = re.compile(r"\bGL\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 _GR_RE = re.compile(r"\bGR\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 _OTHER_COND_RE = re.compile(r"\b(GL|GR|GF|GV|GP|M)\s*\([^)]*\)\s*=", re.IGNORECASE)
+# A statement that is only a call of VFAC.
+_VFAC_ALONE_RE = re.compile(
+    r"^(?![Cc*!](?:\s|$))[ \t]*CALL[ \t]+VFAC[ \t]*(?:\([ \t]*\))?[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_GV_RE = re.compile(r"\bGV\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL | re.IGNORECASE)
 # A geometric node entity in an expression (``A12``, ``EPS3``): the formula
 # engine has no entity for it, but in a deck its value is fixed data.
 _NODE_ATTR_REF_RE = re.compile(r"\b(ALP|EPS|FX|FY|FZ|A)(\d+)\b", re.IGNORECASE)
@@ -393,6 +399,8 @@ class ESATANReader:
         self._radiative_read = False
         # Node labels of $NODES: node number -> label.
         self._node_labels: dict[int, str] = {}
+        # View factors (GV) of a model whose operations call VFAC: node pair, expression.
+        self._view_factors: list[tuple[int, int, str]] = []
         # The conductors of each pair, in order: the value, None for an expression.
         self._conductor_parts: dict[tuple[str, int, int], list[float | None]] = {}
         # How many of a pair's conductors come from the analysis case definition file.
@@ -714,6 +722,7 @@ class ESATANReader:
         self._check_designator_order(body)
         if self._acd_announced:
             self._read_model_acd(path, self._tmm.name)
+        self._apply_vfac()
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
@@ -1745,8 +1754,9 @@ class ESATANReader:
         """Keep and translate an operations block; say that it is not applied."""
         self._block_texts[block] = text
         self._translated_blocks[block] = translate_block(block, text)
-        count = count_statements(text)
-        if count:
+        # A call of VFAC is applied when the view factors are read.
+        count = count_statements(text) - len(_VFAC_ALONE_RE.findall(text))
+        if count > 0:
             # The model is built without these statements (loads, boundary
             # temperatures, case switches...), so its results can differ.
             statements = "1 statement" if count == 1 else f"{count} statements"
@@ -2252,11 +2262,14 @@ class ESATANReader:
                 "DECK_GF_CONDUCTOR", f"{label}: one-way (fluidic) conductors are not supported"
             )
         elif kind == "GV" and self._vfac_called():
-            self._diagnostics.error(
-                "DECK_GV_CONDUCTOR",
-                f"{label}: view-factor conductors are not supported (VFAC derives radiative "
-                "conductors from them)",
-            )
+            view_factor = _GV_RE.match(text)
+            if view_factor is None:
+                self._diagnostics.error(
+                    "DECK_CONDUCTOR_NOT_READ", f"{label}: the node pair is not two node numbers"
+                )
+            else:
+                n1, n2, expr = view_factor.groups()
+                self._view_factors.append((int(n1), int(n2), expr.rstrip(";").strip()))
         elif kind == "GV":
             self._diagnostics.info(
                 "DECK_GV_NO_VFAC",
@@ -2325,6 +2338,77 @@ class ESATANReader:
         return any(
             _VFAC_CALL_RE.search(self._block_texts.get(block, "")) for block in _OPERATIONS_BLOCKS
         )
+
+    def _apply_vfac(self) -> None:
+        """Turn the view factors (GV) into radiative conductors, as VFAC does.
+
+        Every surface is a grey diffuse emitter and reflector of its node's
+        area A and emissivity EPS.  A view factor given in one direction gives
+        the other by reciprocity (A_i F_ij = A_j F_ji).  With reflections, the
+        exchange factors are B = (I - F diag(1 - EPS))^-1 F diag(EPS), and
+        GR(i, j) = A_i EPS_i B_ij for every pair that exchanges.  The model
+        is read with them once: an emissivity changed by an operations block
+        is not seen.
+        """
+        if not self._view_factors:
+            return
+        nodes = self._tmm.nodes
+        pairs: list[tuple[int, int, float]] = []
+        for n1, n2, expr in self._view_factors:
+            label = f"GV({n1},{n2})"
+            outside = [n for n in (n1, n2) if not nodes.is_node(n)]
+            value = self._numeric_value(label, expr)
+            if outside:
+                self._diagnostics.error(
+                    "DECK_GV_CONDUCTOR",
+                    f"{label}: node {outside[0]} is not an active node of the model; dropped",
+                )
+            elif value is not None:
+                pairs.append((n1, n2, value))
+        numbers = sorted({n for n1, n2, _ in pairs for n in (n1, n2)})
+        index = {number: k for k, number in enumerate(numbers)}
+        area = np.array([float(nodes.get_a(n)) for n in numbers])
+        eps = np.array([float(nodes.get_eps(n)) for n in numbers])
+        if np.any(area <= 0.0):
+            self._diagnostics.error(
+                "DECK_GV_CONDUCTOR",
+                "VFAC: a node with view factors has no area; no radiative conductor computed",
+            )
+            return
+        view = np.zeros((len(numbers), len(numbers)))
+        given = np.zeros(view.shape, dtype=bool)
+        for n1, n2, value in pairs:
+            view[index[n1], index[n2]] = value
+            given[index[n1], index[n2]] = True
+        rows, cols = np.nonzero(given & ~given.T)
+        view[cols, rows] = area[rows] * view[rows, cols] / area[cols]
+        exchange = np.linalg.solve(
+            np.eye(len(numbers)) - view * (1.0 - eps)[None, :], view * eps[None, :]
+        )
+        conductance = area[:, None] * eps[:, None] * exchange
+        conductance = 0.5 * (conductance + conductance.T)
+        first, second = np.nonzero(np.triu(conductance, k=1) > 0.0)
+        for a, b in zip(first.tolist(), second.tolist(), strict=True):
+            value = float(conductance[a, b])
+            self._add_conductor("GR", numbers[a], numbers[b], repr(value), value)
+        self._diagnostics.info(
+            "DECK_GV_VFAC",
+            f"VFAC: {len(pairs)} view factors give {len(first)} radiative conductors, with "
+            "the reflections",
+        )
+
+    def _numeric_value(self, label: str, expr: str) -> float | None:
+        """The value of an expression of literals and constants, or None (reported)."""
+        clean = " ".join(sanitise_d_notation(expr).split())
+        try:
+            if fortran.has_names(clean):
+                return float(fortran.evaluate(clean, self._constant_value, self._element_value))
+            return float(safe_arithmetic(clean))
+        except (SafeEvalError, fortran.FortranError) as exc:
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_NOT_READ", f"{label} = {expr!r} cannot be computed ({exc})"
+            )
+            return None
 
     def _add_conductor(
         self,

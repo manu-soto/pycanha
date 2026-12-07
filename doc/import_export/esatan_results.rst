@@ -233,9 +233,13 @@ A TMM holds diffusive and boundary thermal nodes and GL and GR conductors.
 One-way (``GF``) conductors, the fluid-loop links ``M`` and ``GP``, fluid nodes
 (``F``, ``J``, ``K``, ``R``, ``H``) with the conductors that reach them, a node
 entity it has no place for and a definition it cannot read are dropped with an
-error diagnostic each; view-factor (``GV``) conductors too when an operations
-block calls ``VFAC``, and with an info record otherwise, since they then carry
-no heat in ESATAN-TMS either. The incident fluxes ``QAI``, ``QEI`` and ``QSI``,
+error diagnostic each. When an operations block calls ``VFAC``, the view factors
+(``GV``) become radiative conductors as ``VFAC`` makes them: every surface a grey
+diffuse emitter and reflector of its node's ``A`` and ``EPS``, a view factor
+given one way giving the other by reciprocity, the reflections included
+(``GR(i, j) = A_i EPS_i B_ij`` with ``B = (I - F (1 - EPS))^-1 F EPS``). Without
+the call they are dropped with an info record, since they then carry no heat in
+ESATAN-TMS either. The incident fluxes ``QAI``, ``QEI`` and ``QSI``,
 which do not enter the heat balance, and undefined values (``U``) get a
 warning.
 

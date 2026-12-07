@@ -308,6 +308,15 @@ EXAMPLES: dict[str, Example] = {
     ),
     "GF (one-way fluidic)": Example(_TWO_NODES + "$CONDUCTORS\nGF(1, 2) = 1.0;\n"),
     "GV (view factor), VFAC called": Example(
+        _PYCANHA_STEFAN + "$NODES\nD1 = 'a', T = 20.0, C = 1.0, A = 2.0, EPS = 0.5;\n"
+        "D2 = 'b', T = 30.0, C = 1.0, A = 2.0, EPS = 0.8;\n"
+        "$CONDUCTORS\nGV(1, 2) = 1.0;\n$INITIAL\n      CALL VFAC\n",
+        probe=lambda tm, _r: (
+            tm.tmm.radiative_couplings.get_coupling_value(1, 2)
+            == pytest.approx(2.0 / (1 / 0.5 + 1 / 0.8 - 1))
+        ),
+    ),
+    "GV to a node that is not active, or between nodes without area": Example(
         _TWO_NODES + "$CONDUCTORS\nGV(1, 2) = 0.5;\n$INITIAL\n      CALL VFAC\n"
     ),
     "GV (view factor), no VFAC call": Example(_TWO_NODES + "$CONDUCTORS\nGV(1, 2) = 0.5;\n"),

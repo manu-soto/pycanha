@@ -379,9 +379,15 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "GV (view factor), VFAC called",
         "$CONDUCTORS",
+        "supported",
+        "DECK_GV_VFAC",
+        "radiative conductors with the reflections, from the nodes' A and EPS, as VFAC does",
+    ),
+    Row(
+        "GV to a node that is not active, or between nodes without area",
+        "$CONDUCTORS",
         "dropped",
         "DECK_GV_CONDUCTOR",
-        "no radiative conductors derived from it",
     ),
     Row(
         "GV (view factor), no VFAC call",

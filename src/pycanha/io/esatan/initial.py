@@ -7,9 +7,9 @@ such a block into statements; the reader evaluates them with
 :mod:`pycanha.io.esatan.fortran`, in single precision for a real literal
 without a ``D`` exponent, as the solution program compiles them.
 
-Anything else -- a label, an ``IF``, a ``DO``, a call other than ``GENMOR``
-or ``STATST('Nn', 'B' | 'D')`` -- raises :class:`InitialNotSupportedError`,
-and the caller applies nothing.
+Anything else -- a label, an ``IF``, a ``DO``, a call other than ``GENMOR``,
+``VFAC`` or ``STATST('Nn', 'B' | 'D')`` -- raises
+:class:`InitialNotSupportedError`, and the caller applies nothing.
 """
 
 from __future__ import annotations
@@ -36,7 +36,8 @@ _ASSIGNMENT_RE = re.compile(
 )
 _CONDUCTOR_RE = re.compile(r"^(GL|GR)\((\d+),(\d+)(?:,(\d+))?\)$")
 _STATST_RE = re.compile(r"^CALL\s+STATST\s*\(\s*'N(\d+)'\s*,\s*'([BD])'\s*\)$", re.IGNORECASE)
-_GENMOR_RE = re.compile(r"^(?:CALL\s+)?GENMOR(?:\s*\(\s*\))?$", re.IGNORECASE)
+# GENMOR and VFAC: work the reader does when it reads the data blocks.
+_GENMOR_RE = re.compile(r"^(?:CALL\s+)?(?:GENMOR|VFAC)(?:\s*\(\s*\))?$", re.IGNORECASE)
 _FIXED_FORM_LABEL: Final[int] = 5
 
 
@@ -78,7 +79,8 @@ def statements(text: str) -> list[str]:
     :class:`InitialNotSupportedError` (it can only be a jump target).
     ``GENMOR``, where ESATAN-TMS's preprocessor puts the code that evaluates
     the expressions of the data blocks, is left out: the reader's formulas do
-    that work.
+    that work.  So is ``VFAC``, which the reader applies to the view factors
+    when it reads them.
     """
     out: list[str] = []
     for raw in text.expandtabs(8).splitlines():
