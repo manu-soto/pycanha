@@ -164,7 +164,10 @@ _INVENTORY: Mapping[str, _Entry] = {
         "transform", "not applied to the nominal placement; reported", status="unsupported"
     ),
     "GEOMETRY vector": _Entry(
-        "structure", "its elements are not built; reported", status="unsupported"
+        "structure",
+        "each element is a geometry named c[k], as the source model labels it; a matrix of "
+        "geometries is refused",
+        status="supported",
     ),
     "ASSEMBLE, static": _Entry("structure", "orientation NO_ORIENTATION", status="supported"),
     "ASSEMBLE, kinematic": _Entry(

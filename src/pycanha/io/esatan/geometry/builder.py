@@ -215,6 +215,8 @@ class _LanguageState:
 
     shell_inputs: set[str] = dataclasses.field(default_factory=set)
     """The variables a shell was built from (see ``_Builder._store_value``)."""
+    vectors: dict[str, int] = dataclasses.field(default_factory=dict)
+    """Geometry vectors (``GEOMETRY c[3];``) and their sizes."""
 
 
 class _Builder:
@@ -562,7 +564,97 @@ class _Builder:
 
     def execute(self, statement: ast.Statement) -> None:
         """Apply one statement that is not control flow (:class:`Executor`)."""
+        if self._language.vectors:
+            # An element of a geometry vector is an object of its own, named
+            # as the source model labels it: `c[2]`.  The subscript is
+            # evaluated here, where the statement runs, as it may be a loop's.
+            named = self._with_vector_elements(statement)
+            if named is None:
+                return
+            statement = named
         self._statement(statement)
+
+    def _with_vector_elements(self, statement: ast.Statement) -> ast.Statement | None:
+        """*statement* with every element of a geometry vector named; None if refused."""
+        line = statement.line
+        if isinstance(statement, ast.Assignment):
+            target = statement.target
+            if target.subscript and target.name in self._language.vectors:
+                element = self._vector_element(target.name, target.subscript, line)
+                if element is None:
+                    return None
+                target = dataclasses.replace(
+                    target, path=(element, *target.element_path), subscript=(), element_path=()
+                )
+            value = self._vector_refs(statement.value, line)
+            return dataclasses.replace(statement, target=target, value=value)
+        if isinstance(statement, ast.CallStmt):
+            return dataclasses.replace(
+                statement,
+                args={key: self._vector_refs(arg, line) for key, arg in statement.args.items()},
+                positional=tuple(self._vector_refs(arg, line) for arg in statement.positional),
+            )
+        if isinstance(statement, ast.Declaration) and statement.init is not None:
+            return dataclasses.replace(statement, init=self._vector_refs(statement.init, line))
+        if isinstance(statement, ast.Delete):
+            names = list(statement.names)
+            for name, subscript in statement.elements:
+                if name in self._language.vectors:
+                    element = self._vector_element(name, subscript, line)
+                    names.extend([element] if element is not None else [])
+            rest = tuple(
+                item for item in statement.elements if item[0] not in self._language.vectors
+            )
+            return dataclasses.replace(statement, names=tuple(names), elements=rest)
+        return statement
+
+    def _vector_element(self, name: str, subscript: Sequence[ast.Expr], line: int) -> str | None:
+        """The name of element ``name[k]`` of a geometry vector, or None (reported)."""
+        count = self._language.vectors[name]
+        position = self._evaluate(subscript[0], line) if len(subscript) == 1 else None
+        try:
+            index = as_int(position) if position is not None else 0
+        except EvaluationError:
+            index = 0
+        if not 1 <= index <= count:
+            self.diagnostics.error(
+                "ERG_ARRAY_INDEX_RANGE",
+                f"an element of '{name}' outside the declared {name}[1..{count}] is named; "
+                "the statement was skipped",
+                line=line,
+            )
+            return None
+        return f"{name}[{index}]"
+
+    def _vector_refs(self, expr: ast.Expr, line: int) -> ast.Expr:
+        """*expr* with each ``c[k]`` of a geometry vector replaced by the element's name."""
+        if (
+            isinstance(expr, ast.Index)
+            and expr.name in self._language.vectors
+            and len(expr.target.path) == 1
+        ):
+            element = self._vector_element(expr.name, expr.indices, line)
+            name = element if element is not None else f"{expr.name}[?]"
+            return ast.Ref((name,), line=expr.line, end_line=expr.end_line, source=expr.source)
+        if isinstance(expr, ast.BinOp):
+            return dataclasses.replace(
+                expr,
+                left=self._vector_refs(expr.left, line),
+                right=self._vector_refs(expr.right, line),
+            )
+        if isinstance(expr, ast.UnaryOp):
+            return dataclasses.replace(expr, operand=self._vector_refs(expr.operand, line))
+        if isinstance(expr, ast.Vector | ast.Array):
+            return dataclasses.replace(
+                expr, items=tuple(self._vector_refs(item, line) for item in expr.items)
+            )
+        if isinstance(expr, ast.Call):
+            return dataclasses.replace(
+                expr,
+                args={key: self._vector_refs(arg, line) for key, arg in expr.args.items()},
+                positional=tuple(self._vector_refs(arg, line) for arg in expr.positional),
+            )
+        return expr
 
     def value(self, expr: ast.Expr, line: int, *, quiet: bool = False) -> Value | None:
         """Evaluate a test or a loop's inputs for the interpreter (:class:`Executor`)."""
@@ -618,12 +710,7 @@ class _Builder:
             self._declare_array(statement, kind)
             return
         if statement.dims and kind in _GEOMETRY_KINDS:
-            self.diagnostics.unsupported(
-                "ERG_GEOMETRY_VECTOR",
-                f"'{statement.name}' is a vector of geometries, which is not read: none of its "
-                "elements is in the model",
-                line=statement.line,
-            )
+            self._declare_vector(statement, kind)
             return
         if statement.init is None:
             return
@@ -647,6 +734,25 @@ class _Builder:
             self._assign_call(statement.name, init, statement.line)
         else:
             self.unhandled.append(statement)
+
+    def _declare_vector(self, statement: ast.Declaration, kind: str) -> None:
+        """``GEOMETRY c[3];``: elements c[1] to c[3], each a geometry of its own."""
+        size = self._evaluate(statement.dims[0], statement.line) if len(statement.dims) == 1 else 0
+        try:
+            count = as_int(size) if size is not None else 0
+        except EvaluationError:
+            count = 0
+        if count <= 0:
+            self.diagnostics.unsupported(
+                "ERG_GEOMETRY_VECTOR",
+                f"'{statement.name}' is a {len(statement.dims)}-dimensional set of geometries "
+                "or has no size that could be read: none of its elements is in the model",
+                line=statement.line,
+            )
+            return
+        self._language.vectors[statement.name] = count
+        for index in range(1, count + 1):
+            self.declared[f"{statement.name}[{index}]"] = kind
 
     def _assignment(self, statement: ast.Assignment) -> None:
         target = statement.target

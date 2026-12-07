@@ -114,7 +114,7 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
     # relative to the working directory and so is covered by its own tests,
     # and for the constructs whose tests are inline models until FEATURES.erg
     # carries them: the half space, the cutters that keep their inside, the
-    # node without geometry, the control-flow statements.
+    # node without geometry, the control-flow statements, the geometry vector.
     supported = {row.construct for row in unexercised if row.pycanha_status == "supported"}
     assert supported == {
         "INCLUDE",
@@ -125,6 +125,7 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
         "IF / SWITCH",
         "FOR / WHILE / REPEAT",
         "DELETE",
+        "GEOMETRY vector",
     }
 
 

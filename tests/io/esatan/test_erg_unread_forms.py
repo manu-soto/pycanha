@@ -64,10 +64,11 @@ def test_a_property_where_a_number_is_due_is_reported(tmp_path: Path) -> None:
     assert "z_ang" in notes[1]
 
 
-def test_a_vector_of_geometries_is_refused_by_name(tmp_path: Path) -> None:
+def test_a_matrix_of_geometries_is_refused_by_name(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path,
-        "GEOMETRY parts[2];\nparts[1] = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 1);\n",
+        "GEOMETRY parts[2, 2];\n"
+        "parts[1, 1] = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 1);\n",
     )
     assert diagnostics.codes() == {"ERG_GEOMETRY_VECTOR"}
     assert list(model.children_recursive()) == []
