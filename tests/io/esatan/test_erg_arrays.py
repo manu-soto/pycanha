@@ -221,10 +221,51 @@ grid[2] = [0.0, 2.0, 0.0];
     assert "ERG_UNRESOLVED_VALUE" in {d.code for d in diagnostics}
 
 
-def test_a_multi_dimensional_array_cannot_be_indexed(tmp_path: Path) -> None:
-    _, diagnostics = build(tmp_path, "REAL m[2, 3];\nm[1, 2] = 4.0;\nM = 0;\n")
+def test_a_matrix_is_read_row_by_row(tmp_path: Path) -> None:
+    """``m[2, 3] = {...}`` fills m[1, 1], m[1, 2], m[1, 3], then the second row."""
+    body = (
+        _PAINT
+        + "REAL m[2, 3] = {0.5, 1.5, 2.5, 3.5, 4.5, 5.5};\n"
+        + _TRIANGLE.format(
+            p1="[m[1, 2], 0.0, 0.0]", p2="[m[2, 1], 0.0, 0.0]", p3="[0.0, m[2, 3], 0.0]"
+        )
+    )
+    model, diagnostics = build(tmp_path, body)
 
-    assert "ERG_ARRAY_DIMENSIONS" in {d.code for d in diagnostics}
+    p1, p2, p3 = corners(model)
+    assert (p1[0], p2[0], p3[1]) == (1.5, 3.5, 5.5)
+    assert not {d.code for d in diagnostics} & {"ERG_UNRESOLVED_VALUE", "ERG_ARRAY_DIMENSIONS"}
+
+
+def test_an_element_of_a_matrix_is_written_and_read(tmp_path: Path) -> None:
+    body = (
+        _PAINT
+        + "POINT q[2, 2];\nq[2, 1] = [0.0, 3.0, 0.0];\nq[1, 2] = [2.0, 0.0, 0.0];\n"
+        + _TRIANGLE.format(p1="[0.0, 0.0, 0.0]", p2="q[1, 2]", p3="q[2, 1]")
+    )
+    model, diagnostics = build(tmp_path, body)
+
+    assert np.allclose(corners(model)[1], [2, 0, 0])
+    assert np.allclose(corners(model)[2], [0, 3, 0])
+    assert "ERG_ARRAY_UNASSIGNED" not in {d.code for d in diagnostics}
+
+
+def test_a_matrix_element_outside_its_extents_is_refused(tmp_path: Path) -> None:
+    _, diagnostics = build(
+        tmp_path, "REAL m[2, 3];\nm[3, 1] = 4.0;\nm[1, 2, 1] = 4.0;\nREAL r = m[1, 4];\n"
+    )
+
+    assert {"ERG_ARRAY_INDEX_RANGE", "ERG_ARRAY_DIMENSIONS", "ERG_UNRESOLVED_VALUE"} <= {
+        d.code for d in diagnostics
+    }
+
+
+def test_an_unwritten_matrix_element_is_reported_where_it_is_read(tmp_path: Path) -> None:
+    _, diagnostics = build(tmp_path, "REAL m[2, 2];\nm[1, 1] = 1.0;\nREAL r = m[2, 2];\n")
+
+    assert [d.message.split("'")[1] for d in diagnostics if d.code == "ERG_ARRAY_UNASSIGNED"] == [
+        "m[2, 2]"
+    ]
 
 
 def test_a_multi_dimensional_array_survives_whole(tmp_path: Path) -> None:

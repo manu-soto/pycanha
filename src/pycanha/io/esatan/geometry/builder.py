@@ -245,10 +245,10 @@ class _Builder:
         #: Elements of each array that no assignment has reached yet, so that
         #: reading one can be reported.
         self.unassigned: dict[str, set[int]] = {}
-        #: Arrays declared with more than one dimension.  Usable whole, but not
-        #: indexable, so a write to one is refused rather than left to overwrite
-        #: the whole table.
-        self.multi_dim: set[str] = set()
+        #: Arrays declared with more than one dimension, with their extents.
+        #: Their elements are held in :attr:`arrays` row by row (the last
+        #: subscript runs fastest), which is how an initialiser fills them.
+        self.multi_dim: dict[str, tuple[int, ...]] = {}
         self.senses: dict[str, int] = {}
         self.box_axes: dict[str, BoxAxes] = {}
         self.prism_corners: dict[str, PrismCorners] = {}
@@ -708,8 +708,8 @@ class _Builder:
         elif target.name in self.multi_dim:
             self.diagnostics.unsupported(
                 "ERG_ARRAY_DIMENSIONS",
-                f"'{target.name}' is a multi-dimensional array; only one-dimensional arrays "
-                "can be indexed, so the assignment was skipped",
+                f"'{target.name}' is a multi-dimensional array whose extents could not be "
+                "read, so the assignment was skipped",
                 line=statement.line,
             )
         elif target.environment is not None and self.declared.get(target.name) == "OPTICAL":
@@ -1128,7 +1128,7 @@ class _Builder:
             return
         for table in tables:
             table.pop(name, None)
-        self.multi_dim.discard(name)
+        self.multi_dim.pop(name, None)
 
     def _rename(self, call: ast.Call) -> None:
         """``RENAME(old_name = "X", new_name = "Y")``, and the older
@@ -1273,7 +1273,37 @@ class _Builder:
                 args={key: self._with_bulk_fields(arg) for key, arg in expr.args.items()},
                 positional=tuple(self._with_bulk_fields(arg) for arg in expr.positional),
             )
+        elif isinstance(expr, ast.Index):
+            result = self._matrix_element(expr)
         return result
+
+    def _matrix_element(self, index: ast.Index) -> ast.Expr:
+        """``m[i, j]`` of a multi-dimensional array as the value it holds.
+
+        The evaluator indexes one-dimensional arrays itself; an element of a
+        matrix is looked up here, row by row as the array holds it.
+        """
+        indices = tuple(self._with_bulk_fields(item) for item in index.indices)
+        shape = self.multi_dim.get(index.name)
+        if not shape or index.name not in self.arrays:
+            if indices == index.indices:
+                return index
+            return dataclasses.replace(index, indices=indices)
+        if len(indices) != len(shape):
+            msg = (
+                f"{index.name} is read with {len(indices)} subscripts and declared "
+                f"with {len(shape)}"
+            )
+            raise EvaluationError(msg)
+        subscripts = [as_int(evaluate(item, self.variables)) for item in indices]
+        position = _flat_position(subscripts, shape)
+        if position is None:
+            msg = (
+                f"index [{', '.join(map(str, subscripts))}] is outside "
+                f"{_extent_text(index.name, shape)}"
+            )
+            raise EvaluationError(msg)
+        return _literal(self.arrays[index.name][position - 1], index)
 
     def _bulk_field_number(self, ref: ast.Ref) -> ast.Num | None:
         """``AL.COND`` as a number, when AL is a bulk whose field is set."""
@@ -1308,21 +1338,21 @@ class _Builder:
         """
         for index in _iter_indices(expr):
             pending = self.unassigned.get(index.name)
-            if pending is None or len(index.indices) != 1:
+            shape = self.multi_dim.get(index.name) or (len(self.arrays.get(index.name, ())),)
+            if pending is None or len(index.indices) != len(shape):
                 continue
-            position = self._evaluate(index.indices[0], line, quiet=True)
-            if position is None:
-                continue
+            positions = [self._evaluate(item, line, quiet=True) for item in index.indices]
             try:
-                which = as_int(position)
+                subscripts = [as_int(position) for position in positions if position is not None]
             except EvaluationError:
                 continue
-            if which in pending:
+            which = _flat_position(subscripts, shape) if len(subscripts) == len(shape) else None
+            if which is not None and which in pending:
                 zero = self.arrays[index.name][which - 1]
                 self.diagnostics.warning(
                     "ERG_ARRAY_UNASSIGNED",
-                    f"'{index.name}[{which}]' is read but never assigned; it holds {zero}, "
-                    "which is what the source format would also use",
+                    f"'{index.name}[{', '.join(map(str, subscripts))}]' is read but never "
+                    f"assigned; it holds {zero}, which is what the source format would also use",
                     line=line,
                 )
 
@@ -1342,24 +1372,26 @@ class _Builder:
         name = statement.name
         initial = None if statement.init is None else self._evaluate(statement.init, statement.line)
 
-        # Multi-dimensional arrays keep their initialiser and stay usable whole;
-        # only indexing one is refused, because the element order is what this
-        # reader does not know.  Reported there, not here, so the far commoner
-        # pass-the-whole-table use costs nothing.
-        if len(statement.dims) != 1:
-            self.multi_dim.add(name)
+        # A matrix keeps its initialiser whole, as a property table is passed
+        # by name, and holds its elements row by row: the source format fills
+        # `m[2, 2] = {1, 2, 3, 4}` as m[1, 1] = 1, m[1, 2] = 2, m[2, 1] = 3.
+        extents = []
+        for dim in statement.dims:
+            extent = self._evaluate(dim, statement.line)
+            try:
+                extents.append(as_int(extent) if extent is not None else 0)
+            except EvaluationError as exc:
+                self.diagnostics.warning("ERG_UNRESOLVED_VALUE", str(exc), line=statement.line)
+                extents.append(0)
+        if len(extents) != 1:
+            self.multi_dim[name] = tuple(extents) if min(extents) > 0 else ()
             if initial is not None:
                 self.variables[name] = initial
+            if not self.multi_dim[name]:
+                return
+        elif extents[0] <= 0:
             return
-
-        size = self._evaluate(statement.dims[0], statement.line)
-        if size is None:
-            return
-        try:
-            count = as_int(size)
-        except EvaluationError as exc:
-            self.diagnostics.warning("ERG_UNRESOLVED_VALUE", str(exc), line=statement.line)
-            return
+        count = math.prod(extents)
 
         if isinstance(initial, tuple) and len(initial) == count:
             self.arrays[name] = list(initial)
@@ -1380,31 +1412,34 @@ class _Builder:
         target = statement.target
         line = statement.line
         elements = self.arrays[name]
+        shape = self.multi_dim.get(name) or (len(elements),)
 
-        if len(target.indices) != 1:
+        if len(target.indices) != len(shape):
             self.diagnostics.unsupported(
                 "ERG_ARRAY_DIMENSIONS",
-                f"'{name}' is written with {len(target.indices)} subscripts; only "
-                "one-dimensional arrays can be indexed, so the assignment was skipped",
+                f"'{name}' is written with {len(target.indices)} subscripts and declared with "
+                f"{len(shape)}, so the assignment was skipped",
                 line=line,
             )
             return
 
-        position = self._evaluate(target.indices[0], line)
+        evaluated = [self._evaluate(item, line) for item in target.indices]
+        positions = [position for position in evaluated if position is not None]
         value = self._evaluate(statement.value, line)
-        if position is None or value is None:
+        if value is None or len(positions) != len(evaluated):
             return
         try:
-            index = as_int(position)
+            subscripts = [as_int(position) for position in positions]
         except EvaluationError as exc:
             self.diagnostics.warning("ERG_UNRESOLVED_VALUE", str(exc), line=line)
             return
 
-        if not 1 <= index <= len(elements):
+        index = _flat_position(subscripts, shape)
+        if index is None:
             self.diagnostics.error(
                 "ERG_ARRAY_INDEX_RANGE",
-                f"'{name}[{index}]' is outside the declared {name}[1..{len(elements)}]; "
-                "the assignment was skipped",
+                f"'{name}[{', '.join(map(str, subscripts))}]' is outside the declared "
+                f"{_extent_text(name, shape)}; the assignment was skipped",
                 line=line,
             )
             return
@@ -3118,6 +3153,40 @@ def _type_mismatch(kind: str, value: Value) -> str:
     if kind == "INTEGER" and isinstance(value, float) and not value.is_integer():
         return "an INTEGER cannot hold a REAL"
     return ""
+
+
+def _flat_position(subscripts: Sequence[int], shape: Sequence[int]) -> int | None:
+    """The 1-based place of an element held row by row, or None when it is outside."""
+    if len(subscripts) != len(shape) or any(
+        not 1 <= sub <= extent for sub, extent in zip(subscripts, shape, strict=True)
+    ):
+        return None
+    position = 0
+    for sub, extent in zip(subscripts, shape, strict=True):
+        position = position * extent + (sub - 1)
+    return position + 1
+
+
+def _extent_text(name: str, shape: Sequence[int]) -> str:
+    """``m[1..2, 1..3]``: the declared extents, for a message."""
+    return f"{name}[{', '.join(f'1..{extent}' for extent in shape)}]"
+
+
+def _literal(value: Value, where: ast.Index) -> ast.Expr:
+    """A value held by an array as the literal that stands for it in an expression."""
+
+    def number(item: int | float) -> ast.Num:
+        return ast.Num(item, line=where.line, end_line=where.end_line, source=where.source)
+
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return number(value)
+    if isinstance(value, tuple) and all(
+        isinstance(item, int | float) and not isinstance(item, bool) for item in value
+    ):
+        items = tuple(number(item) for item in value if isinstance(item, int | float))
+        return ast.Vector(items, line=where.line, end_line=where.end_line, source=where.source)
+    msg = f"{where.name} holds {value!r}, which cannot be read as an element"
+    raise EvaluationError(msg)
 
 
 def _iter_indices(expr: ast.Expr) -> Iterable[ast.Index]:

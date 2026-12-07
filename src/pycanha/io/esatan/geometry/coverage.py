@@ -235,8 +235,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "REAL / INTEGER / CONST": _Entry("statement", status="supported"),
     "array declaration": _Entry(
         "statement",
-        "one-dimensional only; a multi-dimensional one is usable whole but cannot be indexed",
-        status="lossy",
+        "vectors and matrices; a matrix's initialiser fills it row by row (the last subscript "
+        "fastest), and the array stays usable whole",
+        status="supported",
     ),
     "array element assignment": _Entry(
         "statement",
