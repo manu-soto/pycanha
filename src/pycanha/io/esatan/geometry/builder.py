@@ -209,6 +209,14 @@ def _transformation(
     )
 
 
+@dataclasses.dataclass
+class _LanguageState:
+    """What the builder tracks about the language itself rather than the geometry."""
+
+    shell_inputs: set[str] = dataclasses.field(default_factory=set)
+    """The variables a shell was built from (see ``_Builder._store_value``)."""
+
+
 class _Builder:
     """One pass over the statements of one model."""
 
@@ -290,8 +298,8 @@ class _Builder:
         #: that last named it with the node's place among that sum's shapes.
         self._nodes: dict[str, ModelNode] = {}
         self._node_owners: dict[str, tuple[str, int]] = {}
-        #: The variables a shell was built from (see _store_value).
-        self._shell_inputs: set[str] = set()
+        #: The language's own bookkeeping, kept in one place.
+        self._language = _LanguageState()
 
     # -- entry point -------------------------------------------------------
 
@@ -729,7 +737,7 @@ class _Builder:
     def _assign_call(self, name: str, call: ast.Call, line: int) -> None:
         function = call.name.upper()
         if function in PRIMITIVES or function in BOXES or function in PRISMS:
-            self._shell_inputs.update(_names_read(call))
+            self._language.shell_inputs.update(_names_read(call))
             self._build_shell(function, name, call, line)
         elif function == "SHELL_HALF_SPACE":
             self._half_space(name, call, line)
@@ -1463,7 +1471,7 @@ class _Builder:
             )
             return
         if (
-            name in self._shell_inputs
+            name in self._language.shell_inputs
             and self.declared.get(name) in _FOLLOWED_KINDS
             and self.variables.get(name, value) != value
         ):
@@ -2898,7 +2906,7 @@ class _Builder:
         if point is not None:
             values: list[Value] = list(point)
             values[parts[attribute]] = number
-            if name in self._shell_inputs and tuple(values) != point:
+            if name in self._language.shell_inputs and tuple(values) != point:
                 self.diagnostics.warning(
                     "ERG_REBOUND_VARIABLE",
                     f"'{name}.{attribute}' is set to {number}; geometry already built from "
