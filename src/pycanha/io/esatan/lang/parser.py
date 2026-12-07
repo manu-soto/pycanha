@@ -557,6 +557,7 @@ def parse_file(
     collector: DiagnosticCollector | None = None,
     resolver: IncludeResolver | None = None,
     workers: int | None = None,
+    prefix: str = "ERG",
     _seen: frozenset[Path] = frozenset(),
 ) -> ast.ModelFile:
     """Parse a file, splicing every ``INCLUDE`` into the statement stream.
@@ -568,6 +569,9 @@ def parse_file(
     included files (see :mod:`pycanha.io.esatan.includes`); without one they
     are looked for where they say, with no relocation.  A file that cannot be
     found, or an include cycle, raises :class:`EsatanParseError`.
+
+    *prefix* starts the codes of the diagnostics the parse reports (``ERG``
+    for geometry), so that they join the family of the reader that asked.
     """
     resolved = Path(path).resolve()
     is_root = not _seen
@@ -580,7 +584,7 @@ def parse_file(
         text, stray_lines = _blank_stray_comment_ends(text)
         for line in stray_lines:
             collector.error(
-                "ERG_STRAY_COMMENT_END",
+                f"{prefix}_STRAY_COMMENT_END",
                 f"{path}:{line}: '*/' closes no comment; ignored",
                 line=line,
                 source=str(path),
@@ -616,6 +620,7 @@ def parse_file(
                 collector=collector,
                 resolver=resolver,
                 workers=workers,
+                prefix=prefix,
                 _seen=_seen | {resolved},
             )
             statements.extend(included.statements)

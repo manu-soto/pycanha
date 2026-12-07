@@ -53,7 +53,14 @@ _CONTROL = (ast.IfBlock, ast.ForBlock, ast.WhileBlock, ast.RepeatBlock, ast.Swit
 
 
 class Executor(Protocol):
-    """What a reader supplies: the meaning of every statement that is not control flow."""
+    """What a reader supplies: the meaning of every statement that is not control flow.
+
+    A reader whose objects carry attributes, or that answers functions with
+    named arguments (a radiative case's ``NUM_ORBIT_POSITIONS``,
+    ``IN_ECLIPSE``), gives them to :func:`~.evaluate.evaluate` as its
+    ``attributes`` and ``functions`` hooks inside :meth:`value`; the
+    interpreter needs nothing more, since every test goes through it.
+    """
 
     def execute(self, statement: ast.Statement) -> None:
         """Apply one statement: a declaration, an assignment, a call, a deletion."""
