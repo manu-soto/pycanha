@@ -355,6 +355,14 @@ _ROWS: tuple[Row, ...] = (
         "full grid as a sum of products of tables of one variable",
     ),
     Row(
+        "NODFNC and CNDFNC of type 1, CNDFNC of type 3 and CNDFN3",
+        "$NODES, $CONDUCTORS",
+        "supported",
+        "",
+        "the interpolation at the node's temperature or the conductor's mean one, or the mean "
+        "of the table between the conductor's two temperatures (other types: dropped)",
+    ),
+    Row(
         "a REAL or INTEGER value passed to an interpolation function (20.0, not 20.0D0)",
         "$NODES, $CONDUCTORS",
         "dropped",

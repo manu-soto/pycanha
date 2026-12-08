@@ -130,8 +130,12 @@ an array ``A(2, n)`` of x, y pairs, ``CNDFN1(Tn1, Tn2, A, 1)`` at the mean of
 the two temperatures, ``INTRP2(x, y, A, 1)`` in a ``$TABLE`` of two variables
 on a full grid -- becomes a call of linear tables of the model
 (``model.tmm.parameters.table_names()``), which takes the end value outside the
-data, so the formula follows the temperatures. Another order, and the other
-intrinsic functions, leave the entity without its formula, with an error. These
+data, so the formula follows the temperatures. ``CNDFN3(Tn1, Tn2, A)``, the
+mean of ``A`` between the two temperatures, becomes a call ``A(from, to)`` of the
+table's mean, and the shorthands ``NODFNC(1, A, N)`` of a node entity and
+``CNDFNC(1, A, N)`` / ``CNDFNC(3, A)`` of a GL the calls they stand for. Another
+order or type, and the other intrinsic functions, leave the entity without its
+formula, with an error. These
 functions take the values of their variables in double precision: an
 expression that passes a REAL literal without a D exponent (``20.0``), an
 INTEGER literal or constant, or an expression of only these, is refused the same

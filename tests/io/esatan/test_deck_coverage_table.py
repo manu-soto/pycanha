@@ -285,6 +285,11 @@ EXAMPLES: dict[str, Example] = {
         _CX_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = INTRP1(T1, CX, 1);\n",
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.2),
     ),
+    "NODFNC and CNDFNC of type 1, CNDFNC of type 3 and CNDFN3": Example(
+        _CX_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = CNDFNC(3, CX);\n",
+        # The mean of CX between 20 and 30 degC.
+        probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.25),
+    ),
     "a REAL or INTEGER value passed to an interpolation function (20.0, not 20.0D0)": Example(
         _CX_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = INTRP1(20.0, CX, 1);\n"
     ),

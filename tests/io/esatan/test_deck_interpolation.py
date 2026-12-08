@@ -185,3 +185,42 @@ def test_one_table_for_every_call_of_an_array(tmp_path: Path) -> None:
     names = [name.upper() for name in tm.tmm.parameters.table_names()]
     assert names.count("CX") == 1
     assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == pytest.approx(0.14)
+
+
+def test_the_shorthands_and_the_table_mean(tmp_path: Path) -> None:
+    nodes = (
+        "$NODES\nD1 = 'a', T = 20.0, C = NODFNC(1, HT, 1) * 2.0;\n"
+        "D2 = 'b', T = 40.0, C = 1.0;\nD3 = 'c', T = -50.0, C = 1.0;\n"
+    )
+    conductors = (
+        "GL(1, 2) = CNDFNC(1, CX, 1);\nGL(2, 3) = CNDFNC(3, CX) * 2.0;\n"
+        "GR(1, 3) = CNDFN3(T1, T3, HT);\n"
+    )
+    tm, counts = _read(tmp_path, nodes, conductors)
+    assert "DECK_FORMULA_NOT_BUILT" not in counts
+    assert tm.tmm.nodes.get_C(1) == pytest.approx(2.0 * 14.0)
+    assert _gl(tm, 1, 2) == pytest.approx(1.3)
+    # The mean between the two temperatures, the end value below the data:
+    # CX from -50 to 40 degC is (50 * 1.0 + 40 * 1.2) / 90, HT from -50 to 20
+    # (either order) is (50 * 10.0 + 20 * 12.0) / 70.
+    assert _gl(tm, 2, 3) == pytest.approx(2.0 * 98.0 / 90.0, rel=1e-12)
+    gr = tm.tmm.radiative_couplings.get_coupling_value(1, 3)
+    assert gr == pytest.approx(740.0 / 70.0, rel=1e-12)
+    _at(tm, t2=60.0, t3=80.0)
+    assert _gl(tm, 2, 3) == pytest.approx(2.0 * 1.7, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("node", "conductor"),
+    [
+        ("C = NODFNC(2, MYFUN);", "GL(1, 2) = 1.0;"),
+        ("C = 1.0;", "GL(1, 2) = CNDFNC(4, CX);"),
+        ("C = 1.0;", "GR(1, 2) = CNDFNC(1, CX, 1);"),
+        ("C = CNDFNC(1, CX, 1);", "GL(1, 2) = 1.0;"),
+        ("C = 1.0;", "GL(1, 2) = NODFNC(1, CX, 1);"),
+    ],
+)
+def test_other_shorthands_are_named(tmp_path: Path, node: str, conductor: str) -> None:
+    nodes = f"$NODES\nD1 = 'a', T = 20.0, {node}\nD2 = 'b', T = 40.0, C = 1.0;\n"
+    _tm, counts = _read(tmp_path, nodes, conductor + "\n")
+    assert counts["DECK_FORMULA_NOT_BUILT"] == 1

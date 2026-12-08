@@ -2732,7 +2732,8 @@ class ESATANReader:
         * parameter-only expressions (``k1*7.0+5.3``) -> kind ``PARAMETERS``
         * expressions referencing model entities (``3.0*C25``) -> kind ``ENTITIES``
         * the interpolation calls ``INTRP1``, ``NODFN1``, ``CNDFN1`` and
-          ``INTRP2`` of order 1 are first made calls of the model's tables
+          ``INTRP2`` of order 1, the mean ``CNDFN3`` and the shorthands
+          ``NODFNC`` / ``CNDFNC`` are first made calls of the model's tables
           (:mod:`pycanha.io.esatan.interpolation`);
         * other ESATAN intrinsics are rejected with ``ValueError``: an error
           record, and the entity is left without a formula.
@@ -2758,7 +2759,7 @@ class ESATANReader:
             if not self._argument_types_accepted(pending):
                 continue
             try:
-                expr = self._interpolations_in(pending.expr)
+                expr = self._interpolations_in(pending.expr, pending)
             except interpolation.InterpolationError as exc:
                 self._diagnostics.error(
                     "DECK_FORMULA_NOT_BUILT",
@@ -2820,15 +2821,48 @@ class ESATANReader:
 
     # ------------------------------------------------- interpolation calls
 
-    def _interpolations_in(self, expr: str) -> str:
+    def _interpolations_in(self, expr: str, pending: _PendingFormula | None = None) -> str:
         """``expr`` with its interpolation calls made calls of the model's tables.
 
         See :mod:`pycanha.io.esatan.interpolation`; raises its
-        ``InterpolationError`` for a call that cannot be made one.
+        ``InterpolationError`` for a call that cannot be made one.  ``pending``
+        is the entity the expression gives, which the shorthands NODFNC and
+        CNDFNC read their temperatures from.
         """
         if not interpolation.has_calls(expr):
             return expr
-        return interpolation.rewrite_calls(expr, self._table_call)
+        return interpolation.rewrite_calls(expr, partial(self._table_call, pending=pending))
+
+    def _shorthand_call(self, call: interpolation.Call, pending: _PendingFormula | None) -> str:
+        """NODFNC(1, A, N) of a node entity, CNDFNC(1, A, N) / CNDFNC(3, A) of a GL, as a call.
+
+        Made the call it stands for (NODFN1 at the node's temperature, CNDFN1
+        or CNDFN3 between the conductor's two), which ESATAN-TMS writes for it.
+        """
+        try:
+            kind = int(call.arguments[0])
+        except ValueError:
+            msg = f"{call.function}: the type {call.arguments[0]!r} is not an integer number"
+            raise interpolation.InterpolationError(msg) from None
+        node_function = call.function == "NODFNC"
+        if pending is None or (pending.node2 is None) != node_function:
+            where = "a node entity" if node_function else "a GL"
+            msg = f"{call.function} is read in the expression of {where} only"
+            raise interpolation.InterpolationError(msg)
+        if not node_function and pending.kind != "GL":
+            msg = "CNDFNC is read in the expression of a GL only"
+            raise interpolation.InterpolationError(msg)
+        temperatures = [self._in_user_temperatures(f"T{pending.node1}")]
+        if pending.node2 is not None:
+            temperatures.append(self._in_user_temperatures(f"T{pending.node2}"))
+        arguments = call.arguments[1:]
+        if kind == 1 and len(arguments) == 2:
+            function = "NODFN1" if node_function else "CNDFN1"
+            return self._table_call(interpolation.Call(function, (*temperatures, *arguments)))
+        if kind == 3 and not node_function and len(arguments) == 1:
+            return self._table_call(interpolation.Call("CNDFN3", (*temperatures, *arguments)))
+        msg = f"{call.function} of type {kind} with {len(arguments)} more arguments is not read"
+        raise interpolation.InterpolationError(msg)
 
     def _find_argument_mismatches(self, raw: str) -> None:
         """Note the expressions that pass an interpolation function a value of another type.
@@ -2957,8 +2991,15 @@ class ESATANReader:
         )
         return True
 
-    def _table_call(self, call: interpolation.Call) -> str:
+    def _table_call(self, call: interpolation.Call, pending: _PendingFormula | None = None) -> str:
         """The calls of tables that compute one interpolation call."""
+        if call.function in ("NODFNC", "CNDFNC"):
+            return self._shorthand_call(call, pending)
+        if call.function == "CNDFN3":
+            # The mean between the two temperatures: a call with two arguments.
+            first, second, name = call.arguments
+            x, y = self._pairs_of(name)
+            return f"{self._linear_table_of(name, x, y)}({first}, {second})"
         *arguments, name, order = call.arguments
         if call.function == "INTRP2":
             xs, ys, values = self._grid_of(name)
