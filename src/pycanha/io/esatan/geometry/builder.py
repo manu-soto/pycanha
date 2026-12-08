@@ -2039,7 +2039,7 @@ class _Builder:
         makes the face ordering observable in the node numbers.
         """
         items: list[GeometryItem] = []
-        offset = 0
+        offsets = dict.fromkeys(_BOTH_SIDES, 0)
         for face in faces:
             item = GeometryItem(
                 self._core_name(f"{name}_{face.suffix}"), face.primitive, ThermalMesh()
@@ -2049,23 +2049,19 @@ class _Builder:
                 item.name, item, call, args, _BOTH_SIDES, line, directions=face.directions
             )
             # The faces of one solid share a node sequence in ESATAN; each face
-            # here continues where the previous one stopped, in the order
-            # box_faces / prism_faces give them, which is ESATAN's.
-            self._offset_nodes(item.thermal_mesh, offset)
-            offset += item.thermal_mesh.num_face_pairs
+            # here starts after the previous one's rows (its direction-2 cells
+            # times its direction-2 step), in the order box_faces / prism_faces
+            # give them, which is ESATAN's.
+            mesh = item.thermal_mesh
+            for side in _BOTH_SIDES:
+                start = getattr(mesh, f"node{side}_start")
+                if start >= 0:
+                    setattr(mesh, f"node{side}_start", start + offsets[side])
+                    offsets[side] += (len(mesh.dir2_mesh) - 1) * _row_step(mesh, side)
             items.append(item)
         self._register(name, GeometryGroup(self._core_name(name), list(items)))
         self._faces[name] = items
-        return offset > len(faces)
-
-    @staticmethod
-    def _offset_nodes(mesh: pcc.gmm.ThermalMesh, offset: int) -> None:
-        """Advance a face's node numbering by *offset* whole faces."""
-        for side in _BOTH_SIDES:
-            start = getattr(mesh, f"node{side}_start")
-            if start >= 0:
-                step = getattr(mesh, f"node{side}_step")
-                setattr(mesh, f"node{side}_start", start + offset * step)
+        return any(item.thermal_mesh.num_face_pairs > 1 for item in items)
 
     def _core_name(self, name: str) -> str:
         """The name the model gives the object of symbol *name*.
@@ -2162,7 +2158,7 @@ class _Builder:
         self._apply_activity(mesh, args, sides, line)
         self._apply_materials(mesh, call, args, sides, line)
         self._apply_thickness(mesh, args, sides, line)
-        self._apply_nodes(name, mesh, args, sides, line)
+        self._apply_nodes(name, mesh, args, sides, line, directions)
         self._report_dropped(name, args, sides, line)
         self._defer_attributes(name, call, args, sides, line)
 
@@ -2360,9 +2356,15 @@ class _Builder:
             mesh.side2_thick = second
 
     def _apply_nodes(
-        self, name: str, mesh: pcc.gmm.ThermalMesh, args: Arguments, sides: Sequence[int], line: int
+        self,
+        name: str,
+        mesh: pcc.gmm.ThermalMesh,
+        args: Arguments,
+        sides: Sequence[int],
+        line: int,
+        directions: tuple[int, int] = (1, 2),
     ) -> None:
-        """Map ``nbase`` / ``ndelta`` onto the per-side start and step.
+        """Map ``nbase`` / ``ndelta`` onto the per-side start and steps.
 
         A missing or zero ``nbase`` asks ESATAN to number the surface itself;
         it is numbered once the whole file is read (:meth:`_number_automatically`).
@@ -2376,31 +2378,48 @@ class _Builder:
                 setattr(mesh, f"node{side}_start", -1)
                 continue
             setattr(mesh, f"node{side}_start", base)
-            setattr(mesh, f"node{side}_step", self._node_step(name, args, side, line))
+            step, row_step = self._node_steps(name, mesh, args, side, line, directions)
+            setattr(mesh, f"node{side}_step", step)
+            if row_step is not None:
+                setattr(mesh, f"node{side}_dir2_step", row_step)
 
-    def _node_step(self, name: str, args: Arguments, side: int, line: int) -> int:
-        """The node-number increment, reconciling the per-direction forms.
+    def _node_steps(
+        self,
+        name: str,
+        mesh: pcc.gmm.ThermalMesh,
+        args: Arguments,
+        side: int,
+        line: int,
+        directions: tuple[int, int],
+    ) -> tuple[int, int | None]:
+        """The node-number steps along a surface's two directions on *side*.
 
-        ESATAN can give a different increment per parametric direction;
-        pycanha's step is a single scalar, so two different values cannot be
-        represented and the pair is reported and reduced to the first.
+        ``ndelta<side>_<d>`` steps direction *d* of the primitive (a box has
+        three; each face takes those of the two it spans, whichever way it
+        runs).  Without one, direction 1 takes ``ndelta<side>`` (or 1) and
+        direction 2 continues after the nodes of direction 1 -- the second value
+        is then None.  A direction-2 step of its own needs a mesh with
+        per-direction steps; on one without, it is reported and the numbers
+        continue after direction 1.
         """
-        per_direction = [
-            args.integer(f"ndelta{side}_{direction}", 0)
-            for direction in (1, 2)
-            if f"ndelta{side}_{direction}" in args
-        ]
-        if not per_direction:
-            key = f"ndelta{side}" if f"ndelta{side}" in args else "ndelta"
-            return args.integer(key, 1)
-        if len(set(per_direction)) > 1:
-            self.diagnostics.warning(
-                "ERG_PER_DIRECTION_NDELTA",
-                f"'{name}' surface {side} has different node increments per direction "
-                f"({per_direction}); only a single increment is representable, using the first",
-                line=line,
-            )
-        return per_direction[0]
+        single_key = f"ndelta{side}" if f"ndelta{side}" in args else "ndelta"
+        single = args.integer(single_key, 1)
+        first, second = (f"ndelta{side}_{abs(direction)}" for direction in directions)
+        step = args.integer(first, single) if first in args else single
+        if second not in args:
+            return step, None
+        row_step = args.integer(second, 0)
+        if row_step == step * (len(mesh.dir1_mesh) - 1):
+            return step, None
+        if hasattr(mesh, f"node{side}_dir2_step"):
+            return step, row_step
+        self.diagnostics.warning(
+            "ERG_PER_DIRECTION_NDELTA",
+            f"'{name}' surface {side} steps its node numbers by {row_step} along direction 2, "
+            "which this mesh cannot hold; they continue after direction 1 instead",
+            line=line,
+        )
+        return step, None
 
     def _report_dropped(self, name: str, args: Arguments, sides: Sequence[int], line: int) -> None:
         """Emit one diagnostic per attribute that has nowhere to go."""
@@ -3419,6 +3438,14 @@ def _literal(value: Value, where: ast.Index) -> ast.Expr:
         return ast.Vector(items, line=where.line, end_line=where.end_line, source=where.source)
     msg = f"{where.name} holds {value!r}, which cannot be read as an element"
     raise EvaluationError(msg)
+
+
+def _row_step(mesh: pcc.gmm.ThermalMesh, side: int) -> int:
+    """The node-number step from one row of *mesh* to the next (along direction 2)."""
+    node_step = getattr(mesh, "node_step", None)
+    if node_step is not None:
+        return int(node_step(2, side))
+    return int(getattr(mesh, f"node{side}_step")) * (len(mesh.dir1_mesh) - 1)
 
 
 def _iter_indices(expr: ast.Expr) -> Iterable[ast.Index]:

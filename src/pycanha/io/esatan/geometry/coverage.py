@@ -183,7 +183,11 @@ _INVENTORY: Mapping[str, _Entry] = {
         status="supported",
     ),
     "ndeltaY_X (per direction)": _Entry(
-        "nodes", "a single scalar step; the first value is used", status="lossy"
+        "nodes",
+        "a step per direction, a box's faces taking those of the directions they span; a "
+        "direction-2 step other than the consecutive one needs a mesh with per-direction steps, "
+        "and without one it is reported and the numbers continue after direction 1",
+        status="lossy",
     ),
     "face order within a surface": _Entry(
         "nodes", "direction 1 varies fastest, as STEP-TAS does", status="supported"
