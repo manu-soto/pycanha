@@ -11,6 +11,7 @@ that each file sees what the earlier ones declared::
 
 from __future__ import annotations
 
+from .cavities import CavitySpec, FaceSelection, face_selection
 from .erk import read_esatan_erk
 from .session import CaseFileRead, ValueStore, WorkbenchSession, read_erg_session
 from .specs import (
@@ -27,11 +28,14 @@ __all__ = [
     "AttributeValue",
     "CalculationRequest",
     "CaseFileRead",
+    "CavitySpec",
+    "FaceSelection",
     "GeometrySelection",
     "PropertySpec",
     "RadiativeCaseSpec",
     "ValueStore",
     "WorkbenchSession",
+    "face_selection",
     "read_erg_session",
     "read_esatan_erk",
 ]

@@ -45,6 +45,7 @@ from ..lang.signatures import (
     Signature,
     bind,
 )
+from .cavities import DEFINE_CAVITY, GEOMETRY_REFERENCE_KINDS, CavitySpec, reference_base
 from .executor import CaseExecutor, Procedure, ReportedError, names_read, tally_structure
 from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, MissionNotReadError, refusals
 from .session import CaseFileRead, WorkbenchSession
@@ -288,7 +289,6 @@ RESULT_ATTRIBUTES = frozenset(
 #: Procedures of a radiative-case file that are named but not read yet, with
 #: what is missing without them.
 LATER_PROCEDURES: Mapping[str, str] = {
-    "DEFINE_CAVITY": "the cavity has no faces, so a case limited to it traces none",
     "DIRECTED_EMISSION": "the case has no directed emitters",
     "SET_BOUNDARY_CONDITION": "the boundary condition is not tied to the case",
 }
@@ -411,6 +411,7 @@ class _ErkExecutor(CaseExecutor):
     def delete_object(self, name: str) -> None:
         self.session.radiative_cases.pop(name, None)
         self.session.properties.pop(name, None)
+        self.session.cavities.pop(name, None)
 
     # -- attributes ------------------------------------------------------------
 
@@ -889,6 +890,67 @@ def _define_mission(
         )
 
 
+def _define_cavity(
+    executor: CaseExecutor, binding: Binding, call: ast.Call, _target: str | None
+) -> None:
+    named = binding.get("cavity")
+    if not isinstance(named, Reference):
+        return
+    line = call.line
+    origin = binding.get("from") or binding.get("fromsurface")
+    if origin is None and binding.get("external") is True:
+        origin = "the environment"
+    if origin is not None:
+        executor.unsupported(
+            "CAVITY_BY_RAYS",
+            f"cavity {named.name} is found by tracing rays from {origin!r}, which needs a "
+            "visibility pass first; it has no faces here",
+            line,
+        )
+        return
+    if "element_list" not in binding:
+        executor.error(
+            "CAVITY_EMPTY",
+            f"cavity {named.name} is given neither an element list nor a way to find its faces; "
+            "it has none",
+            line,
+        )
+    if "configuration" in binding:
+        executor.unsupported(
+            "CONFIGURATION",
+            "configuration is read by name, but configurations are not applied; the cavity "
+            "takes the nominal placement",
+            line,
+        )
+    elements = binding.get("element_list")
+    names = (
+        tuple(item for item in elements if isinstance(item, str))
+        if isinstance(elements, tuple)
+        else ()
+    )
+    if executor.session.geometry is not None:
+        unknown = [
+            name
+            for name in names
+            if executor.session.kind_of(reference_base(name)) not in GEOMETRY_REFERENCE_KINDS
+        ]
+        if unknown:
+            executor.error(
+                "CAVITY_ELEMENT",
+                f"cavity {named.name} names {', '.join(unknown)}, which the geometry does not "
+                "hold; those elements are left out",
+                line,
+            )
+            names = tuple(name for name in names if name not in unknown)
+    executor.session.cavities[named.name] = CavitySpec(
+        name=named.name,
+        elements=names,
+        description=str(binding.get("description") or ""),
+        source=call.source,
+        line=line,
+    )
+
+
 def _procedure_of(key: str) -> tuple[str, str]:
     """The procedure and argument that set the attribute *key* of a case."""
     if key.startswith("MISSION."):
@@ -904,6 +966,7 @@ PROCEDURES: Mapping[str, Procedure] = {
     "DEFINE_ACCURACY": Procedure(DEFINE_ACCURACY, _define_accuracy),
     "DEFINE_PROPERTY": Procedure(DEFINE_PROPERTY, _define_property, assigned=True),
     "DEFINE_MISSION": Procedure(DEFINE_MISSION, _define_mission),
+    "DEFINE_CAVITY": Procedure(DEFINE_CAVITY, _define_cavity),
     "CALCULATE": Procedure(CALCULATE, _calculate),
 }
 

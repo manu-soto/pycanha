@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from ..geometry.deferred import Deferred
     from ..lang.evaluate import Value
+    from .cavities import CavitySpec
     from .specs import PropertySpec, RadiativeCaseSpec, RadiativeCaseState
 
 __all__ = ["VALUE_KINDS", "CaseFileRead", "ValueStore", "WorkbenchSession", "read_erg_session"]
@@ -212,6 +213,35 @@ class WorkbenchSession:
     properties: dict[str, PropertySpec] = field(default_factory=dict)
     """The properties a case file defined, by name."""
 
+    cavities: dict[str, CavitySpec] = field(default_factory=dict)
+    """The cavities a case file defined by their elements, by name."""
+
+    optical_rows: dict[str, dict[str, tuple[float, ...]]] = field(default_factory=dict)
+    """Every optical row the geometry gave, by optical and property environment
+    (lower case; ``default`` for the row without one)."""
+
+    opticals: dict[str, object] = field(default_factory=dict)
+    """The geometry's optical materials, by name, as its faces hold them."""
+
+    def select_property_environment(self, prop_env: str) -> tuple[str, ...]:
+        """Give every optical the row of *prop_env*, or its default row; no second read.
+
+        The materials are the ones the geometry's faces hold, changed in place,
+        as a radiative case's ``prop_env`` selects them.  Returns the opticals
+        that have a row of *prop_env*.
+        """
+        key = prop_env.strip().lower() or "default"
+        found = []
+        for name, rows in self.optical_rows.items():
+            row = rows.get(key)
+            if row is not None and key != "default":
+                found.append(name)
+            chosen = row if row is not None else rows.get("default")
+            material = self.opticals.get(name)
+            if chosen is not None and material is not None:
+                material.th_optical_properties = list(chosen)  # type: ignore[attr-defined]
+        return tuple(found)
+
     def radiative_case(self, name: str) -> RadiativeCaseSpec:
         """The radiative case *name*, frozen; raises :class:`KeyError` when there is none."""
         return self.radiative_cases[name].spec()
@@ -232,6 +262,8 @@ class WorkbenchSession:
         geometry: object | None = None,
         deferred: Deferred | None = None,
         source: str = "",
+        optical_rows: Mapping[str, Mapping[str, Sequence[float]]] | None = None,
+        opticals: Mapping[str, object] | None = None,
     ) -> WorkbenchSession:
         """A session holding the symbols one read declared (the geometry reader's)."""
         session = cls(model_name=model_name, markers=markers, geometry=geometry, deferred=deferred)
@@ -249,6 +281,9 @@ class WorkbenchSession:
                     session.values.variables[name] = variables[name]
         if source:
             session.files.append(source)
+        for name, rows in (optical_rows or {}).items():
+            session.optical_rows[name] = {key: tuple(row) for key, row in rows.items()}
+        session.opticals.update(opticals or {})
         return session
 
 
@@ -377,6 +412,8 @@ def read_erg_session(
         geometry=model,
         deferred=builder.deferred,
         source=str(path),
+        optical_rows=builder._optical_rows,
+        opticals=builder.opticals,
     )
     return session, collector
 

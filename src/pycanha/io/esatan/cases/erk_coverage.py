@@ -175,6 +175,26 @@ _SPIN = "used by a spinning craft only, which is refused"
 
 #: The mission's arguments and options that are not read exactly.
 _MISSION_OVERRIDES = (
+    _row(
+        "argument",
+        "DEFINE_CAVITY(configuration)",
+        _REFUSED,
+        "ERK_CONFIGURATION",
+        effect=_RESULTS,
+        consequence="the cavity takes the nominal placement",
+    ),
+    _row(
+        "argument",
+        "DEFINE_CAVITY(external)",
+        note="FALSE is read; TRUE (the faces that see the environment) is a cavity found by "
+        "rays, refused as such",
+    ),
+    _row(
+        "argument",
+        "DEFINE_CAVITY(number_of_rays)",
+        _RECORDED,
+        note="used by cavities found by rays only",
+    ),
     _refused_option("orbit_centre", "SUN", "ERK_ORBIT_CENTRE", "only planet-centred orbits"),
     _refused_option("orbit_centre", "MOON", "ERK_ORBIT_CENTRE", "only planet-centred orbits"),
     _refused_option(
@@ -641,6 +661,31 @@ _STATEMENTS = (
         "ERK_PROPERTY_DEPENDENCE",
         effect=_RESULTS,
         consequence="the angle keeps its value",
+    ),
+    # -- cavities
+    _row(
+        "cavity",
+        "cavity found by rays",
+        _REFUSED,
+        "ERK_CAVITY_BY_RAYS",
+        effect=_RESULTS,
+        consequence="the cavity has no faces until a visibility pass exists",
+    ),
+    _row(
+        "cavity",
+        "cavity with no element list",
+        _REFUSED,
+        "ERK_CAVITY_EMPTY",
+        effect=_RESULTS,
+        consequence="the cavity has no faces",
+    ),
+    _row(
+        "cavity",
+        "cavity element the geometry does not hold",
+        _REFUSED,
+        "ERK_CAVITY_ELEMENT",
+        effect=_RESULTS,
+        consequence="the element is left out of the cavity",
     ),
     # -- procedures not read, and their failures
     *(
