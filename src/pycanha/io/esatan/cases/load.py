@@ -37,9 +37,11 @@ from .session import WorkbenchSession, read_erg_session
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
 
+    from pycanha import orbit as orb
     from pycanha.io.diagnostics import Diagnostic
 
     from .analysis import AnalysisCaseSpec
+    from .mission import PositionSpec
     from .specs import RadiativeCaseSpec
 
 __all__ = ["PRODUCTS", "Case", "CaseMissionError", "CaseSelectionError", "load_case"]
@@ -80,7 +82,7 @@ class Case:
     """The thermal model the products give; None for ``products="none"``."""
     report: CoverageReport
     products: str
-    parity: str
+    parity: Literal["esatan", "physical"]
 
     @property
     def geometry(self) -> object | None:
@@ -97,16 +99,23 @@ class Case:
             raise CaseSelectionError(msg)
         return next(iter(self.radiative_cases.values()))
 
-    def mission(self, name: str | None = None) -> Any:
-        """The mission of the radiative case *name*, under the case's parity.
+    def mission(self, name: str | None = None) -> orb.Mission:
+        """The mission of the radiative case *name*, built under the case's parity.
 
-        Raises :class:`CaseMissionError`, naming what the report says about the
-        mission, when the radiative case has none.
+        Raises :class:`CaseMissionError` when the radiative case has none, and
+        the mission's own error, naming every refusal, when it cannot be built.
         """
+        return self._mission(name)[0]
+
+    def timeline(self, name: str | None = None) -> orb.Timeline:
+        """The positions of the radiative case *name* along its mission, as its file asks."""
+        mission, positions = self._mission(name)
+        return positions.timeline(mission)
+
+    def _mission(self, name: str | None) -> tuple[orb.Mission, PositionSpec]:
         spec = self.radiative_case(name)
-        mission = getattr(spec, "mission", None)
-        if mission is not None:
-            return mission.to_mission(self.parity)
+        if spec.mission is not None:
+            return spec.mission.to_mission(self.parity)
         refused = [
             entry.describe()
             for entry in self.report.entries

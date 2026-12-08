@@ -162,6 +162,20 @@ def test_a_radiative_case_without_a_mission_says_so(tmp_path: Path) -> None:
         case.mission()
 
 
+def test_a_radiative_case_gives_its_mission_and_positions(tmp_path: Path) -> None:
+    erk, ere = files(
+        tmp_path,
+        radiative="DEFINE_MISSION(radiative_case = HOT, alt_p = 7.0e5, alt_a = 7.0e5, "
+        'position_method = "ANGLE", angle_gap = 90.0);\n',
+    )
+    case = load_case(erk, ere, on_diagnostic=quiet)
+    mission = case.mission()
+    assert mission is not None
+    timeline = case.timeline()
+    assert len(timeline) == 5
+    assert case.report.serious() == []
+
+
 def test_products_are_checked(tmp_path: Path) -> None:
     erk, ere = files(tmp_path)
     with pytest.raises(NotImplementedError, match="not available yet"):
