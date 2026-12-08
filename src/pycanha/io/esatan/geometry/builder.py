@@ -964,8 +964,8 @@ class _Builder:
         side 1 only, with no thickness (so no capacity) and no conduction of
         their own; they form a group under *name*, so the solid is summed and
         moved like any shape.  The volume nodes and the conductors go to the
-        model's lumped solids.  A cylinder's conductors are not built until
-        their factors are known, and that is reported.  Returns False, building
+        model's lumped solids.  A cylinder's conductors across the axis are not
+        built until their factors are known, and that is reported.  Returns False, building
         nothing, for a form this does not read (refused as before).
         """
         holder: list[LumpedSolid] | None = getattr(self.model, "lumped_solids", None)

@@ -3,7 +3,7 @@
 A box gives one volume node per cell (the cell's capacity, no area), then one
 surface node per boundary cell face (its area, no capacity), joined by the
 bulk's conductivity times area over length.  A cylinder gives the same node set;
-of its conductors only the end faces' are built.
+of its conductors only those along its axis are built.
 """
 
 from __future__ import annotations
@@ -98,6 +98,39 @@ def test_a_cylinder_gives_its_nodes_and_its_end_conductors(tmp_path: Path) -> No
     assert gl(700, 708) == pytest.approx(K * faceted / 0.15)
     assert gl(700, 704) == 0.0
     assert "ERG_SOLID_CONDUCTORS" in diagnostics.codes()
+
+
+def test_a_cylinder_runs_along_its_axis_then_inwards_from_the_outer_ring(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        "GEOMETRY S;\nS = SOLID_CYLINDER_POINTS(point1 = [0.0, 0.0, 0.0], "
+        "point2 = [0.0, 0.0, 0.3], point3 = [0.1, 0.0, 0.0], nodes1 = 1, nodes2 = 2, "
+        f"nodes3 = 2, nbaseVolume = 700, {_COMMON});",
+    )
+    nodes = model.tmm.nodes
+    # Volumes: outer ring low and high, inner core low and high; then the two
+    # curved faces of the outer ring, the base (outer, inner) and the top.
+    assert [n for n in range(700, 720) if nodes.is_node(n)] == list(range(700, 710))
+    outer_ring, core = math.pi * (0.1**2 - 0.05**2), math.pi * 0.05**2
+    assert nodes.get_C(700) == pytest.approx(outer_ring * 0.15 * RHO * CP)
+    assert nodes.get_C(703) == pytest.approx(core * 0.15 * RHO * CP)
+    assert nodes.get_a(704) == pytest.approx(2 * math.pi * 0.1 * 0.15, rel=1e-9)
+    assert nodes.get_a(706) == pytest.approx(outer_ring, rel=1e-9)
+    assert nodes.get_a(707) == pytest.approx(core, rel=1e-9)
+    # Along the axis each ring conducts over its 12-gon area: over the cell's
+    # length to its neighbour, over half of it to an end face.
+    factor = math.sin(2 * math.pi / 12) / (2 * math.pi / 12)
+    gl = model.tmm.conductive_couplings.get_coupling_value
+    assert gl(700, 701) == pytest.approx(K * outer_ring * factor / 0.15)
+    assert gl(700, 706) == pytest.approx(K * outer_ring * factor / 0.075)
+    assert gl(703, 709) == pytest.approx(K * core * factor / 0.075)
+    # Between rings and to the curved faces nothing is built, and that is said.
+    assert gl(700, 702) == 0.0
+    assert gl(700, 704) == 0.0
+    messages = [d.message for d in diagnostics if d.code == "ERG_SOLID_CONDUCTORS"]
+    assert messages
+    assert "between rings" in messages[0]
+    assert "around the axis" not in messages[0]
 
 
 def test_a_mesh_that_is_not_uniform_is_refused(tmp_path: Path) -> None:

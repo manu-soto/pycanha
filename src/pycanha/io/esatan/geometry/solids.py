@@ -13,10 +13,14 @@ follow in the same sequence, one per cell face on the boundary, face by face.
   neighbouring cells, and from a cell's middle to each of its boundary faces.
 * A cylinder (``SOLID_CYLINDER_POINTS``: point1 the base centre, point2 the top
   centre, point3 the radius at the base): direction 1 runs around the axis,
-  counter-clockwise from point3, direction 2 outwards and direction 3 along the
-  axis; its faces are the outer curved one, then the base, then the top.  Of
-  its conductors only a cell's link to an end face is known (for one ring): the
-  end face's area as a 12-gon faceting draws it, over the cell's half-length.
+  counter-clockwise from point3, direction 2 along the axis and direction 3
+  inwards, the outer ring first; its faces are the curved ones of the outer
+  ring (direction 1 fastest, then 2), then the base and the top (direction 1
+  fastest, then 3).  Of its conductors those along the axis are known: a cell's
+  end face conducts over its area as a 12-gon faceting of each sector draws
+  it, over the cell's length to its neighbour and over half of it to an end
+  face.  The links around the axis, between rings and to the curved faces are
+  not built (:func:`cylinder_links_not_built`).
 
 Every face has its outward normal on side 1.
 """
@@ -150,58 +154,59 @@ def cylinder_cells(
     base: int,
     step: int,
 ) -> SolidCells:
-    """The cells and faces of a full solid cylinder, and its end-face conductors.
+    """The cells and faces of a full solid cylinder, and its conductors along the axis.
 
     The other conductors are not built (:func:`cylinder_links_not_built`).
     """
     n1, n2, n3 = counts
     axis = top_centre - base_centre
-    length = float(np.linalg.norm(axis))
-    unit = axis / length
+    unit = axis / float(np.linalg.norm(axis))
     radial = radius_point - base_centre
     radial = radial - np.dot(radial, unit) * unit
     radius = float(np.linalg.norm(radial))
     ref = radial / radius
     side = np.cross(unit, ref)
     span = 2.0 * math.pi / n1
+    slice_length = float(np.linalg.norm(axis)) / n2
     cells = SolidCells()
+
+    def number(i: int, j: int, k: int) -> int:
+        return base + step * (i + n1 * (j + n2 * k))
+
     for k in range(n3):
+        inner, outer = _ring(radius, n3, k)
+        end_area = _faceted_sector(inner, outer, span)
         for j in range(n2):
             for i in range(n1):
-                inner, outer = radius * j / n2, radius * (j + 1) / n2
                 angle = (i + 0.5) * span
                 middle = (
                     base_centre
-                    + (k + 0.5) / n3 * axis
+                    + (j + 0.5) / n2 * axis
                     + 0.5 * (inner + outer) * (math.cos(angle) * ref + math.sin(angle) * side)
                 )
-                volume = 0.5 * (outer * outer - inner * inner) * span * length / n3
+                volume = 0.5 * (outer * outer - inner * inner) * span * slice_length
                 position = (float(middle[0]), float(middle[1]), float(middle[2]))
-                cells.volume_nodes.append(
-                    VolumeNode(base + step * (i + n1 * (j + n2 * k)), volume, position)
-                )
-    number = base + step * n1 * n2 * n3
-    for k in range(n3):
+                cells.volume_nodes.append(VolumeNode(number(i, j, k), volume, position))
+                if j + 1 < n2:
+                    cells.links.append(
+                        (number(i, j, k), number(i, j + 1, k), end_area / slice_length)
+                    )
+    face = base + step * n1 * n2 * n3
+    for j in range(n2):
+        low, high = base_centre + j / n2 * axis, base_centre + (j + 1) / n2 * axis
         for i in range(n1):
-            low, high = base_centre + k / n3 * axis, base_centre + (k + 1) / n3 * axis
+            angles = (i * span, (i + 1) * span)
             cells.faces.append(
-                SurfacePatch(
-                    number,
-                    "cylinder",
-                    (low, high, low + radial),
-                    radius=radius,
-                    angles=(i * span, (i + 1) * span),
-                )
+                SurfacePatch(face, "cylinder", (low, high, low + radial), radius, angles=angles)
             )
-            number += step
-    # A sector's end face conducts over its area as a 12-gon faceting of the
-    # circle draws it: (R^2 x span / 2) x sin(span / 12) / (span / 12).
-    faceted = 0.5 * radius * radius * span * math.sin(span / 12.0) / (span / 12.0)
+            face += step
     for top in (False, True):
         centre = top_centre if top else base_centre
-        normal = unit if top else -unit
-        k = n3 - 1 if top else 0
-        for j in range(n2):
+        frame = (centre, centre + (unit if top else -unit), centre + radial)
+        j = n2 - 1 if top else 0
+        for k in range(n3):
+            inner, outer = _ring(radius, n3, k)
+            factor = _faceted_sector(inner, outer, span) / (0.5 * slice_length)
             for i in range(n1):
                 # About the reversed axis of the base, the angles run the other way.
                 angles = (
@@ -210,32 +215,35 @@ def cylinder_cells(
                     else (2.0 * math.pi - (i + 1) * span, 2.0 * math.pi - i * span)
                 )
                 cells.faces.append(
-                    SurfacePatch(
-                        number,
-                        "disc",
-                        (centre, centre + normal, centre + radial),
-                        radii=(radius * j / n2, radius * (j + 1) / n2),
-                        angles=angles,
-                    )
+                    SurfacePatch(face, "disc", frame, radii=(inner, outer), angles=angles)
                 )
-                if n2 == 1:
-                    volume = base + step * (i + n1 * (j + n2 * k))
-                    cells.links.append((volume, number, faceted / (0.5 * length / n3)))
-                number += step
+                cells.links.append((number(i, j, k), face, factor))
+                face += step
     return cells
+
+
+def _ring(radius: float, rings: int, k: int) -> tuple[float, float]:
+    """Inner and outer radius of ring *k* of *rings*, ring 0 the outermost."""
+    return radius * (rings - k - 1) / rings, radius * (rings - k) / rings
+
+
+def _faceted_sector(inner: float, outer: float, span: float) -> float:
+    """An annular sector's area as a 12-gon faceting of the sector draws it.
+
+    ((outer^2 - inner^2) x span / 2) x sin(span / 12) / (span / 12).
+    """
+    return 0.5 * (outer * outer - inner * inner) * span * math.sin(span / 12.0) / (span / 12.0)
 
 
 def cylinder_links_not_built(counts: tuple[int, int, int]) -> list[str]:
     """The conductors of a solid cylinder with *counts* cells whose factors are not known.
 
-    Only a volume node's link to an end face is known, and that for one ring.
+    Those along the axis (between neighbours and to the end faces) are known.
     """
-    n1, n2, n3 = counts
+    n1, _, n3 = counts
     missing = ["volume to curved face"]
     if n1 > 1:
         missing.append("around the axis")
-    if n2 > 1:
-        missing += ["between rings", "volume to end face of a ring"]
     if n3 > 1:
-        missing.append("along the axis")
+        missing.append("between rings")
     return missing
