@@ -311,7 +311,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "DEFINE (substitution)": _Entry("statement", status="unsupported"),
     "DEFINE_GEOMETRY_ATTRIBUTES": _Entry(
         "statement",
-        "shell_surfaces selections; faces / solid_surfaces / volumes selections are skipped",
+        "shell_surfaces selections; a faces selection giving only an optical is applied to "
+        "those face sides on a core whose meshes hold one per face; other faces, "
+        "solid_surfaces and volumes selections are skipped",
         status="lossy",
     ),
     "SET_ATTRIBUTE_RECURSIVE": _Entry("statement", status="supported"),

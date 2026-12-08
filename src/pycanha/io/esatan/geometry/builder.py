@@ -3333,6 +3333,8 @@ class _Builder:
         sides = self._selected_sides(call)
         if call.name.upper() == "DEFINE_GEOMETRY_ATTRIBUTES":
             selection = [key for key in ("faces", "solid_surfaces", "volumes") if key in call.args]
+            if selection == ["faces"] and self._face_optical(expr.name, call):
+                return
             if selection:
                 # Per-face and per-solid selections have no counterpart on a
                 # mesh, which holds one value per side; applying them to the
@@ -3356,6 +3358,39 @@ class _Builder:
                 return
             call = _per_side(call, sides)
         self._override_objects([self.geometries[expr.name]], call, sides, call.line)
+
+    def _face_optical(self, name: str, call: ast.Call) -> bool:
+        """``faces = {k, ...}, optical = O`` on one shell: those face sides take O.
+
+        Face k is the face pair ceil(k / 2), direction 1 fastest, on side 1 for
+        an odd k and side 2 for an even one, and only that side's node takes the
+        optical material.  Returns False, applying nothing, for anything else (a
+        group, another attribute, a core whose meshes hold no per-face optical),
+        which is then refused as before.
+        """
+        item = self.geometries.get(name)
+        if set(call.args) != {"geometry", "faces", "optical"} or not isinstance(item, GeometryItem):
+            return False
+        mesh = item.thermal_mesh
+        set_face_optical = getattr(mesh, "set_face_optical", None)
+        if set_face_optical is None:
+            return False
+        faces = self._evaluate(call.args["faces"], call.line)
+        optical = self._lookup_optical(call, "optical", call.line)
+        numbers = _numbers(faces) if isinstance(faces, tuple) else _numbers((faces,))
+        count = mesh.num_face_pairs
+        if optical is None or not numbers:
+            return False
+        if any(not float(k).is_integer() or not 1 <= k <= 2 * count for k in numbers):
+            self.diagnostics.error(
+                "ERG_FACE_SELECTION",
+                f"{call.name} of '{name}' names a face outside 1..{2 * count}; it was not applied",
+                line=call.line,
+            )
+            return True
+        for k in (int(k) for k in numbers):
+            set_face_optical((k + 1) // 2 - 1, 1 if k % 2 else 2, optical)
+        return True
 
     def _selected_sides(self, call: ast.Call) -> Sequence[int]:
         raw = call.args.get("shell_surfaces")
