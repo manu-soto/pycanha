@@ -196,6 +196,39 @@ def test_an_enclosure_defaults_to_emission_fluxes_and_has_no_transient_ones(
     assert codes(refused) == {"ERE_RESULTS"}
 
 
+def test_the_file_is_titled_after_model_and_case_whatever_the_case_title(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        'A.TITLE = "own words";\nGENERATE_ANALYSIS_FILE(analysis_case = A, environment = 1, '
+        "inactive = 2);\n",
+    )
+    spec = result.session.analysis_case("A")
+    assert spec.title == "own words"
+    assert spec.generation is not None
+    assert spec.generation.title == "M_A"
+
+
+def test_averaged_fluxes_are_written_whatever_hf_averaged_says(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        "GENERATE_ANALYSIS_FILE(analysis_case = A, hf_averaged = FALSE, environment = 1, "
+        "inactive = 2);\n",
+    )
+    assert codes(result) == {"ERE_HF_AVERAGED"}
+    options = result.session.analysis_case("A").generation
+    assert options is not None
+    assert options.hf_averaged is True
+    assert result.session.analysis_case("A").attributes["GENERATE.HF_AVERAGED"].value is False
+
+
+def test_an_integer_for_a_real_refuses_the_whole_generation(tmp_path: Path) -> None:
+    result = read(
+        tmp_path, "GENERATE_ANALYSIS_FILE(analysis_case = A, area_mf = 3, environment = 1);\n"
+    )
+    assert "ERE_INTEGER_FOR_REAL" in codes(result)
+    assert result.session.analysis_case("A").generation is None
+
+
 def test_a_positive_deviation_makes_averaged_exchange_factors(tmp_path: Path) -> None:
     forced = read(
         tmp_path,
@@ -328,6 +361,8 @@ _PLATE = (
         (99996, "", (99998, 99999)),
         (204310, "", (204312, 204313)),
         (204310, ", inactive = 7, environment = 9", (7, 9)),
+        (1, ", inactive = 7", (7, 99999)),
+        (1, ", environment = 11", (99998, 11)),
     ],
 )
 def test_the_default_nodes_lie_above_the_models_own(

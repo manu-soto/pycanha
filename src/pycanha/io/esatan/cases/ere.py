@@ -629,6 +629,13 @@ def _generate_analysis_file(
                 "source tool does (only a deviation of 0 gives arrays and zero start values)",
                 line,
             )
+    if binding.get("hf_averaged") is False:
+        executor.info(
+            "HF_AVERAGED",
+            "hf_averaged = FALSE is stored, but the source tool writes the averaged fluxes all "
+            "the same; read as TRUE",
+            line,
+        )
     writes = binding.get("save_only") is not True
     state.generations.append(
         GenerationRequest(version=state.version, writes_file=writes, source=call.source, line=line)

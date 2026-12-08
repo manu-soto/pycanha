@@ -144,6 +144,12 @@ _OVERRIDES: dict[str, CoverageRow] = {
         _row("argument", "GENERATE_ANALYSIS_FILE(error_code)", note=_STATUS_NOTE),
         _row(
             "argument",
+            "GENERATE_ANALYSIS_FILE(title)",
+            note="default <model>_<case>, also when DEFINE_ANALYSIS_CASE gives a title of its "
+            "own (a run of the source tool); it names the analysis file's model",
+        ),
+        _row(
+            "argument",
             "GENERATE_ANALYSIS_FILE(results)",
             note="not given, none: the analysis file then holds the nodes only, as the source "
             "tool writes it",
@@ -168,9 +174,7 @@ _OVERRIDES: dict[str, CoverageRow] = {
         _row(
             "argument",
             "GENERATE_ANALYSIS_FILE(hf_deviation)",
-            note="default 0.005 (the stored default of a run); hf_averaged = FALSE is kept with "
-            "a positive hf_deviation (not established: the source tool forces averaging only "
-            "for the exchange factors, as measured)",
+            note="default 0.005 (the stored default of a run)",
         ),
         _row(
             "argument",
@@ -549,6 +553,13 @@ _STATEMENTS = (
     ),
     _row(
         "generation",
+        "hf_averaged FALSE",
+        _EXACT,
+        "ERE_HF_AVERAGED",
+        note="read as TRUE: the source tool writes the same file either way",
+    ),
+    _row(
+        "generation",
         "ACD contents with acd_file FALSE",
         _APPROXIMATED,
         "ERE_ACD_CONTENTS",
@@ -568,8 +579,8 @@ _STATEMENTS = (
         "ERE_DEFAULT_NODE_NUMBER",
         note="no geometry read: 99998 / 99999 assumed; with one, the inactive node is the "
         "highest node number plus one (99998 at least) and the environment the next, as the "
-        "source tool does when neither is given; with the inactive node given alone, the "
-        "environment as the next one is not established",
+        "source tool does; one of the two given alone leaves the other at its default (a run "
+        "of the source tool, on a model below 99998)",
     ),
     _row(
         "generation",

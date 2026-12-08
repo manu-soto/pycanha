@@ -337,7 +337,9 @@ class AnalysisCaseState:
         return 99998 if highest is None else max(99998, highest + 1)
 
     def _environment(self) -> Bound:
-        inactive = self.value("GENERATE.INACTIVE")
+        # The next one after the default inactive node, whether or not the case
+        # gives its own: an inactive node given alone leaves the environment where it was.
+        inactive = self._inactive()
         return inactive + 1 if isinstance(inactive, int) else 99999
 
     def value(self, key: str) -> Bound | None:
@@ -429,7 +431,8 @@ class AnalysisCaseState:
             ref_deviation=real("REF_DEVIATION"),
             ref_mf=real("REF_MF"),
             hf_type=str(self.value("GENERATE.HF_TYPE")),
-            hf_averaged=flag("HF_AVERAGED"),
+            # Stored as given, but the file holds the averages either way.
+            hf_averaged=True,
             hf_cyclic=flag("HF_CYCLIC"),
             hf_deviation=real("HF_DEVIATION"),
             hf_mf=real("HF_MF"),
