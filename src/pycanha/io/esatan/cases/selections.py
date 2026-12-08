@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CONDITION_PROCEDURES",
+    "DEPRECATED_CONDITIONS",
     "HEAT_LOADS",
     "SELECTION_PROCEDURES",
     "option_from_list",
@@ -43,6 +44,9 @@ _LOGICAL = ArgType.LOGICAL
 _STATUS = Param(name="error_code", type=ArgType.OUT_INTEGER)
 _CASE = Param(name="analysis_case", type=ArgType.SYMBOL, required=True, kinds=("ANALYSIS_CASE",))
 _APPLIES = Param(name="applies", type=_LOGICAL, required=True)
+
+#: Deprecated names of definitions, and the one each is read as.
+DEPRECATED_CONDITIONS: Mapping[str, str] = {"TOTAL_HEAT_LOAD": "TOTAL_AREA_HEAT_LOAD"}
 
 #: The heat loads, each spread over its reference in its own way.
 HEAT_LOADS = (
@@ -231,6 +235,13 @@ def _define_condition(
     """A boundary condition: kept with its arguments under the name it is given to."""
     line = call.line
     function = call.name.upper()
+    if function in DEPRECATED_CONDITIONS:
+        function = DEPRECATED_CONDITIONS[function]
+        executor.info(
+            "DEPRECATED_PROCEDURE",
+            f"{call.name} is a deprecated spelling of {function}; read as {function}",
+            line,
+        )
     kind = (
         "CAPACITANCE_OVERRIDE"
         if function == "DEFINE_CAPACITANCE_OVERRIDE"
@@ -449,7 +460,7 @@ CONDITION_PROCEDURES: Mapping[str, Procedure] = {
     ),
     **{
         name: Procedure(Signature(name, _HEAT_LOAD_PARAMS), _define_condition, assigned=True)
-        for name in HEAT_LOADS
+        for name in (*HEAT_LOADS, *DEPRECATED_CONDITIONS)
     },
     "DEFINE_CAPACITANCE_OVERRIDE": Procedure(
         DEFINE_CAPACITANCE_OVERRIDE, _define_condition, assigned=True

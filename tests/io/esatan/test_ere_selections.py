@@ -164,6 +164,19 @@ def test_a_value_set_on_its_own_replaces_the_definitions(tmp_path: Path) -> None
     assert hot.arguments["value"] == Reference("PROPERTY", "ramp")
 
 
+def test_the_deprecated_total_heat_load_is_read_as_its_current_name(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        'BOUNDARY_CONDITION old = TOTAL_HEAT_LOAD(reference = "panel", value = 4.0);\n'
+        "SET_BOUNDARY_CONDITION(boundary_condition = old, applies = yes, analysis_case = A);\n",
+    )
+    assert codes(result) == {"ERE_DEPRECATED_PROCEDURE"}
+    old = result.session.condition("old")
+    assert old is not None
+    assert (old.function, old.arguments["value"]) == ("TOTAL_AREA_HEAT_LOAD", 4.0)
+    assert result.session.analysis_case("A").selections.boundary_conditions == ("old",)
+
+
 def test_heat_loads_keep_their_thermostat(tmp_path: Path) -> None:
     result = read(
         tmp_path,

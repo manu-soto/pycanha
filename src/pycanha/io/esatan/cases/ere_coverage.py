@@ -673,6 +673,13 @@ _STATEMENTS = (
     _row("selection", "attribute VALUE of a condition", note="the definition's value replaced"),
     _row(
         "selection",
+        "deprecated name of a definition",
+        _EXACT,
+        "ERE_DEPRECATED_PROCEDURE",
+        note="TOTAL_HEAT_LOAD, read as TOTAL_AREA_HEAT_LOAD",
+    ),
+    _row(
+        "selection",
         "definition not given to its kind",
         _REFUSED,
         "ERE_CONDITION_TARGET",
