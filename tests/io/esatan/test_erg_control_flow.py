@@ -108,11 +108,11 @@ def test_a_declaration_inside_a_construct_is_refused(tmp_path: Path) -> None:
     assert diagnostics.codes() == {"ERG_DECLARATION_IN_BLOCK"}
 
 
-def test_a_real_changed_after_a_shell_used_it_is_reported(tmp_path: Path) -> None:
-    """A shell follows a later REAL; this reader keeps the first value and says so.
+def test_a_real_changed_after_a_shell_used_it_is_followed(tmp_path: Path) -> None:
+    """A shell given a REAL by name follows its later value.
 
-    A node number taken from an INTEGER is not followed, so changing it is not
-    reported.
+    A node number taken from an INTEGER is not followed, so changing it changes
+    nothing and is not reported.
     """
     model, diagnostics = build(
         tmp_path,
@@ -120,10 +120,10 @@ def test_a_real_changed_after_a_shell_used_it_is_reported(tmp_path: Path) -> Non
         + plate("P", "w", "base")
         + "w = 0.75;\nbase = 9;\nGEOMETRY M;\nM = P;",
     )
-    assert items(model)["P"].primitive.surface_area() == pytest.approx(0.5)
+    assert items(model)["P"].primitive.surface_area() == pytest.approx(0.75)
     assert items(model)["P"].thermal_mesh.node1_start == 7
     assert [d.message.split("'")[1] for d in diagnostics] == ["w"]
-    assert diagnostics.codes() == {"ERG_REBOUND_VARIABLE"}
+    assert diagnostics.codes() == {"ERG_FOLLOWED_VARIABLE"}
 
 
 def test_a_deleted_name_can_be_declared_again(tmp_path: Path) -> None:

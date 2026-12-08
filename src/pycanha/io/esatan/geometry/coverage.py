@@ -259,8 +259,10 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "dynamic re-binding": _Entry(
         "statement",
-        "values are frozen at first use; a REAL or POINT a shell used, changed later, is reported",
-        status="dropped",
+        "a shell given a REAL or POINT by name as a shape parameter or a thickness follows its "
+        "later values; read in an expression, in another attribute or by a box or prism, the "
+        "value is frozen where it is read and a later change is reported",
+        status="lossy",
     ),
     "INCLUDE": _Entry(
         "statement",

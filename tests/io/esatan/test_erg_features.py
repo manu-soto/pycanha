@@ -56,7 +56,6 @@ EXPECTED_CODES = {
     "ERG_PER_DIRECTION_NDELTA",
     "ERG_PRISM_DECOMPOSED",
     "ERG_PROPERTY_ENVIRONMENT",
-    "ERG_REBOUND_VARIABLE",
 }
 
 
@@ -148,12 +147,11 @@ def test_primitive_geometry_is_numerically_right(corpus: tuple) -> None:
 
     assert model.get_item("SCS_RECT").primitive.surface_area() == pytest.approx(0.2 * 0.3)
 
-    # A half cone (angmax 180) of semi-angle 30, between heights 0.05 and 0.25
-    # measured from the apex: pi * (r1 + r2) * slant, halved.  ``SEMI`` is 30
-    # where this surface is read and 45 by the end of the file; the reader
-    # evaluates where it reads, which is the divergence ERG_REBOUND_VARIABLE
-    # reports.
-    semi = math.radians(30.0)
+    # A half cone (angmax 180) between heights 0.05 and 0.25 measured from the
+    # apex: pi * (r1 + r2) * slant, halved.  It is given ``semi_ang = SEMI``,
+    # which is 30 where the surface is read and 45 by the end of the file; the
+    # surface follows the variable, so its semi-angle is 45.
+    semi = math.radians(45.0)
     assert model.get_item("SCS_CONE").primitive.surface_area() == pytest.approx(
         0.5 * math.pi * (0.05 * math.tan(semi) + 0.25 * math.tan(semi)) * (0.20 / math.cos(semi))
     )
@@ -773,18 +771,20 @@ def test_the_corpus_drops_no_geometry_at_all(corpus: tuple) -> None:
     assert sorted(serious) == ["ERG_FINITE_ELEMENT", "ERG_KINEMATIC_ASSEMBLY"]
 
 
-def test_a_variable_rebound_after_use_does_not_change_what_was_built(
+def test_a_variable_rebound_after_use_changes_the_shells_given_it_by_name(
     corpus: tuple,
 ) -> None:
-    """Values freeze where they are read, and the redefinition is reported."""
+    """A shell given ``semi_ang = SEMI`` holds the variable, not its value then."""
     model, diagnostics = corpus
-    assert "ERG_REBOUND_VARIABLE" in diagnostics.codes()
-    # Both cones take `semi_ang = SEMI`, the first at 30 degrees and the second
-    # after the rebinding to 45.  Equal areas would mean one of them had picked
-    # up the other's value.
-    early = model.get_item("SCS_CONE").primitive.surface_area()
-    late = model.get_item("LATE_CONE").primitive.surface_area()
-    assert early != pytest.approx(late)
+    assert "ERG_FOLLOWED_VARIABLE" in diagnostics.codes()
+    assert "ERG_REBOUND_VARIABLE" not in diagnostics.codes()
+    # The first cone is built while SEMI is 30 degrees, the second after the
+    # rebinding to 45; both end at 45, as the STEP-TAS twin of the corpus has
+    # it, so the first one's area is that of a 45-degree half cone.
+    semi = math.radians(45.0)
+    assert model.get_item("SCS_CONE").primitive.surface_area() == pytest.approx(
+        0.5 * math.pi * (0.05 + 0.25) * math.tan(semi) * (0.20 / math.cos(semi))
+    )
 
 
 def test_the_one_sided_activities_survive_whole(corpus: tuple) -> None:

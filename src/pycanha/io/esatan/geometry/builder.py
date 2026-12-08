@@ -112,6 +112,9 @@ _VALUE_KINDS = frozenset({"REAL", "INTEGER", "LOGICAL", "STRING", "POINT", "COOR
 #: The variable kinds a shell keeps a reference to and follows when they change.
 _FOLLOWED_KINDS = frozenset({"REAL", "POINT"})
 
+#: The shell attributes, as opposed to shape parameters, that follow a variable.
+_FOLLOWED_THICKNESS = frozenset({"thick", "thick1", "thick2"})
+
 #: Statements that transform an already-built object rather than creating one.
 _TRANSFORMS = frozenset({"ROTATE", "TRANSLATE"})
 
@@ -210,11 +213,27 @@ def _transformation(
 
 
 @dataclasses.dataclass
+class _Binding:
+    """A shell that follows the REAL and POINT variables it was given by name."""
+
+    item: GeometryItem
+    call: ast.Call
+    keys: dict[str, str]
+    """Each argument given a variable by name, and that variable."""
+    inputs: dict[str, Value]
+    """Every name the call read, with the value it had when the shell was built."""
+    overridden: set[str] = dataclasses.field(default_factory=set)
+    """Arguments set on the shell itself since, which no longer follow."""
+
+
+@dataclasses.dataclass
 class _LanguageState:
     """What the builder tracks about the language itself rather than the geometry."""
 
     shell_inputs: set[str] = dataclasses.field(default_factory=set)
-    """The variables a shell was built from (see ``_Builder._store_value``)."""
+    """The variables a shell was built from and does not follow (see ``_Builder._store_value``)."""
+    bindings: dict[str, list[_Binding]] = dataclasses.field(default_factory=dict)
+    """The shells that follow each variable (see ``_Builder._follow``)."""
     vectors: dict[str, int] = dataclasses.field(default_factory=dict)
     """Geometry vectors (``GEOMETRY c[3];``) and their sizes."""
 
@@ -843,7 +862,9 @@ class _Builder:
     def _assign_call(self, name: str, call: ast.Call, line: int) -> None:
         function = call.name.upper()
         if function in PRIMITIVES or function in BOXES or function in PRISMS:
-            self._language.shell_inputs.update(_names_read(call))
+            followed = self._followed_arguments(call) if function in PRIMITIVES else {}
+            unfollowed = [expr for key, expr in call.args.items() if key not in followed]
+            self._language.shell_inputs.update(_names_read(*unfollowed, *call.positional))
             self._build_shell(function, name, call, line)
         elif function == "SHELL_HALF_SPACE":
             self._half_space(name, call, line)
@@ -1243,6 +1264,7 @@ class _Builder:
         for table in tables:
             table.pop(name, None)
         self.multi_dim.pop(name, None)
+        self._language.bindings.pop(name, None)
 
     def _rename(self, call: ast.Call) -> None:
         """``RENAME(old_name = "X", new_name = "Y")``, and the older
@@ -1576,18 +1598,19 @@ class _Builder:
                 line=line,
             )
             return
+        changed = self.variables.get(name, value) != value
         if (
-            name in self._language.shell_inputs
+            changed
+            and name in self._language.shell_inputs
             and self.declared.get(name) in _FOLLOWED_KINDS
-            and self.variables.get(name, value) != value
         ):
             # The source format keeps the *reference* of a REAL or a POINT: a
-            # surface given `semi_ang = S` follows S wherever it goes, so
-            # redefining it changes every surface already written in terms of
-            # it.  An INTEGER (a node number, a loop counter) is not followed.
-            # This reader evaluates where it reads, which is the one place the
-            # two disagree, and a redefinition is where that shows -- so it is
-            # reported with the value that would have been used instead.
+            # surface given `semi_ang = S` follows S wherever it goes.  A shell
+            # given the name as a shape parameter or a thickness follows here
+            # too (_follow); one that read it inside an expression, in another
+            # attribute, or as a box or prism does not, and that is reported
+            # with the value that was used instead.  An INTEGER (a node number,
+            # a loop counter) is not followed by the source format either.
             self.diagnostics.warning(
                 "ERG_REBOUND_VARIABLE",
                 f"'{name}' is redefined as {value}; geometry already built from it keeps the "
@@ -1596,6 +1619,8 @@ class _Builder:
                 line=line,
             )
         self.variables[name] = value
+        if changed and name in self._language.bindings:
+            self._follow(name, line)
 
     def _store_bulk(self, name: str, expr: ast.Expr, line: int) -> None:
         if isinstance(expr, ast.Ref) and len(expr.path) == 1 and expr.name in self.bulk_values:
@@ -1841,6 +1866,92 @@ class _Builder:
         self._apply_attributes(name, item, call, args, _BOTH_SIDES, line)
         self.senses[name] = args.integer("sense", 1)
         self._register(name, item)
+        followed = self._followed_arguments(call)
+        if followed:
+            read = {
+                n for expr in (*call.args.values(), *call.positional) for n in _plain_names(expr)
+            }
+            inputs = {n: self.variables[n] for n in read if n in self.variables}
+            binding = _Binding(item, call, followed, inputs)
+            for variable in set(followed.values()):
+                self._language.bindings.setdefault(variable, []).append(binding)
+
+    # -- references that follow their variables ----------------------------
+
+    def _followed_arguments(self, call: ast.Call) -> dict[str, str]:
+        """The arguments of a shell given a REAL or a POINT by name, and those names.
+
+        The source format binds such an argument to the variable rather than to
+        its value, so a later assignment changes the shell -- measured for a
+        thickness and a corner.  A node number (an INTEGER) and a placement
+        (a transformation, applied where it is written) do not follow, and an
+        expression is evaluated where it is written.  Of the shell's own
+        attributes only the thickness is followed here.
+        """
+        return {
+            key: expr.name
+            for key, expr in call.args.items()
+            if isinstance(expr, ast.Ref)
+            and len(expr.path) == 1
+            and self.declared.get(expr.name) in _FOLLOWED_KINDS
+            and (key.lower() in _FOLLOWED_THICKNESS or not _SHELL_ATTRIBUTE.fullmatch(key.lower()))
+        }
+
+    def _follow(self, variable: str, line: int) -> None:
+        """Rebuild the shells given *variable* by name, now that it has a new value."""
+        followers: list[str] = []
+        for binding in self._language.bindings.get(variable, []):
+            keys = {key for key, name in binding.keys.items() if name == variable}
+            if keys - binding.overridden and self._rebuild(binding, line):
+                followers.append(binding.item.name)
+        if followers:
+            shown = ", ".join(sorted(set(followers))[:5]) + (" ..." if len(followers) > 5 else "")
+            self.diagnostics.info(
+                "ERG_FOLLOWED_VARIABLE",
+                f"'{variable}' is given a new value, and the shells given it by name follow: "
+                f"{shown}",
+                line=line,
+            )
+
+    def _rebuild(self, binding: _Binding, line: int) -> bool:
+        """Build *binding*'s shape and thickness again from its variables' values now.
+
+        Every argument keeps the value it had when the shell was built, except
+        those that name a followed variable, which take the variable's value
+        now.  Returns False, reported, when the new values make no shape.
+        """
+        live = {key for key in binding.keys if key not in binding.overridden}
+        current = {binding.keys[key]: self.variables[binding.keys[key]] for key in live}
+        saved_variables, saved_diagnostics = self.variables, self.diagnostics
+        # Evaluated quietly: anything to say about these arguments was said
+        # when the shell was built.
+        self.diagnostics = DiagnosticCollector()
+        try:
+            self.variables = {**saved_variables, **binding.inputs}
+            built = self._arguments(binding.call)
+            self.variables = {**self.variables, **current}
+            following = self._arguments(binding.call)
+        finally:
+            self.variables, self.diagnostics = saved_variables, saved_diagnostics
+        values: dict[str, Value] = {}
+        for key in built.names() | following.names():
+            value = (following if key in live else built).raw(key)
+            if value is not None:
+                values[key] = value
+        args = Arguments(binding.call.name, values)
+        try:
+            primitive = PRIMITIVES[binding.call.name.upper()](args, [])
+        except EvaluationError as exc:
+            self.diagnostics.error(
+                "ERG_BAD_PRIMITIVE",
+                f"'{binding.item.name}' cannot follow the new value ({exc}); it keeps its shape",
+                line=line,
+            )
+            return False
+        binding.item.primitive = primitive
+        if live & _FOLLOWED_THICKNESS:
+            self._apply_thickness(binding.item.thermal_mesh, args, _BOTH_SIDES, line)
+        return True
 
     def _build_box(self, name: str, call: ast.Call, line: int) -> None:
         """Build a box as its six faces, keeping the solid reading in reserve.
@@ -2982,6 +3093,11 @@ class _Builder:
             source=statement.source,
         )
         self._override_objects([geometry], call, _BOTH_SIDES, statement.line)
+        # Set on the shell itself, the attribute no longer follows a variable.
+        for bindings in self._language.bindings.values():
+            for binding in bindings:
+                if binding.item is geometry:
+                    binding.overridden.add(attribute)
 
     def _edit_value(self, name: str, attribute: str, statement: ast.Assignment) -> bool:
         """``p.X = 1.0;`` on a POINT or COORDINATE, ``o.IR_EMISS = 0.8;`` on an OPTICAL.
@@ -3020,6 +3136,8 @@ class _Builder:
                     line=statement.line,
                 )
             self.variables[name] = tuple(values)
+            if tuple(values) != point and name in self._language.bindings:
+                self._follow(name, statement.line)
         else:
             row = list(rows[_DEFAULT_ENVIRONMENT])
             row[OPTICAL_PROPERTIES.index(attribute)] = number
@@ -3217,10 +3335,10 @@ def _numbers(value: object) -> list[float]:
     return [float(item) for item in value if isinstance(item, int | float)]
 
 
-def _names_read(call: ast.Call) -> set[str]:
-    """The plain names a call's arguments read, except inside ``EVAL``, which freezes them."""
+def _names_read(*exprs: ast.Expr) -> set[str]:
+    """The plain names *exprs* read, except inside ``EVAL``, which freezes them."""
     names: set[str] = set()
-    pending: list[ast.Expr] = [*call.args.values(), *call.positional]
+    pending: list[ast.Expr] = list(exprs)
     while pending:
         current = pending.pop()
         if isinstance(current, ast.Ref):

@@ -35,12 +35,23 @@ def test_a_point_is_edited_and_read_by_its_parts(tmp_path: Path) -> None:
     assert not diagnostics.codes()
 
 
-def test_a_point_edited_after_a_shell_used_it_is_reported(tmp_path: Path) -> None:
-    """The source format's shell follows the point; this reader keeps the first value."""
+def test_a_point_edited_after_a_shell_used_it_is_followed(tmp_path: Path) -> None:
+    """A shell given the point by name follows an edit of one of its parts."""
     model, diagnostics = build(
         tmp_path,
         "POINT far = [0.2, 0.0, 0.0];\nGEOMETRY R;\n"
         "R = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], point2 = far, "
+        "point4 = [0.0, 0.4, 0.0], nbase = 1);\nfar.X = 0.5;\n",
+    )
+    assert model.get_item("R").primitive.surface_area() == pytest.approx(0.2)
+    assert diagnostics.codes() == {"ERG_FOLLOWED_VARIABLE"}
+
+
+def test_a_point_read_in_an_expression_is_reported_when_edited(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        "POINT far = [0.2, 0.0, 0.0];\nGEOMETRY R;\n"
+        "R = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], point2 = [far.X, 0.0, 0.0], "
         "point4 = [0.0, 0.4, 0.0], nbase = 1);\nfar.X = 0.5;\n",
     )
     assert model.get_item("R").primitive.surface_area() == pytest.approx(0.08)
