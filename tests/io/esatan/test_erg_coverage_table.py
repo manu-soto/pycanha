@@ -119,6 +119,9 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
     supported = {row.construct for row in unexercised if row.pycanha_status == "supported"}
     # Any closed cutter keeps its inside on a core whose cuts hold a sense.
     sensed = {"cut (-), sense = +1"} if hasattr(pcc.gmm, "CutSense") else set()
+    # A bulk takes a table over the temperature on a core whose materials name one.
+    if hasattr(pcc.gmm.BulkMaterial, "conductivity_table"):
+        sensed.add("PROPERTY / DEFINE_PROPERTY")
     assert supported == {
         "INCLUDE",
         "SHELL_HALF_SPACE",

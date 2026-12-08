@@ -25,6 +25,7 @@ geometry rather than raising:
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 import re
 from typing import TYPE_CHECKING, Any
@@ -114,6 +115,9 @@ _FOLLOWED_KINDS = frozenset({"REAL", "POINT"})
 
 #: The shell attributes, as opposed to shape parameters, that follow a variable.
 _FOLLOWED_THICKNESS = frozenset({"thick", "thick1", "thick2"})
+
+#: A model's temperatures are in degrees Celsius; tables are held in kelvin.
+_CELSIUS_TO_KELVIN = 273.15
 
 #: A cutter's sense, on a core whose cut groups hold one per cutter (None on
 #: one without: there only a box or a prism can keep what it encloses).
@@ -244,6 +248,10 @@ class _LanguageState:
     """Geometry vectors (``GEOMETRY c[3];``) and their sizes."""
     node_aliases: dict[str, str] = dataclasses.field(default_factory=dict)
     """Geometry names given a node without geometry (``G = N;``), and that node's name."""
+    tables: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = dataclasses.field(
+        default_factory=dict
+    )
+    """DEFINE_PROPERTY tables over the temperature, by name, as (T [K], value)."""
 
 
 class _Builder:
@@ -915,6 +923,8 @@ class _Builder:
                 line=line,
             )
             self._defer_construct(name, call, line)
+        elif function == "DEFINE_PROPERTY":
+            self._property_table(name, call, line)
         elif function in DEFERRED_CALLS:
             self.deferred.add_call(
                 name, call.name, self._record_arguments(call), source=call.source, line=line
@@ -1650,7 +1660,29 @@ class _Builder:
             # `X = AL;` copies another bulk's values; X is its own bulk from
             # here on, so a later `X.COND = ...` does not change AL.
             self._set_bulk(name, list(self.bulk_values[expr.name]))
+            source, copy = self.bulks.get(expr.name), self.bulks.get(name)
+            for attribute in ("specific_heat_table", "conductivity_table"):
+                if source is not None and copy is not None and hasattr(source, attribute):
+                    setattr(copy, attribute, getattr(source, attribute))
             return
+        tabled = self._tabled_fields(expr)
+        if tabled and isinstance(expr, ast.Vector):
+            # A field given by a table holds the table's first value as its
+            # number, which is what readers of the number see; the build reads
+            # the table.
+            expr = dataclasses.replace(
+                expr,
+                items=tuple(
+                    ast.Num(
+                        self._language.tables[tabled[place]][1][0],
+                        line=item.line,
+                        source=item.source,
+                    )
+                    if place in tabled
+                    else item
+                    for place, item in enumerate(expr.items)
+                ),
+            )
         value = self._evaluate(expr, line)
         if value is None:
             return
@@ -1660,6 +1692,66 @@ class _Builder:
             self._set_bulk(name, values)
         except (EvaluationError, TypeError, ValueError) as exc:
             self.diagnostics.warning("ERG_BAD_BULK", f"bulk '{name}': {exc}", line=line)
+            return
+        self._take_tables(name, tabled, line)
+
+    def _tabled_fields(self, expr: ast.Expr) -> dict[int, str]:
+        """The fields of a bulk triple given by a table read here: place -> table name."""
+        if not isinstance(expr, ast.Vector) or len(expr.items) != 3:
+            return {}
+        return {
+            place: item.name
+            for place, item in enumerate(expr.items)
+            if place in (1, 2)
+            and isinstance(item, ast.Ref)
+            and len(item.path) == 1
+            and item.name in self._language.tables
+        }
+
+    def _take_tables(self, name: str, tabled: dict[int, str], line: int) -> None:
+        """Make bulk *name* take its tabled fields, and the model hold the tables."""
+        material = self.bulks.get(name)
+        holder = getattr(self.model, "temperature_tables", None)
+        for place, table in tabled.items():
+            attribute = "specific_heat_table" if place == 1 else "conductivity_table"
+            if material is None or holder is None or not hasattr(material, attribute):
+                self.diagnostics.unsupported(
+                    "ERG_PROPERTY_TABLE",
+                    f"bulk '{name}' takes its {attribute.removesuffix('_table').replace('_', ' ')} "
+                    f"from table '{table}', which this model cannot hold; it keeps the table's "
+                    "first value",
+                    line=line,
+                )
+                continue
+            setattr(material, attribute, table)
+            holder[table] = self._language.tables[table]
+            # Taken by a bulk, the table is applied, no longer only a record.
+            self.deferred.property_tables = [
+                record for record in self.deferred.property_tables if record.name != table
+            ]
+
+    def _property_table(self, name: str, call: ast.Call, line: int) -> None:
+        """``DEFINE_PROPERTY(data, dependence = "TEMPERATURE")``: a table a bulk can take.
+
+        The data are (temperature, value) pairs, row by row, the temperatures
+        in the model's unit (degrees Celsius), held here in kelvin.  The
+        definition stays a record until a bulk takes the table.
+        """
+        self.deferred.add_call(
+            name, call.name, self._record_arguments(call), source=call.source, line=line
+        )
+        args = self._arguments(call)
+        data = args.raw("data")
+        flat = _numbers(data) if isinstance(data, tuple) else []
+        temperatures, values = tuple(flat[0::2]), tuple(flat[1::2])
+        if (
+            args.text("dependence", "TEMPERATURE").upper() != "TEMPERATURE"
+            or len(flat) < 4
+            or len(flat) % 2
+            or any(later <= earlier for earlier, later in itertools.pairwise(temperatures))
+        ):
+            return
+        self._language.tables[name] = (tuple(t + _CELSIUS_TO_KELVIN for t in temperatures), values)
 
     def _set_bulk(self, name: str, values: Sequence[float]) -> None:
         """Record a bulk's triple and update its material, in place when it exists.
@@ -1712,6 +1804,11 @@ class _Builder:
         values = list(self.bulk_values.get(name, [UNSET_VALUE] * 3))
         values[place] = number
         self._set_bulk(name, values)
+        # A number given to a field the bulk took from a table replaces the table.
+        material = self.bulks.get(name)
+        attribute = {1: "specific_heat_table", 2: "conductivity_table"}.get(place)
+        if material is not None and attribute is not None and hasattr(material, attribute):
+            setattr(material, attribute, "")
 
     def _store_optical(self, name: str, expr: ast.Expr, environment: str | None, line: int) -> None:
         value = self._evaluate(expr, line)

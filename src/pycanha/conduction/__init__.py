@@ -43,6 +43,8 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from pycanha.io.diagnostics import Diagnostic, DiagnosticCollector, Severity
 
 if TYPE_CHECKING:
@@ -73,6 +75,7 @@ __all__ = [
     "TmmBuildOptions",
     "TmmBuildReport",
     "add_non_geometric_nodes",
+    "add_temperature_tables",
     "assign_node_areas",
     "build_network_part",
     "build_tmm_from_gmm",
@@ -89,6 +92,7 @@ __all__ = [
 # Builder types re-exported verbatim from the compiled pycanha_core.conduction module.
 _CORE_CONDUCTION_EXPORTS = frozenset(__all__) - {
     "add_non_geometric_nodes",
+    "add_temperature_tables",
     "build_tmm_from_gmm",
     "diagnostics",
     "summary",
@@ -106,9 +110,36 @@ def build_tmm_from_gmm(model: Any, options: TmmBuildOptions | None = None) -> Tm
     """
     core = import_module("pycanha_core").conduction
     chosen = core.TmmBuildOptions() if options is None else options
+    add_temperature_tables(model)
     report: TmmBuildReport = core.build_tmm_from_gmm(model, chosen)
     add_non_geometric_nodes(model, chosen.initial_temperature)
     return report
+
+
+def add_temperature_tables(model: Any) -> int:
+    """Give the parameters the gmm's tables of a property against the temperature.
+
+    Each of :attr:`~pycanha.gmm.GeometryModel.temperature_tables` becomes a
+    table of ``model.tmm.parameters`` under its name -- linear between its
+    points, held at its end values outside them -- unless the parameters hold
+    one of that name already.  Returns how many were added.
+    """
+    tables = getattr(model.gmm, "temperature_tables", {})
+    tmm = import_module("pycanha_core").tmm
+    parameters = model.tmm.parameters
+    added = 0
+    for name, (temperatures, values) in tables.items():
+        if parameters.has_table(name):
+            continue
+        table = tmm.LookupTable1D(
+            np.asarray(temperatures, dtype=np.float64),
+            np.asarray(values, dtype=np.float64),
+            tmm.InterpolationMethod.LINEAR,
+            tmm.ExtrapolationMethod.CONSTANT,
+        )
+        parameters.add_table(name, table)
+        added += 1
+    return added
 
 
 def add_non_geometric_nodes(model: Any, initial_temperature: float = 0.0) -> int:

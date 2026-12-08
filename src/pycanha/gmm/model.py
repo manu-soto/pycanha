@@ -116,6 +116,20 @@ class GeometryModel(pcc.gmm.GeometryModel):
         nodes: list[NonGeometricNode] = self.__dict__.setdefault("_non_geometric_nodes", [])
         return nodes
 
+    @property
+    def temperature_tables(self) -> dict[str, tuple[tuple[float, ...], tuple[float, ...]]]:
+        """Tables of a property against the temperature, by name, as (T [K], value).
+
+        A bulk material names one in ``conductivity_table`` or
+        ``specific_heat_table``; the conduction build (``build_tmm_from_gmm``)
+        gives each to the model's parameters, linear inside and held at its end
+        values outside, unless the parameters already hold a table of that name.
+        """
+        tables: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = self.__dict__.setdefault(
+            "_temperature_tables", {}
+        )
+        return tables
+
     # ── import / export ───────────────────────────────────────────────────
     @property
     def io(self) -> GeometryIo:

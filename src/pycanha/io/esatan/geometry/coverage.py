@@ -26,6 +26,9 @@ from .mappings import BOXES, PRIMITIVES, PRISMS, UNSUPPORTED_CONSTRUCTS, UNSUPPO
 #: Whether the core's cut groups hold a sense per cutter (keep inside or outside).
 _CUTS_HOLD_A_SENSE = hasattr(pcc.gmm, "CutSense")
 
+#: Whether the core's bulk materials can name a table over the temperature.
+_BULKS_TAKE_TABLES = hasattr(pcc.gmm.BulkMaterial, "conductivity_table")
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
@@ -326,7 +329,11 @@ _INVENTORY: Mapping[str, _Entry] = {
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
     "PROPERTY / DEFINE_PROPERTY": _Entry(
-        "statement", "kept as a record of the read, not applied", status="unsupported"
+        "statement",
+        "a table over the temperature (degC, held in K) that a bulk triple takes as its "
+        "conductivity or specific heat is applied as the material's table, linear inside and "
+        "held at its ends outside; any other use stays a record, reported as not applied",
+        status="supported" if _BULKS_TAKE_TABLES else "unsupported",
     ),
     "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
     "DEFINE_CONDUCTIVE_INTERFACE": _Entry(
