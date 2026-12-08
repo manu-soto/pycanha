@@ -53,10 +53,13 @@ EXPECTED_CODES = {
     "ERG_FINITE_ELEMENT",
     "ERG_KINEMATIC_ASSEMBLY",
     "ERG_ORTHOTROPIC_BULK",
-    "ERG_PER_DIRECTION_NDELTA",
     "ERG_PRISM_DECOMPOSED",
     "ERG_PROPERTY_ENVIRONMENT",
 }
+# The corpus steps one surface differently along its two directions, which a
+# thermal mesh holds only when it has a step of its own for direction 2.
+if not hasattr(pcc.gmm.ThermalMesh, "node1_dir2_step"):
+    EXPECTED_CODES.add("ERG_PER_DIRECTION_NDELTA")
 
 
 def read(path: Path) -> tuple[GeometryModel, DiagnosticCollector]:
