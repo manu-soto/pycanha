@@ -78,7 +78,7 @@ def test_every_attribute_and_named_procedure_has_a_row() -> None:
         assert ("erk", f"attribute {name}") in table
         assert ("erk", f"read {name}") in table
     for name in ORBIT_ATTRIBUTES:
-        assert table.row("erk", f"read {name}").status is Status.REFUSED
+        assert table.row("erk", f"read {name}").status is Status.EXACT
     for name in LATER_PROCEDURES:
         assert table.row("erk", name).status is Status.REFUSED
 

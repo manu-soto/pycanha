@@ -26,7 +26,7 @@ that this reader does not read; the coverage table
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pycanha.io.coverage import CoverageTable, CoverageTally
 
@@ -45,8 +45,8 @@ from ..lang.signatures import (
     Signature,
     bind,
 )
-from .executor import CaseExecutor, Procedure, ReportedError, tally_structure
-from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, refusals
+from .executor import CaseExecutor, Procedure, ReportedError, names_read, tally_structure
+from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, MissionNotReadError, refusals
 from .session import CaseFileRead, WorkbenchSession
 from .specs import CalculationRequest, PropertySpec, RadiativeCaseState
 
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
+    from pycanha import orbit as orb
     from pycanha.io.diagnostics import Diagnostic
 
     from ..lang.evaluate import Value
@@ -245,6 +246,27 @@ ORBIT_ATTRIBUTES = (
     "ORBIT.ECLIPSE_EXIT",
 )
 
+#: Attributes of the orbit the source tool cannot read in its language.
+UNREADABLE_ATTRIBUTES = frozenset(
+    {
+        "ORBIT_POSITIONS",
+        "ORBIT_TIMES",
+        "ORBIT_ANGLES",
+        "ORBIT.ORBIT_POSITIONS",
+        "ORBIT.ORBIT_TIMES",
+        "ORBIT.ORBIT_ANGLES",
+    }
+)
+
+#: IN_ECLIPSE's arguments.
+IN_ECLIPSE = Signature(
+    "IN_ECLIPSE",
+    (
+        Param(name="radiative_case", type=ArgType.SYMBOL, required=True, kinds=("RADIATIVE_CASE",)),
+        Param(name="pos_index", type=ArgType.INTEGER, required=True),
+    ),
+)
+
 #: Attributes holding a case's results, written only by the calculations.
 RESULT_ATTRIBUTES = frozenset(
     {
@@ -278,6 +300,100 @@ class _ErkExecutor(CaseExecutor):
     object_kinds = frozenset(
         {"RADIATIVE_CASE", "PROPERTY", "CAVITY", "CONFIGURATION", "SPIN", "BOUNDARY_CONDITION"}
     )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.bound = False
+        """The file's header asks for bound values (WORKBENCH_V1)."""
+        self._orbits: dict[str, tuple[int, orb.Timeline]] = {}
+
+    # -- the orbit a case answers from ----------------------------------------
+
+    def timeline(self, state: RadiativeCaseState, what: str, line: int) -> orb.Timeline:
+        """The case's positions as the source tool computes them; reported and raised if none."""
+        cached = self._orbits.get(state.name)
+        if cached is not None and cached[0] == state.version:
+            return cached[1]
+        spec = state.spec().mission
+        reason = "the case has no mission"
+        if spec is not None:
+            try:
+                mission, positions = spec.to_mission("esatan")
+                timeline = positions.timeline(mission)
+            except (MissionNotReadError, ValueError, TypeError) as exc:
+                reason = f"its mission cannot be built ({exc})"
+            else:
+                self._orbits[state.name] = (state.version, timeline)
+                return timeline
+        self.unsupported(
+            "NO_MISSION", f"{what} has no value: {reason}; what uses it is not read", line
+        )
+        raise ReportedError(what)
+
+    def orbit_value(self, state: RadiativeCaseState, attribute: str, line: int) -> Value:
+        """An attribute the orbit answers: positions, period, solar constant, eclipse anomalies."""
+        timeline = self.timeline(state, f"{state.name}.{attribute}", line)
+        mission = state.spec().mission
+        if attribute == "NUM_ORBIT_POSITIONS":
+            return len(timeline)
+        if attribute == "ORBIT.ORBIT_PERIOD":
+            return float(timeline.time[-1] - timeline.time[0])
+        if attribute == "ORBIT.SOLAR_CONST":
+            override = None if mission is None else mission.value("solar_const_override")
+            if isinstance(override, float) and override > 0.0:
+                return 0.0
+            # The mean over the case's positions, as the source tool stores it.
+            return float(sum(timeline.solar_constant) / len(timeline))
+        kind = "eclipse_entry" if attribute == "ORBIT.ECLIPSE_ENTRY" else "eclipse_exit"
+        found = [event.anomaly for event in timeline.events if event.kind == kind]
+        return float(found[0]) if found and found[0] == found[0] else 0.0
+
+    # -- bound values (WORKBENCH_V1) ------------------------------------------
+
+    def _dependents(self, name: str) -> list[tuple[RadiativeCaseState, str]]:
+        return [
+            (state, key)
+            for state in self.session.radiative_cases.values()
+            for key, given in state.attributes.items()
+            if given.expr is not None and name in names_read(given.expr)
+        ]
+
+    def before_assign(self, name: str, line: int) -> bool:
+        if not self.bound or name not in self.declared_here or not self._dependents(name):
+            return True
+        self.error(
+            "BOUND_VARIABLE",
+            f"'{name}' is not assigned again: a radiative case is bound to it, and the source "
+            "tool refuses a change that would alter its dependants",
+            line,
+        )
+        return False
+
+    def after_assign(self, name: str, line: int) -> None:
+        if not self.bound:
+            return
+        for state, key in self._dependents(name):
+            given = state.attributes[key]
+            procedure_name, param = _procedure_of(key)
+            procedure = PROCEDURES[procedure_name]
+            assert given.expr is not None  # noqa: S101 -- _dependents keeps only these
+            call = ast.Call(
+                procedure_name,
+                {
+                    "radiative_case": ast.Ref((state.name,), line=line, source=given.source),
+                    param: given.expr,
+                },
+                line=given.line,
+                source=given.source,
+            )
+            binding = bind(procedure.signature, call, self, self.diagnostics, prefix=self.prefix)
+            if binding.complete:
+                procedure.handler(self, binding, call, None)
+            self.info(
+                "REBOUND",
+                f"{state.name} follows the new value of '{name}' in {key.lower()}",
+                line,
+            )
 
     def declare_object(self, statement: ast.Declaration) -> None:
         name = statement.name
@@ -385,10 +501,13 @@ class _ErkExecutor(CaseExecutor):
                 )
         if state is not None and attribute in ORBIT_ATTRIBUTES:
             self.met(f"read {attribute}", line)
-            self.unsupported(
-                "ATTRIBUTE_NOT_READ",
-                f"{'.'.join(ref.path)} has no value: the orbit that answers it is not read; "
-                "what uses it is not read either",
+            return self.orbit_value(state, attribute, line)
+        if state is not None and attribute in UNREADABLE_ATTRIBUTES:
+            self.met(f"read {attribute.removeprefix('ORBIT.')}", line)
+            self.error(
+                "ATTRIBUTE_REFUSED",
+                f"{'.'.join(ref.path)} cannot be read in the language: the source tool refuses "
+                "it, and so does this reader",
                 line,
             )
             raise ReportedError(".".join(ref.path))
@@ -397,13 +516,21 @@ class _ErkExecutor(CaseExecutor):
     def call_function(self, call: ast.Call, line: int) -> Value:
         if call.name.upper() == "IN_ECLIPSE":
             self.met("IN_ECLIPSE", line)
-            self.unsupported(
-                "FUNCTION_NOT_READ",
-                "IN_ECLIPSE is not evaluated: the orbit that answers it is not read; what uses it "
-                "is not read either",
-                line,
-            )
-            raise ReportedError(call.name)
+            binding = bind(IN_ECLIPSE, call, self, self.diagnostics, prefix=self.prefix)
+            state = _case(self, binding)
+            position = binding.get("pos_index")
+            if not binding.complete or state is None or not isinstance(position, int):
+                raise ReportedError(call.name)
+            timeline = self.timeline(state, f"IN_ECLIPSE({state.name})", line)
+            if not 1 <= position <= len(timeline):
+                self.error(
+                    "VALUE_RANGE",
+                    f"IN_ECLIPSE: pos_index = {position} is outside the case's "
+                    f"{len(timeline)} positions",
+                    line,
+                )
+                raise ReportedError(call.name)
+            return bool(timeline.sunlit_fraction[position - 1] < 0.5)
         return super().call_function(call, line)
 
     def unknown_procedure(self, call: ast.Call) -> None:
@@ -582,6 +709,14 @@ def _calculate(
     if state is None:
         return
     line = call.line
+    if state.frozen_mission is not None:
+        executor.error(
+            "CALCULATE_REFUSED",
+            f"CALCULATE on {state.name} is refused, as the source tool refuses it: the mission "
+            "changed after the case's earlier results; the case keeps those",
+            line,
+        )
+        return
     types = tuple(str(binding.get("calc_types")).split(", "))
     position = binding.get("pos_index")
     if isinstance(position, int) and position < 1:
@@ -694,6 +829,15 @@ def _define_mission(
     if state is None:
         return
     line = call.line
+    if state.calculations and state.frozen_mission is None and len(binding.arguments) > 1:
+        state.frozen_mission = state.spec().mission
+        executor.warning(
+            "MISSION_CHANGED_AFTER_CALCULATE",
+            f"the mission of {state.name} changes after it was calculated: as in the source tool "
+            "the case keeps the results made so far, with the mission they were made with, and "
+            "every later CALCULATE on it is refused",
+            line,
+        )
     state.mission_defined = True
     given: dict[str, Bound] = {}
     for name, argument in binding.arguments.items():
@@ -743,6 +887,15 @@ def _define_mission(
             "established)",
             line,
         )
+
+
+def _procedure_of(key: str) -> tuple[str, str]:
+    """The procedure and argument that set the attribute *key* of a case."""
+    if key.startswith("MISSION."):
+        return "DEFINE_MISSION", key.removeprefix("MISSION.").lower()
+    if key.startswith("ACCURACY."):
+        return "DEFINE_ACCURACY", key.removeprefix("ACCURACY.").lower()
+    return "DEFINE_RADIATIVE_CASE", key.lower()
 
 
 #: The procedures this reader runs.
@@ -814,9 +967,5 @@ def _check_header(parsed: ast.ModelFile, session: WorkbenchSession, executor: Ca
         )
     if "WORKBENCH_V1" in (marker.upper() for marker in parsed.markers):
         executor.met("WORKBENCH_V1 header", parsed.line)
-        executor.warning(
-            "DYNAMIC_BINDING",
-            "the header asks for bound values (WORKBENCH_V1): a case follows later changes of "
-            "the variables it was given; here it keeps their values at the call",
-            parsed.line,
-        )
+        if isinstance(executor, _ErkExecutor):
+            executor.bound = True

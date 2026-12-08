@@ -203,6 +203,8 @@ class RadiativeCaseState:
     """DEFINE_MISSION, or a mission attribute, has created the case's mission."""
     tables: dict[str, PropertySpec] = field(default_factory=dict)
     """The property tables the mission names, as they were when it named them."""
+    frozen_mission: MissionSpec | None = None
+    """The mission as the calculations saw it, once it changed after one."""
 
     def set(self, key: str, value: Bound, *, expr: ast.Expr | None, source: str, line: int) -> None:
         """Set one attribute, as given in the file."""
@@ -279,7 +281,7 @@ class RadiativeCaseState:
             attributes=MappingProxyType(attributes),
             accuracy=self._accuracy(),
             calculations=tuple(self.calculations),
-            mission=self._mission(),
+            mission=self.frozen_mission or self._mission(),
             source=self.source,
             line=self.line,
         )

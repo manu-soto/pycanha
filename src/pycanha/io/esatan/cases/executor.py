@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from ..lang.signatures import Binding, Matrix, Signature
     from .session import WorkbenchSession
 
-__all__ = ["GEOMETRY_KINDS", "CaseExecutor", "Procedure", "ReportedError"]
+__all__ = ["GEOMETRY_KINDS", "CaseExecutor", "Procedure", "ReportedError", "names_read"]
 
 #: Declaration kinds of geometry, which belongs in the geometry file.
 GEOMETRY_KINDS = frozenset({"GEOMETRY", "SHELL", "ASSEMBLY", "BULK", "OPTICAL", "GROUP"})
@@ -88,6 +88,8 @@ class CaseExecutor:
         self.tally = tally
         self.prefix = prefix
         self.procedures = procedures
+        self.declared_here: set[str] = set()
+        """The names this file declared (not those of the files read before it)."""
 
     # -- the interpreter's protocol -----------------------------------------
 
@@ -203,6 +205,14 @@ class CaseExecutor:
     def delete_object(self, name: str) -> None:
         """Drop the object *name*."""
 
+    def before_assign(self, name: str, line: int) -> bool:
+        """Whether the value *name* may be assigned now; a reader refuses it here."""
+        del name, line
+        return True
+
+    def after_assign(self, name: str, line: int) -> None:
+        """*name* has a new value (or a new element): what follows it is updated here."""
+
     def write_attribute(self, statement: ast.Assignment) -> None:
         """``obj.ATTRIBUTE = value``: refused unless the reader knows the object."""
         target = statement.target
@@ -289,6 +299,7 @@ class CaseExecutor:
             return
         self.met(f"{kind} declaration", line)
         self.session.symbols[name] = kind
+        self.declared_here.add(name)
         if kind in self.object_kinds:
             self.declare_object(statement)
             return
@@ -343,16 +354,24 @@ class CaseExecutor:
             return
         if target.subscript:
             self._assign_element(statement)
-            return
+        else:
+            self._assign_value(statement, kind)
+
+    def _assign_value(self, statement: ast.Assignment, kind: str) -> None:
+        """``name = value`` for a value: typed, then the reader's hooks around the store."""
+        name = statement.target.name
+        line = statement.line
         self.met("assignment", line)
         if not self._typed(kind, name, statement.value, line):
             return
         value = self.value(statement.value, line)
-        if value is None:
+        if value is None or not self.before_assign(name, line):
             return
         why = self.session.values.assign(name, value)
         if why:
             self.error("VALUE_TYPE", f"{why}; the assignment is not read", line)
+            return
+        self.after_assign(name, line)
 
     def _typed(self, kind: str, name: str, expr: ast.Expr, line: int) -> bool:
         """Whether *expr* may be given to a value of *kind*; a REAL takes no INTEGER part."""
@@ -409,9 +428,13 @@ class CaseExecutor:
         if len(whole) != len(indices):
             self.error("VALUE_TYPE", f"'{target.name}' is indexed with a non-INTEGER", line)
             return
+        if not self.before_assign(target.name, line):
+            return
         why = self.session.values.assign_element(target.name, whole, value)
         if why:
             self.error("ELEMENT_ASSIGNMENT", f"{why}; the assignment is not read", line)
+            return
+        self.after_assign(target.name, line)
 
     def _delete(self, statement: ast.Delete) -> None:
         line = statement.line
@@ -462,6 +485,11 @@ def _walk(statements: Sequence[ast.Statement]) -> Iterator[ast.Statement]:
         elif isinstance(statement, ast.SwitchBlock):
             for case in statement.cases:
                 yield from _walk(case.body)
+
+
+def names_read(expr: ast.Expr) -> set[str]:
+    """The bare names *expr* reads."""
+    return set(_plain_names(expr))
 
 
 def _plain_names(expr: ast.Expr) -> Iterator[str]:

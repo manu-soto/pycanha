@@ -410,11 +410,36 @@ _STATEMENTS = (
     _row(
         "header",
         "WORKBENCH_V1 header",
-        _APPROXIMATED,
-        "ERK_DYNAMIC_BINDING",
-        effect=_RESULTS,
-        consequence="a case keeps the values its variables had at the call, where the source "
-        "tool follows later changes",
+        note="values bound to their expressions: a case follows a later value of a variable "
+        "declared before the file, and a variable of the file a case uses is not assigned again",
+    ),
+    _row(
+        "header",
+        "variable a bound case uses, assigned again in its file",
+        _EXACT,
+        "ERK_BOUND_VARIABLE",
+        note="refused, as the source tool refuses it",
+    ),
+    _row(
+        "header",
+        "variable a bound case uses, assigned again from before the file",
+        _EXACT,
+        "ERK_REBOUND",
+        note="the case follows the new value, as in the source tool",
+    ),
+    _row(
+        "procedure",
+        "mission changed after a calculation",
+        _EXACT,
+        "ERK_MISSION_CHANGED_AFTER_CALCULATE",
+        note="the case keeps the results made so far and their mission, as in the source tool",
+    ),
+    _row(
+        "procedure",
+        "calculation after the mission changed",
+        _EXACT,
+        "ERK_CALCULATE_REFUSED",
+        note="refused, as the source tool refuses it",
     ),
     _row(
         "header",
@@ -493,10 +518,7 @@ _STATEMENTS = (
     _row(
         "expression",
         "IN_ECLIPSE",
-        _REFUSED,
-        "ERK_FUNCTION_NOT_READ",
-        effect=_RESULTS,
-        consequence="the eclipse test is not answered until the mission is read",
+        note="from the case's orbit, the shadow of the Sun's centre",
     ),
     _row(
         "expression",
@@ -525,15 +547,26 @@ _STATEMENTS = (
         note="refused, as the source tool refuses it (it has no such attribute)",
     ),
     *(
+        _row("attribute", f"read {name}", note="from the case's orbit, as the source tool has it")
+        for name in ORBIT_ATTRIBUTES
+    ),
+    *(
         _row(
             "attribute",
             f"read {name}",
-            _REFUSED,
-            "ERK_ATTRIBUTE_NOT_READ",
-            effect=_RESULTS,
-            consequence="answered by the orbit, which is not read yet",
+            _EXACT,
+            "ERK_ATTRIBUTE_REFUSED",
+            note="refused, as the source tool refuses it",
         )
-        for name in ORBIT_ATTRIBUTES
+        for name in ("ORBIT_POSITIONS", "ORBIT_TIMES", "ORBIT_ANGLES")
+    ),
+    _row(
+        "attribute",
+        "orbit value of a case without a mission",
+        _REFUSED,
+        "ERK_NO_MISSION",
+        effect=_RESULTS,
+        consequence="what uses it is not read",
     ),
     _row(
         "attribute",

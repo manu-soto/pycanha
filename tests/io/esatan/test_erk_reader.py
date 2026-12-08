@@ -230,10 +230,10 @@ def test_trace_passes_follow_the_criticalities_present(tmp_path: Path) -> None:
     ("body", "code"),
     [
         ("DIRECTED_EMISSION(radiative_case = A);", "ERK_PROCEDURE_NOT_READ"),
-        ("INTEGER n = 0;\nn = A.NUM_ORBIT_POSITIONS;", "ERK_ATTRIBUTE_NOT_READ"),
+        ("INTEGER n = 0;\nn = A.NUM_ORBIT_POSITIONS;", "ERK_NO_MISSION"),
         (
             "LOGICAL e = FALSE;\ne = IN_ECLIPSE(radiative_case = A, pos_index = 1);",
-            "ERK_FUNCTION_NOT_READ",
+            "ERK_NO_MISSION",
         ),
         ("A.SAF[1] = 0.0;", "ERK_RESULT_WRITE"),
         ("A.SPIN_AXIS_X = 1.0;", "ERK_ATTRIBUTE_NOT_READ"),
@@ -263,7 +263,8 @@ def test_what_is_not_read_is_named(tmp_path: Path, body: str, code: str) -> None
 
 def test_a_header_asking_for_bound_values_is_named(tmp_path: Path) -> None:
     result = read(tmp_path, "RADIATIVE_CASE A;", header="M WORKBENCH_V1")
-    assert result.diagnostics.codes() == {"ERK_DYNAMIC_BINDING"}
+    assert not result.diagnostics.items
+    assert result.tally.counts["WORKBENCH_V1 header"] == 1
 
 
 def test_a_deleted_case_is_declared_afresh(tmp_path: Path) -> None:
