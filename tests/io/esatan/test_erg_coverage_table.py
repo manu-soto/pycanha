@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pycanha_core as pcc
 import pytest
 
 from pycanha.io.esatan.geometry import coverage, mappings
@@ -116,6 +117,8 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
     # carries them: the half space, the cutters that keep their inside, the
     # node without geometry, the control-flow statements, the geometry vector.
     supported = {row.construct for row in unexercised if row.pycanha_status == "supported"}
+    # Any closed cutter keeps its inside on a core whose cuts hold a sense.
+    sensed = {"cut (-), sense = +1"} if hasattr(pcc.gmm, "CutSense") else set()
     assert supported == {
         "INCLUDE",
         "SHELL_HALF_SPACE",
@@ -126,6 +129,7 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
         "FOR / WHILE / REPEAT",
         "DELETE",
         "GEOMETRY vector",
+        *sensed,
     }
 
 

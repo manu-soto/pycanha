@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pycanha_core as pcc
 import pytest
 
 from pycanha.gmm import GeometryModel
@@ -157,6 +158,11 @@ def test_a_cut_that_keeps_the_inside_is_kept(tmp_path: Path) -> None:
         _PLATES + "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.2, hmin = -1.0, hmax = 1.0);\n"
         "GEOMETRY X;\nX = P - C;",
     )
+    if hasattr(pcc.gmm, "CutSense"):
+        # A core whose cut groups hold a sense makes the cut: nothing is kept aside.
+        assert not deferred.keep_inside_cuts
+        assert "ERG_CUTTER_SENSE" not in report.codes()
+        return
     (cut,) = deferred.keep_inside_cuts
     assert (cut.name, cut.cutter, cut.arguments["sense"]) == ("X", "C", 1)
     assert "ERG_CUTTER_SENSE" in report.codes()

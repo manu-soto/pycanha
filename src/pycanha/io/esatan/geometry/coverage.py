@@ -19,7 +19,12 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import pycanha_core as pcc
+
 from .mappings import BOXES, PRIMITIVES, PRISMS, UNSUPPORTED_CONSTRUCTS, UNSUPPORTED_PRIMITIVES
+
+#: Whether the core's cut groups hold a sense per cutter (keep inside or outside).
+_CUTS_HOLD_A_SENSE = hasattr(pcc.gmm, "CutSense")
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -131,9 +136,10 @@ _INVENTORY: Mapping[str, _Entry] = {
     "cut (-), sense = -1": _Entry("structure", status="supported"),
     "cut (-), sense = +1": _Entry(
         "structure",
-        "keeping what a curved closed cutter encloses is refused; a box or a prism keeps it "
-        "(next row), and a flat shell cuts with either sense",
-        status="unsupported",
+        "keeps what any closed cutter encloses on a core whose cuts hold a sense; without "
+        "one, a curved cutter's is refused, a box or a prism keeps it (next row), and a flat "
+        "shell cuts with either sense",
+        status="supported" if _CUTS_HOLD_A_SENSE else "unsupported",
     ),
     "cut (-), sense = +1, box or prism": _Entry(
         "structure",

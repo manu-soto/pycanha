@@ -726,6 +726,20 @@ def test_a_keeping_box_moved_after_its_cut_is_refused(tmp_path: Path) -> None:
     assert area == pytest.approx(0.4 * 0.5, rel=1e-9)
 
 
+@pytest.mark.skipif(not hasattr(pcc.gmm, "CutSense"), reason="the core's cuts hold no sense")
+def test_a_curved_cutter_keeps_what_it_encloses(tmp_path: Path) -> None:
+    """On a core whose cut groups hold a sense, `sense = 1` keeps the inside."""
+    model, diagnostics = build(tmp_path, KEEPING_CUT, "KEEPER + PUNCHED")
+    assert "ERG_CUTTER_SENSE" not in diagnostics.codes()
+    (cut,) = [g for g in model.children_recursive() if isinstance(g, GeometryGroupCutted)]
+    assert list(cut.cut_senses) == [pcc.gmm.CutSense.KEEP_INSIDE]
+    # The 0.4 x 0.4 target keeps the disc of radius 0.1 under the cutter, a
+    # triangulated circle (the triangles stand for both sides).
+    area = float(np.sum(pcc.gmm.compute_areas(cut.mesh)))
+    assert area == pytest.approx(math.pi * 0.1**2, rel=1e-2)
+
+
+@pytest.mark.skipif(hasattr(pcc.gmm, "CutSense"), reason="the core's cuts hold a sense")
 def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -> None:
     """A `sense = 1` cut inverts what a cut means, and there is no way to say it."""
     model, diagnostics = build(tmp_path, KEEPING_CUT, "KEEPER + PUNCHED")

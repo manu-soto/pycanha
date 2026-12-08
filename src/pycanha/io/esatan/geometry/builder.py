@@ -115,6 +115,12 @@ _FOLLOWED_KINDS = frozenset({"REAL", "POINT"})
 #: The shell attributes, as opposed to shape parameters, that follow a variable.
 _FOLLOWED_THICKNESS = frozenset({"thick", "thick1", "thick2"})
 
+#: A cutter's sense, on a core whose cut groups hold one per cutter (None on
+#: one without: there only a box or a prism can keep what it encloses).
+_CUT_SENSE: Any = getattr(pcc.gmm, "CutSense", None)
+_KEEP_INSIDE: Any = None if _CUT_SENSE is None else _CUT_SENSE.KEEP_INSIDE
+_KEEP_OUTSIDE: Any = None if _CUT_SENSE is None else _CUT_SENSE.KEEP_OUTSIDE
+
 #: Statements that transform an already-built object rather than creating one.
 _TRANSFORMS = frozenset({"ROTATE", "TRANSLATE"})
 
@@ -2596,9 +2602,11 @@ class _Builder:
                 line=line,
             )
             return
+        kept_senses: list[Any] = []
         if isinstance(current, GeometryGroupCutted):
             targets: list[GeometryItem | GeometryGroup | GeometryGroupCutted] = [*current.targets]
             kept: list[GeometryItem] = [*current.cutters]
+            kept_senses = list(getattr(current, "cut_senses", []))
         else:
             targets, kept = list(current.children), []
         added, cutters = self._new_operands(name, signs, terms, [*targets, *kept], line)
@@ -2611,7 +2619,7 @@ class _Builder:
         if isinstance(current, GeometryGroup):
             for child in targets:
                 current.remove_child(child)
-        self._cut(name, [*targets, *added], cutters, line, kept=kept)
+        self._cut(name, [*targets, *added], cutters, line, kept=kept, kept_senses=kept_senses)
         # What is added joins the sum where it stands: moved with it, as ESATAN
         # moves an operand added to a group that was rotated before.
         self.geometries[name].transform = current.transform
@@ -2723,15 +2731,20 @@ class _Builder:
         line: int,
         *,
         kept: Sequence[GeometryItem] = (),
+        kept_senses: Sequence[Any] = (),
     ) -> None:
         """Build a cut group, rejecting the cutter modes that are not representable.
 
         Every added operand is a target: the cut takes the combination, and a
         cut group holds the several targets that expresses directly, so the
         expression survives a round trip through the writer unchanged.
-        *kept* are cutters already read, from the cut this one extends.
+        *kept* are cutters already read, from the cut this one extends, and
+        *kept_senses* their senses where the core holds them.
         """
         cutters: list[GeometryItem] = list(kept)
+        # The sense of each cutter, for a core whose cut groups hold one; the
+        # cutters of the cut this one extends keep theirs.
+        senses: list[Any] = list(kept_senses) or [_KEEP_OUTSIDE] * len(kept)
         for term, candidate in candidates:
             cutter_name = term.name if isinstance(term, ast.Ref) else "<expression>"
             planes = self._enclosing_planes(cutter_name)
@@ -2753,6 +2766,7 @@ class _Builder:
                     self._half_space_item(cutter_name, point, outward, candidate.transform)
                     for point, outward in planes
                 )
+                senses.extend([_KEEP_OUTSIDE] * len(planes))
                 self._plane_cutters.add(cutter_name)
                 continue
             # A box arrives here as its six faces and a prism as its three walls;
@@ -2772,7 +2786,18 @@ class _Builder:
                 continue
             if isinstance(cutter.primitive, _FLAT_PRIMITIVES):
                 cutters.append(self._plane_cutter(cutter_name, cutter))
+                senses.append(_KEEP_OUTSIDE)
                 self._plane_cutters.add(cutter_name)
+                continue
+            if (
+                self.senses.get(cutter_name, 1) != -1
+                and _KEEP_INSIDE is not None
+                and pcc.gmm.is_closed_solid(cutter.primitive)
+            ):
+                # A core whose cut groups hold a sense per cutter keeps what
+                # any closed cutter encloses, a curved one included.
+                cutters.append(cutter)
+                senses.append(_KEEP_INSIDE)
                 continue
             if self.senses.get(cutter_name, 1) != -1:
                 # sense = +1 keeps what the cutter encloses -- an intersection,
@@ -2805,10 +2830,17 @@ class _Builder:
                 )
                 continue
             cutters.append(cutter)
+            senses.append(_KEEP_OUTSIDE)
         if not cutters:
             self._combine(name, targets, line)
             return
-        self._register(name, GeometryGroupCutted(self._core_name(name), list(targets), cutters))
+        if _KEEP_INSIDE is not None and _KEEP_INSIDE in senses:
+            group = GeometryGroupCutted(
+                self._core_name(name), list(targets), cutters, cut_senses=senses
+            )
+        else:
+            group = GeometryGroupCutted(self._core_name(name), list(targets), cutters)
+        self._register(name, group)
 
     def _plane_cutter(self, name: str, flat: GeometryItem) -> GeometryItem:
         """A flat shell used as a cutter: the half-space on one of its sides.

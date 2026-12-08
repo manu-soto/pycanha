@@ -664,15 +664,20 @@ def test_a_chained_cut_nests_and_meshes(tmp_path: Path) -> None:
     assert "ERG_CUT_TARGET_NOT_ITEM" not in diagnostics.codes()
 
 
-def test_default_cutter_sense_is_reported_and_skipped(tmp_path: Path) -> None:
-    """sense = +1 keeps what the cutter encloses, which has no equivalent here."""
+def test_default_cutter_sense_keeps_the_inside_or_is_reported(tmp_path: Path) -> None:
+    """sense = +1 (the default) keeps what the cutter encloses.
+
+    A core whose cut groups hold a sense keeps it; one without has no
+    equivalent, and the cut is reported and skipped.
+    """
     _, diagnostics = build(
         tmp_path,
         "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
         "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmax = 1.0);\n"
         "GEOMETRY X;\nX = P - C;",
     )
-    assert "ERG_CUTTER_SENSE" in diagnostics.codes()
+    expected = not hasattr(pcc.gmm, "CutSense")
+    assert ("ERG_CUTTER_SENSE" in diagnostics.codes()) is expected
 
 
 def test_a_skipped_primitive_does_not_take_its_siblings_with_it(tmp_path: Path) -> None:
