@@ -14,7 +14,8 @@ that may change the results and is not in ``allow``.  Syntax errors and
 missing includes raise at once, whatever *strict* says.
 
 ``products`` says what thermal model the case comes with: ``"none"``, the
-specifications only.
+specifications only; ``"esatan"``, the analysis file the source tool generated
+for the case, checked against what the case's files say (:mod:`.products`).
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from .ere import read_esatan_ere
 from .ere_coverage import ere_rows
 from .erk import read_esatan_erk
 from .erk_coverage import erk_rows
+from .products import deck_rows, esatan_products
 from .session import WorkbenchSession, read_erg_session
 
 if TYPE_CHECKING:
@@ -194,7 +196,30 @@ def load_case(
     )
     _property_environment(session, radiative, checks)
     reads.append(("ere", checks.items, None))
-    report = CoverageReport(_table("erg" in kinds), name=name)
+    thermal_model = None
+    if products == "esatan":
+        if analysis is None:
+            msg = (
+                'products="esatan" reads the analysis file of an analysis case; the files '
+                "define none"
+            )
+            raise CaseSelectionError(msg)
+        deck_checks = DiagnosticCollector(
+            source=analysis.source,
+            operation="Check an ESATAN analysis file against its case",
+            on_diagnostic=on_diagnostic,
+        )
+        single = next(iter(radiative.values())) if len(radiative) == 1 else None
+        thermal_model, deck = esatan_products(
+            analysis,
+            single,
+            deck_checks,
+            relocate_includes=relocate_includes,
+            on_diagnostic=on_diagnostic,
+        )
+        reads.append(("d", deck, None))
+        reads.append(("ere", deck_checks.items, None))
+    report = CoverageReport(_table("erg" in kinds, products == "esatan"), name=name)
     for kind, items, tally in reads:
         report.add(items, tally, file_kind=kind)
     if strict:
@@ -205,7 +230,7 @@ def load_case(
         session=session,
         analysis=analysis,
         radiative_cases=MappingProxyType(radiative),
-        thermal_model=None,
+        thermal_model=thermal_model,
         report=report,
         products=products,
         parity=parity,
@@ -314,10 +339,12 @@ def _radiative(
     return {item: session.radiative_case(item) for item in names if item in session.radiative_cases}
 
 
-@lru_cache(maxsize=2)
-def _table(with_geometry: bool) -> CoverageTable:
+@lru_cache(maxsize=4)
+def _table(with_geometry: bool, with_deck: bool) -> CoverageTable:
     """The rows of every file kind read."""
     rows = [*erk_rows(), *ere_rows()]
     if with_geometry:
         rows = [*erg_rows(), *rows]
+    if with_deck:
+        rows = [*rows, *deck_rows()]
     return CoverageTable(rows)

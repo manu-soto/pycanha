@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: The reader's modules, and the language modules whose codes take its prefix.
-_READER_MODULES = ("executor.py", "ere.py", "selections.py", "load.py")
+_READER_MODULES = ("executor.py", "ere.py", "selections.py", "load.py", "products.py")
 _PREFIXED_MODULES = ("interpreter.py",)
 
 #: Codes of the property handler the analysis-case reader shares with the

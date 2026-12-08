@@ -1,0 +1,180 @@
+"""products="esatan": the analysis file a case names, read and checked against the case."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from pycanha.io.coverage import CaseCoverageError
+from pycanha.io.esatan.cases import CaseSelectionError, load_case
+from pycanha.io.esatan.cases.products import CaseProductsError
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from pycanha.io.diagnostics import Diagnostic
+    from pycanha.io.esatan.cases import Case
+
+_RADIATIVE = "BEGIN_MODEL M\nRADIATIVE_CASE R;\nEND_MODEL\n"
+
+_ANALYSIS = """BEGIN_MODEL M
+ANALYSIS_CASE RUN;
+DEFINE_ANALYSIS_CASE(analysis_case = RUN, radiative_case = R, working_directory = "{work}",
+    analysis_file = "RUN.d", template_file = "{work}/RUN.tpl");
+GENERATE_ANALYSIS_FILE(analysis_case = RUN, results = "GL, REF", environment = 900,
+    environment_temperature = {env}, inactive = 901, acd_file = FALSE);
+END_MODEL
+"""
+
+_TEMPLATE = "$MODEL M\n  $CONSTANTS\n    $CONTROL\n{control}  $NODES\n$ENDMODEL M\n"
+
+_DECK = """$MODEL {name}
+  $NODES
+    D1 = 'plate', T = 20.0, C = 10.0, A = 1.0, ALP = 0.5, EPS = 0.5;
+    X{inactive} = 'INACTIVE_NODE', T = 0.0, A = 0.0, ALP = 0.0, EPS = 0.0;
+    B900 = 'ENVIRONMENT', T = {deck_env},
+     A = 1.0E+20, ALP = 1.0, EPS = 1.0;
+  $CONDUCTORS
+{conductors}  $CONSTANTS
+    $CONTROL
+{control}  $ARRAYS
+{arrays}  $EVENTS
+  $SUBROUTINES
+  $INITIAL
+  $EXECUTION
+  $VARIABLES1
+  $VARIABLES2
+  $OUTPUTS
+$ENDMODEL {name}
+"""
+
+_PROPERTY = (
+    "REAL envd[2, 2] = {0.0, -270.0, 600.0, -200.0};\nPROPERTY envp;\n"
+    'envp = DEFINE_PROPERTY(dependence = "TIME", data = envd);\n'
+)
+
+_ARRAY = "    $REAL\n      Env_envp(2, 2) =\n       0.0, -270.0,\n       600.0, {second};\n"
+
+
+def quiet(_: object) -> None:
+    return None
+
+
+def load(
+    tmp_path: Path,
+    *,
+    env: str = "-270.0",
+    deck_env: str = "-270.0",
+    name: str = "RUN",
+    inactive: int = 901,
+    conductors: str = "    GR(1, 900) = 0.5;\n",
+    control: str = "",
+    template_control: str = "",
+    arrays: str = "",
+    before: str = "",
+    write_deck: bool = True,
+    strict: bool = False,
+) -> Case:
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    (work / "RUN.tpl").write_text(_TEMPLATE.format(control=template_control), encoding="utf-8")
+    if write_deck:
+        (work / "RUN.d").write_text(
+            _DECK.format(
+                name=name,
+                inactive=inactive,
+                deck_env=deck_env,
+                conductors=conductors,
+                control=control,
+                arrays=arrays,
+            ),
+            encoding="utf-8",
+        )
+    erk = tmp_path / "r.erk"
+    erk.write_text(_RADIATIVE, encoding="utf-8")
+    ere = tmp_path / "a.ere"
+    body = _ANALYSIS.format(work=work.as_posix(), env=env)
+    ere.write_text(body.replace("BEGIN_MODEL M\n", f"BEGIN_MODEL M\n{before}"), encoding="utf-8")
+    heard.clear()
+    return load_case(erk, ere, products="esatan", strict=strict, on_diagnostic=heard.append)
+
+
+#: The diagnostics of the last load, as they were given.
+heard: list[Diagnostic] = []
+
+
+def differences(case: Case) -> list[str]:
+    """The messages of the differences the last load found; the report agrees on their count."""
+    found = [d.message for d in heard if d.code == "ERE_DECK_DIFFERS"]
+    counted = sum(e.count for e in case.report.entries if "ERE_DECK_DIFFERS" in e.codes)
+    assert counted == len(found)
+    return found
+
+
+def test_the_thermal_model_is_the_analysis_file_and_agrees_with_the_case(tmp_path: Path) -> None:
+    case = load(tmp_path)
+    assert case.thermal_model is not None
+    nodes = case.thermal_model.tmm.nodes
+    assert set(nodes.node_numbers().tolist()) == {1, 900}
+    assert nodes.get_T(900) == pytest.approx(3.15)
+    assert differences(case) == []
+    kinds = {entry.row.file_kind for entry in case.report.entries if entry.row is not None}
+    assert "d" in kinds
+
+
+@pytest.mark.parametrize(
+    ("changes", "what"),
+    [
+        ({"deck_env": "-200.0"}, "environment temperature"),
+        ({"inactive": 77}, "inactive node"),
+        ({"name": "OTHER"}, "model name"),
+        ({"conductors": "    GL(1, 900) = 0.5;\n"}, "REF"),
+        ({"control": "      TABS = 0.0;\n"}, "TABS"),
+    ],
+)
+def test_every_difference_from_the_case_is_reported(
+    tmp_path: Path, changes: dict[str, object], what: str
+) -> None:
+    case = load(tmp_path, **changes)  # type: ignore[arg-type]
+    (found,) = differences(case)
+    assert what in found
+    with pytest.raises(CaseCoverageError, match="analysis file differing from the case"):
+        load(tmp_path, strict=True, **changes)  # type: ignore[arg-type]
+
+
+def test_a_kelvin_template_and_file_agree_on_the_unconverted_environment(tmp_path: Path) -> None:
+    case = load(tmp_path, control="      TABS = 0.0;\n", template_control="      TABS = 0.0;\n")
+    assert differences(case) == []
+    assert case.thermal_model.tmm.nodes.get_T(900) == pytest.approx(-270.0)
+
+
+def test_the_environment_property_is_checked_against_its_array(tmp_path: Path) -> None:
+    matching = load(
+        tmp_path,
+        env="envp",
+        deck_env="INTRP1(TIMEM, Env_envp, 1)",
+        before=_PROPERTY,
+        arrays=_ARRAY.format(second="-200.0"),
+    )
+    assert differences(matching) == []
+    other = load(
+        tmp_path,
+        env="envp",
+        deck_env="INTRP1(TIMEM, Env_envp, 1)",
+        before=_PROPERTY,
+        arrays=_ARRAY.format(second="-210.0"),
+    )
+    assert len(differences(other)) == 1
+
+
+def test_a_case_whose_file_was_never_generated_has_no_products(tmp_path: Path) -> None:
+    with pytest.raises(CaseProductsError, match="does not exist"):
+        load(tmp_path, write_deck=False)
+
+
+def test_products_need_an_analysis_case(tmp_path: Path) -> None:
+    erk = tmp_path / "r.erk"
+    erk.write_text(_RADIATIVE, encoding="utf-8")
+    with pytest.raises(CaseSelectionError, match="define none"):
+        load_case(erk, products="esatan", on_diagnostic=quiet)

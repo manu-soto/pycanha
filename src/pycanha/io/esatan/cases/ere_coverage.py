@@ -756,6 +756,22 @@ _STATEMENTS = (
         effect=_RESULTS,
         consequence="the geometry keeps its default optical rows",
     ),
+    # -- the analysis file the source tool generated (products="esatan")
+    _row(
+        "products",
+        "analysis file differing from the case",
+        _APPROXIMATED,
+        "ERE_DECK_DIFFERS",
+        effect=_RESULTS,
+        consequence="the thermal model is the file's, generated from another state of the case",
+    ),
+    _row(
+        "products",
+        "analysis file check not made",
+        _NA,
+        "ERE_DECK_NOT_CHECKED",
+        note="the file is read as it is; what cannot be compared yet is named",
+    ),
     # -- procedures not read, and their failures
     _row(
         "procedure",
