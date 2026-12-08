@@ -101,6 +101,10 @@ class ArgType(StrEnum):
     """``{a, b}``: names of symbols of the parameter's kinds."""
     NAMES = "name list"
     """``{"a", "b:face2"}``: references to geometry, as strings or names."""
+    INTEGER_LIST = "INTEGER list"
+    """``{1, 3, 1}``: INTEGERs of any number."""
+    LOGICAL_LIST = "LOGICAL list"
+    """``{TRUE, FALSE}``: LOGICALs of any number."""
     REAL_OR_PROPERTY = "REAL or PROPERTY"
     OUT_INTEGER = "INTEGER variable"
     """An INTEGER variable the procedure writes into."""
@@ -493,6 +497,20 @@ class _Binder:
             raise _MistypedError("it must list references as strings")
         return tuple(item for item in items if isinstance(item, str))
 
+    def _integers(self, spelled: str, value: Value) -> Bound:
+        del spelled
+        items = value if isinstance(value, tuple) else (value,)
+        if any(isinstance(item, bool) or not isinstance(item, int) for item in items):
+            raise _MistypedError(f"{value!r} is not a list of INTEGERs")
+        return tuple(item for item in items if isinstance(item, int))
+
+    def _logicals(self, spelled: str, value: Value) -> Bound:
+        del spelled
+        items = value if isinstance(value, tuple) else (value,)
+        if not all(isinstance(item, bool) for item in items):
+            raise _MistypedError(f"{value!r} is not a list of TRUE / FALSE")
+        return tuple(item for item in items if isinstance(item, bool))
+
     def _option(self, param: Param, spelled: str, value: str) -> str | None:
         key = value.strip().upper()
         for choice in param.choices:
@@ -633,6 +651,8 @@ _CHECKS: dict[ArgType, Callable[[_Binder, str, Value], Bound | None]] = {
     ArgType.VECTOR: _Binder._vector,
     ArgType.NAMES: _Binder._names,
     ArgType.REALS: _Binder._reals,
+    ArgType.INTEGER_LIST: _Binder._integers,
+    ArgType.LOGICAL_LIST: _Binder._logicals,
 }
 
 
