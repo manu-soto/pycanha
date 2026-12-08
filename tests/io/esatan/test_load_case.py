@@ -150,6 +150,22 @@ def test_strict_lists_every_construct_that_may_change_the_results(tmp_path: Path
     assert case.report.serious(allow={"ERK_ACCURACY_METHOD", "ERE_SOLVER"}) == []
 
 
+def test_a_call_refused_whole_fails_a_strict_load(tmp_path: Path) -> None:
+    erk, ere = files(tmp_path)
+    assert "error" not in load_case(erk, ere, on_diagnostic=quiet).report.headline()
+    refused = write(
+        tmp_path,
+        "g.ere",
+        "BEGIN_MODEL M\nGENERATE_ANALYSIS_FILE(analysis_case = RUN, area_mf = 3);\nEND_MODEL\n",
+    )
+    case = load_case(erk, ere, refused, on_diagnostic=quiet)
+    assert case.report.headline().endswith("1 with errors")
+    assert case.analysis is not None
+    assert case.analysis.generation is None
+    with pytest.raises(CaseCoverageError, match="INTEGER given for a REAL"):
+        load_case(erk, ere, refused, strict=True, on_diagnostic=quiet)
+
+
 def test_a_syntax_error_raises_whatever_strict_says(tmp_path: Path) -> None:
     erk, _ = files(tmp_path)
     broken = write(tmp_path, "x.ere", "BEGIN_MODEL M\nANALYSIS_CASE ;\nEND_MODEL\n")
