@@ -207,12 +207,14 @@ def test_disc_solves_to_its_tmd_temperatures() -> None:
     """The DISC deck read and solved steady gives the temperatures of its .TMD file.
 
     Its heat loads are set in $INITIAL; the deck sets STEFAN to pycanha's
-    constant and RELXCA to 1e-10. A unit or Stefan-Boltzmann error shows at
-    1e-2 K and more; 1e-5 K leaves room for the solvers' own convergence on
-    any platform (about 3e-7 K here).
+    constant (in $EXECUTION, which the reader does not run, so it is set here
+    as the run had it) and RELXCA to 1e-10. A unit or Stefan-Boltzmann error
+    shows at 1e-2 K and more; 1e-5 K leaves room for the solvers' own
+    convergence on any platform (about 3e-7 K here).
     """
     tm = pc.ThermalModel("disc-steady-solve")
     ESATANReader(tm).parse_analysis_file(STEADY, apply_initial=True)
+    tm.tmm.stefan_boltzmann = 5.670374419184429e-8
     reference = pc.ThermalModel.from_esatan_tmd(str(STEADY.with_suffix(".TMD")), name="ref")
 
     solver = tm.solvers.steady.steady_state

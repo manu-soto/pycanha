@@ -294,9 +294,7 @@ EXAMPLES: dict[str, Example] = {
     ),
     "STEFAN other than pycanha's constant, the default included": Example(
         _TWO_NODES + "$CONDUCTORS\nGR(1, 2) = 0.25;\n",
-        probe=lambda _tm, r: (
-            r.solver_settings.stefan_scale() == pytest.approx(5.6686e-8 / 5.670374419e-8)
-        ),
+        probe=lambda tm, _r: tm.tmm.stefan_boltzmann == pytest.approx(5.6686e-8, rel=1e-12),
     ),
     "solver control constants: RELXCA, NLOOP, TIMEO, TIMEND, DTIMEI, OUTINT": Example(
         "$CONSTANTS\n$CONTROL\nRELXCA = 0.001;\nNLOOP = 500;\n" + _TWO_NODES,

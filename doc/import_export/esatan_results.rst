@@ -193,9 +193,10 @@ and those with a counterpart in pycanha's solvers on ``reader.solver_settings``
 and ``STEFAN``, the last two with the defaults of ESATAN-TMS when the file does
 not set them), for the caller to apply: none is applied to a solver. The others
 get a warning. ESATAN-TMS's Stefan-Boltzmann constant, the file's or its
-default 5.6686E-8, is not pycanha's: a model with radiative conductors gets a
-warning, and ``reader.solver_settings.stefan_scale()`` is the factor by which to
-multiply them to exchange as the file does.
+default 5.6686E-8, becomes the network's (``tmm.stefan_boltzmann``), so the
+radiative conductors exchange as in the file; a model with radiative conductors
+gets an info record when it differs from pycanha's default, and a warning when
+an operations block assigns another, which is not applied.
 
 When the ``$MODEL`` line names ``ACDFILE``, the analysis case definition file
 beside the deck (``<MODEL>.acd``, an HDF5 file) is read for its static

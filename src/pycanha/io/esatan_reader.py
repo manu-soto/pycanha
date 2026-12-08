@@ -783,13 +783,16 @@ class ESATANReader:
         return self._diagnostics
 
     def _report_control_constants(self) -> None:
-        """Say what becomes of the control constants: none is applied to a solver.
+        """Apply STEFAN to the network and say what becomes of the other control constants.
 
-        TABS is applied when the temperatures are read.  The others with a
-        counterpart in pycanha's solvers are on :attr:`solver_settings`; the
-        rest are only stored.  STEFAN, the file's or ESATAN-TMS's default,
-        differs from pycanha's constant: a model with radiative conductors
-        gets a warning with the factor that reproduces the file.
+        TABS is applied when the temperatures are read.  STEFAN, the file's
+        or ESATAN-TMS's default, becomes the network's Stefan-Boltzmann
+        constant, so the radiative conductors exchange as in the file; a model
+        with radiative conductors and a STEFAN other than pycanha's default
+        gets an info record, and a warning when an operations block assigns
+        another (not applied).  The others with a counterpart in pycanha's
+        solvers are on :attr:`solver_settings`, not applied; the rest are only
+        stored.
         """
         settings = self.solver_settings
         unmapped = sorted(settings.others)
@@ -805,6 +808,15 @@ class ESATANReader:
                 "DECK_SOLVER_SETTINGS",
                 f"$CONTROL {', '.join(mapped)}: on reader.solver_settings, not applied to a solver",
             )
+        try:
+            self._tmm.stefan_boltzmann = settings.stefan
+        except ValueError:
+            self._diagnostics.error(
+                "DECK_STEFAN",
+                f"STEFAN = {settings.stefan!r} is not a Stefan-Boltzmann constant (finite and "
+                f"positive): the network keeps pycanha's default {control.PYCANHA_STEFAN!r}",
+            )
+            return
         scale = settings.stefan_scale()
         if self._radiative_read and abs(scale - 1.0) > _STEFAN_REL_TOL:
             origin = "the file's" if "STEFAN" in self._control else "ESATAN-TMS's default"
@@ -814,15 +826,14 @@ class ESATANReader:
                 if _OPERATIONS_STEFAN_RE.search(self._block_texts.get(block, ""))
                 and not (block == "$INITIAL" and self._initial_applied)
             ]
+            report = self._diagnostics.warning if assigned else self._diagnostics.info
             later = (
                 f"; {', '.join(assigned)} assigns another, which is not applied" if assigned else ""
             )
-            self._diagnostics.warning(
+            report(
                 "DECK_STEFAN",
-                f"STEFAN = {settings.stefan!r} ({origin}{later}) is not pycanha's "
-                f"Stefan-Boltzmann constant {control.PYCANHA_STEFAN!r}: multiply the radiative "
-                f"conductors by {scale!r} to exchange as the file does "
-                "(reader.solver_settings.stefan_scale())",
+                f"STEFAN = {settings.stefan!r} ({origin}{later}) is the network's "
+                f"Stefan-Boltzmann constant, not pycanha's default {control.PYCANHA_STEFAN!r}",
             )
 
     @property

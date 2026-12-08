@@ -8,6 +8,8 @@ every one it reads (:attr:`ESATANReader.control_constants`);
 solvers, for the caller to apply.  Nothing here changes a solver by itself:
 the meaning of a convergence criterion differs between the two programs, and
 the analysis file's operations blocks may change these values while solving.
+TABS and STEFAN are the exceptions the reader applies to the model: TABS to
+the temperatures it reads, STEFAN as the network's Stefan-Boltzmann constant.
 """
 
 from __future__ import annotations
@@ -19,7 +21,8 @@ from pycanha.tmm.thermalnetwork import _STEFAN_BOLTZMANN
 
 __all__ = ["CONTROL_NAMES", "DEFAULTS", "PYCANHA_STEFAN", "STEFAN", "TABS", "SolverSettings"]
 
-#: The Stefan-Boltzmann constant of pycanha's radiative conductors (CODATA 2018).
+#: pycanha's default Stefan-Boltzmann constant (CODATA 2018), which a network
+#: keeps unless it is set.
 PYCANHA_STEFAN: Final[float] = _STEFAN_BOLTZMANN
 
 #: Added to a written temperature to make it absolute: by default a file
@@ -87,10 +90,12 @@ class SolverSettings:
         )
 
     def stefan_scale(self) -> float:
-        """The factor that makes pycanha's radiative conductors exchange as the deck's do.
+        """The deck's STEFAN over pycanha's default constant.
 
         ESATAN-TMS exchanges ``STEFAN * GR * (T1^4 - T2^4)``, with its default
-        STEFAN when the deck does not set one; pycanha uses its own constant,
-        so multiplying every GR by this factor reproduces the deck.
+        STEFAN when the deck does not set one.  The reader makes STEFAN the
+        network's constant, so a model it reads needs no scaling; for a network
+        that keeps pycanha's default, multiplying every GR by this factor
+        reproduces the deck.
         """
         return self.stefan / PYCANHA_STEFAN

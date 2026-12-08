@@ -45,6 +45,33 @@ def test_an_unset_stefan_is_esatan_tms_default(tmp_path: Path) -> None:
     assert settings.stefan == pytest.approx(5.6686e-8)
     assert settings.stefan_scale() == pytest.approx(5.6686e-8 / 5.670374419e-8)
     assert codes == {"DECK_STEFAN"}
+    # The network exchanges with it: sigma * GR * (T1^4 - T2^4).
+    tmm = reader._tmm
+    assert tmm.stefan_boltzmann == pytest.approx(5.6686e-8, rel=1e-15)
+    t1, t2 = 20.0 + 273.15, -100.0 + 273.15
+    expected = 5.6686e-8 * 0.5 * (t1**4 - t2**4)
+    assert abs(tmm.flow_radiative(1, 2)) == pytest.approx(expected, rel=1e-12)
+
+
+def test_the_files_stefan_is_the_networks(tmp_path: Path) -> None:
+    reader, codes = _read(
+        tmp_path,
+        "$CONSTANTS\n$CONTROL\nSTEFAN = 5.0E-8;\n" + _NODES + "$CONDUCTORS\nGR(1, 2) = 0.5;\n",
+    )
+    assert reader._tmm.stefan_boltzmann == pytest.approx(5.0e-8, rel=1e-15)
+    assert "DECK_STEFAN" in codes
+
+
+def test_a_stefan_that_is_no_constant_is_refused(tmp_path: Path) -> None:
+    reader = ESATANReader(pc.ThermalModel("ctl"))
+    deck = tmp_path / "control.d"
+    deck.write_text(
+        "$MODEL CTL\n$CONSTANTS\n$CONTROL\nSTEFAN = -1.0;\n" + _NODES + "$ENDMODEL CTL\n",
+        encoding="utf-8",
+    )
+    diagnostics = reader.parse_analysis_file(deck)
+    assert [d.severity for d in diagnostics if d.code == "DECK_STEFAN"] == ["error"]
+    assert reader._tmm.stefan_boltzmann == pytest.approx(control.PYCANHA_STEFAN, rel=1e-15)
 
 
 def test_pycanha_stefan_draws_no_warning(tmp_path: Path) -> None:
@@ -88,5 +115,7 @@ def test_settings_defaults() -> None:
 def test_a_stefan_of_an_operations_block_is_not_taken() -> None:
     # The DISC deck sets STEFAN in $EXECUTION, which the reader does not apply.
     reader = ESATANReader(pc.ThermalModel("disc"))
-    assert reader.parse_analysis_file(STEADY).counts()["DECK_STEFAN"] == 1
+    diagnostics = reader.parse_analysis_file(STEADY)
+    assert [d.severity for d in diagnostics if d.code == "DECK_STEFAN"] == ["warning"]
     assert reader.solver_settings.stefan == pytest.approx(5.6686e-8)
+    assert reader._tmm.stefan_boltzmann == pytest.approx(5.6686e-8, rel=1e-15)

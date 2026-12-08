@@ -358,9 +358,10 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "STEFAN other than pycanha's constant, the default included",
         "$CONSTANTS",
-        "lossy",
+        "supported",
         "DECK_STEFAN",
-        "the GR are read as written; reader.solver_settings.stefan_scale() gives the factor",
+        "the network's Stefan-Boltzmann constant (an info record; a warning when an operations "
+        "block assigns another, which is not applied)",
     ),
     Row(
         "parallel conductors",
