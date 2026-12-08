@@ -35,8 +35,18 @@ from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
 from ..lang.interpreter import Interpreter
 from ..lang.parser import INCLUDE_SUFFIXES, parse_file
-from ..lang.signatures import ArgType, Binding, Matrix, Param, Reference, Signature, bind
+from ..lang.signatures import (
+    ArgType,
+    Binding,
+    BoundArgument,
+    Matrix,
+    Param,
+    Reference,
+    Signature,
+    bind,
+)
 from .executor import CaseExecutor, Procedure, ReportedError, tally_structure
+from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, refusals
 from .session import CaseFileRead, WorkbenchSession
 from .specs import CalculationRequest, PropertySpec, RadiativeCaseState
 
@@ -47,6 +57,7 @@ if TYPE_CHECKING:
     from pycanha.io.diagnostics import Diagnostic
 
     from ..lang.evaluate import Value
+    from ..lang.signatures import Bound
 
 __all__ = [
     "ACCURACY_ATTRIBUTES",
@@ -255,7 +266,6 @@ RESULT_ATTRIBUTES = frozenset(
 #: Procedures of a radiative-case file that are named but not read yet, with
 #: what is missing without them.
 LATER_PROCEDURES: Mapping[str, str] = {
-    "DEFINE_MISSION": "the case has no orbit, attitude, Sun or planet",
     "DEFINE_CAVITY": "the cavity has no faces, so a case limited to it traces none",
     "DIRECTED_EMISSION": "the case has no directed emitters",
     "SET_BOUNDARY_CONDITION": "the boundary condition is not tied to the case",
@@ -314,12 +324,17 @@ class _ErkExecutor(CaseExecutor):
                 line,
             )
             return
-        signature, handler = DEFINE_RADIATIVE_CASE, _define_radiative_case
+        procedure = None
         param = GENERAL_ATTRIBUTES.get(attribute)
-        if param is None and attribute in ACCURACY_ATTRIBUTES:
-            signature, handler = DEFINE_ACCURACY, _define_accuracy
+        if param is not None:
+            procedure = PROCEDURES["DEFINE_RADIATIVE_CASE"]
+        elif attribute in ACCURACY_ATTRIBUTES:
             param = ACCURACY_ATTRIBUTES[attribute]
-        if param is None or target.subscript:
+            procedure = PROCEDURES["DEFINE_ACCURACY"]
+        elif attribute in MISSION_ATTRIBUTES:
+            param = MISSION_ATTRIBUTES[attribute]
+            procedure = PROCEDURES["DEFINE_MISSION"]
+        if procedure is None or param is None or target.subscript:
             self.met("attribute assignment", line)
             self.unsupported(
                 "ATTRIBUTE_NOT_READ",
@@ -329,7 +344,7 @@ class _ErkExecutor(CaseExecutor):
             return
         self.met(f"attribute {attribute}", line)
         call = ast.Call(
-            signature.name,
+            procedure.signature.name,
             {
                 "radiative_case": ast.Ref((target.name,), line=line, source=statement.source),
                 param: statement.value,
@@ -337,9 +352,9 @@ class _ErkExecutor(CaseExecutor):
             line=line,
             source=statement.source,
         )
-        binding = bind(signature, call, self, self.diagnostics, prefix=self.prefix)
+        binding = bind(procedure.signature, call, self, self.diagnostics, prefix=self.prefix)
         if binding.complete:
-            handler(self, binding, call, None)
+            procedure.handler(self, binding, call, None)
 
     def read_attribute(self, ref: ast.Ref, line: int) -> Value:
         state = self.session.radiative_cases.get(ref.name)
@@ -356,6 +371,18 @@ class _ErkExecutor(CaseExecutor):
             value = None if found is None else found.value
             if isinstance(value, str | int | float | bool):
                 return value
+        if state is not None and attribute in MISSION_ATTRIBUTES:
+            self.met(f"read {attribute}", line)
+            mission = state.spec().mission
+            value = None if mission is None else mission.value(MISSION_ATTRIBUTES[attribute])
+            if isinstance(value, str | int | float | bool | tuple) and not isinstance(
+                value, Reference
+            ):
+                return (
+                    tuple(item for item in value if isinstance(item, int | float))
+                    if isinstance(value, tuple)
+                    else value
+                )
         if state is not None and attribute in ORBIT_ATTRIBUTES:
             self.met(f"read {attribute}", line)
             self.unsupported(
@@ -622,11 +649,108 @@ def _calculate(
     )
 
 
+#: Arguments of DEFINE_MISSION that point the craft; given without an
+#: orientation, the case keeps its default local orbital frame.
+_POINTING_ARGUMENTS = frozenset(
+    {
+        "primary_vector",
+        "primary_direction",
+        "primary_gen_vector",
+        "second_vector",
+        "second_direction",
+        "second_gen_vector",
+    }
+)
+
+
+def _special_mission_argument(
+    executor: CaseExecutor, state: RadiativeCaseState, argument: BoundArgument, call: ast.Call
+) -> bool:
+    """Apply an argument of DEFINE_MISSION that is not a mission attribute; False for the others."""
+    name, value, line = argument.param.name, argument.value, call.line
+    if name == "celestial_body_image":
+        # The old name of planet_name, ignored when it names the Sun.
+        if isinstance(value, str) and value.strip().upper() != "SUN":
+            state.set(
+                "MISSION.PLANET_NAME", value, expr=argument.expr, source=call.source, line=line
+            )
+        return True
+    if name == "moving_geometry":
+        executor.info(
+            "UNUSED_ARGUMENT", "moving_geometry is no longer used by the source tool", line
+        )
+        return True
+    if name == "prop_env":
+        # One attribute of the case, which DEFINE_RADIATIVE_CASE sets too: the later call wins.
+        state.set("PROP_ENV", value, expr=argument.expr, source=call.source, line=line)
+        return True
+    return False
+
+
+def _define_mission(
+    executor: CaseExecutor, binding: Binding, call: ast.Call, _target: str | None
+) -> None:
+    state = _case(executor, binding)
+    if state is None:
+        return
+    line = call.line
+    state.mission_defined = True
+    given: dict[str, Bound] = {}
+    for name, argument in binding.arguments.items():
+        value = argument.value
+        if name == "radiative_case" or _special_mission_argument(executor, state, argument, call):
+            continue
+        if isinstance(value, Reference) and value.kind == "PROPERTY":
+            table = executor.session.properties.get(value.name)
+            if table is None:
+                executor.error(
+                    "PROPERTY_UNDEFINED",
+                    f"{name} names the PROPERTY {value.name}, which has no table; it is not read",
+                    line,
+                )
+                continue
+            if table.dependence not in ("TIME", "TIME_CYCLIC"):
+                executor.error(
+                    "PROPERTY_DEPENDENCE",
+                    f"{name} names the {table.dependence} property {value.name}; an angle needs "
+                    "a TIME or TIME_CYCLIC one; it is not read",
+                    line,
+                )
+                continue
+            state.tables[value.name] = table
+        state.set(
+            f"MISSION.{name.upper()}", value, expr=argument.expr, source=call.source, line=line
+        )
+        given[name] = value
+    for code, name, reason in refusals(given):
+        executor.unsupported(
+            code,
+            f"{name} = {given[name]!r} is not read ({reason}); the case has no mission to build",
+            line,
+        )
+    if given.get("sun_size_finite") is True:
+        executor.warning(
+            "FINITE_SUN",
+            "sun_size_finite = TRUE: the Sun is read as a point, its rays parallel from one "
+            "point; no penumbra from its size in the fluxes",
+            line,
+        )
+    if _POINTING_ARGUMENTS & set(given) and "MISSION.ORIENTATION" not in state.attributes:
+        executor.warning(
+            "ORIENTATION_DEFAULT",
+            "pointing vectors are given but no orientation: the case keeps the default local "
+            "orbital frame and does not use them (the source tool's choice here is not "
+            "established)",
+            line,
+        )
+
+
 #: The procedures this reader runs.
 PROCEDURES: Mapping[str, Procedure] = {
     "DEFINE_RADIATIVE_CASE": Procedure(DEFINE_RADIATIVE_CASE, _define_radiative_case),
     "DEFINE_ACCURACY": Procedure(DEFINE_ACCURACY, _define_accuracy),
     "DEFINE_PROPERTY": Procedure(DEFINE_PROPERTY, _define_property, assigned=True),
+    "DEFINE_MISSION": Procedure(DEFINE_MISSION, _define_mission),
     "CALCULATE": Procedure(CALCULATE, _calculate),
 }
 

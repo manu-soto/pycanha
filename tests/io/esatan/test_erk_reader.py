@@ -229,14 +229,14 @@ def test_trace_passes_follow_the_criticalities_present(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("body", "code"),
     [
-        ("DEFINE_MISSION(radiative_case = A, alt_p = 5.0e5);", "ERK_PROCEDURE_NOT_READ"),
+        ("DIRECTED_EMISSION(radiative_case = A);", "ERK_PROCEDURE_NOT_READ"),
         ("INTEGER n = 0;\nn = A.NUM_ORBIT_POSITIONS;", "ERK_ATTRIBUTE_NOT_READ"),
         (
             "LOGICAL e = FALSE;\ne = IN_ECLIPSE(radiative_case = A, pos_index = 1);",
             "ERK_FUNCTION_NOT_READ",
         ),
         ("A.SAF[1] = 0.0;", "ERK_RESULT_WRITE"),
-        ("A.ORBIT.ALT_A = 1.0e6;", "ERK_ATTRIBUTE_NOT_READ"),
+        ("A.SPIN_AXIS_X = 1.0;", "ERK_ATTRIBUTE_NOT_READ"),
         ("DEFINE_ACCURACY(radiative_case = A, rays = 4);", "ERK_UNKNOWN_ARGUMENT"),
         (
             'DEFINE_RADIATIVE_CASE(radiative_case = A, mission_type = "SURFACE");',
@@ -322,22 +322,22 @@ def test_an_integer_for_a_real_refuses_the_whole_call(tmp_path: Path) -> None:
 
 def test_strict_raises_on_the_first_construct_not_read(tmp_path: Path) -> None:
     with pytest.raises(EsatanParseError, match="ERK_PROCEDURE_NOT_READ"):
-        read(tmp_path, "RADIATIVE_CASE A;\nDEFINE_MISSION(radiative_case = A);\n", strict=True)
+        read(tmp_path, "RADIATIVE_CASE A;\nDIRECTED_EMISSION(radiative_case = A);\n", strict=True)
 
 
 def test_a_read_joins_a_coverage_report(tmp_path: Path) -> None:
     result = read(
         tmp_path,
         "RADIATIVE_CASE A;\nDEFINE_ACCURACY(radiative_case = A, seed = 5);\n"
-        "DEFINE_MISSION(radiative_case = A);\n",
+        "DIRECTED_EMISSION(radiative_case = A);\n",
     )
     report = CoverageReport(erk_table(), name="A")
     report.add(result.diagnostics, result.tally, file_kind="erk")
     constructs = {entry.construct: entry for entry in report.entries}
     assert constructs["DEFINE_ACCURACY(seed)"].count == 1
     assert constructs["RADIATIVE_CASE declaration"].count == 1
-    assert constructs["DEFINE_MISSION"].codes == ("ERK_PROCEDURE_NOT_READ",)
-    assert [entry.construct for entry in report.serious()] == ["DEFINE_MISSION"]
+    assert constructs["DIRECTED_EMISSION"].codes == ("ERK_PROCEDURE_NOT_READ",)
+    assert [entry.construct for entry in report.serious()] == ["DIRECTED_EMISSION"]
     assert report.serious()[0].effect is Effect.RESULTS
     assert report.headline().endswith("1 refused")
 

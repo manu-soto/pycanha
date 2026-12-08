@@ -29,6 +29,7 @@ from .erk import (
     ORBIT_ATTRIBUTES,
     PROCEDURES,
 )
+from .mission import MISSION_ATTRIBUTES
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -150,6 +151,133 @@ _OVERRIDES: dict[str, CoverageRow] = {
         ),
     )
 }
+
+
+def _refused_option(argument: str, option: str, code: str, consequence: str) -> CoverageRow:
+    return _row(
+        "option",
+        f'DEFINE_MISSION({argument}="{option}")',
+        _REFUSED,
+        code,
+        effect=_RESULTS,
+        consequence=consequence,
+    )
+
+
+def _recorded(argument: str, note: str) -> CoverageRow:
+    return _row("argument", f"DEFINE_MISSION({argument})", _RECORDED, note=note)
+
+
+_MOON = "used by a moon-centred mission or intrinsic positioning only, both refused"
+_SURFACE = "used by surface missions and orientation ephemerides only, both refused"
+_MAPS = "used with a MATRIX or CALCULATED planet only"
+_SPIN = "used by a spinning craft only, which is refused"
+
+#: The mission's arguments and options that are not read exactly.
+_MISSION_OVERRIDES = (
+    _refused_option("orbit_centre", "SUN", "ERK_ORBIT_CENTRE", "only planet-centred orbits"),
+    _refused_option("orbit_centre", "MOON", "ERK_ORBIT_CENTRE", "only planet-centred orbits"),
+    _refused_option(
+        "celestial_body_positioning",
+        "INTRINSIC",
+        "ERK_BODY_POSITIONING",
+        "the Sun is placed from the mission's own values only",
+    ),
+    _refused_option(
+        "position_method",
+        "POSITION_ORIENTATION",
+        "ERK_POSITION_METHOD",
+        "positions with orientation angles are not read",
+    ),
+    _refused_option("orientation", "TRANSFER_ORIENTED", "ERK_ORIENTATION", "no transfer frame"),
+    _refused_option(
+        "primary_direction", "CELESTIAL_BODY", "ERK_POINTING_DIRECTION", "no pointing at a body"
+    ),
+    _refused_option(
+        "second_direction", "CELESTIAL_BODY", "ERK_POINTING_DIRECTION", "no pointing at a body"
+    ),
+    _refused_option(
+        "planet_temperature_method",
+        "MATRIX",
+        "ERK_PLANET_MAP",
+        "the planet's temperature is read as uniform only",
+    ),
+    _refused_option(
+        "planet_temperature_method",
+        "CALCULATED",
+        "ERK_PLANET_MAP",
+        "the planet's temperature is read as uniform only",
+    ),
+    _refused_option(
+        "planet_albedo_method",
+        "MATRIX",
+        "ERK_PLANET_MAP",
+        "the planet's albedo is read as uniform only",
+    ),
+    _recorded("start_date", "a date: used by intrinsic positioning and rotating maps only"),
+    _recorded("planet_name", "a name"),
+    _recorded("celestial_body_image", "the old planet_name; ignored when it names the Sun"),
+    _recorded("moon_name", _MOON),
+    _recorded("moon_radius", _MOON),
+    *(
+        _recorded(f"moon_{name}", _MOON)
+        for name in (
+            "temperature_method",
+            "temperature",
+            "temperature_distribution",
+            "temperature_interpolate",
+            "temp_offset_lat",
+            "temp_offset_long",
+            "temp_num_lat_steps",
+            "temp_num_long_steps",
+            "solar_absorptivity",
+            "temperature_minima",
+            "infra_red_emissivity",
+            "albedo_method",
+            "albedo",
+            "albedo_distribution",
+            "albedo_interpolate",
+            "albedo_offset_lat",
+            "albedo_offset_long",
+        )
+    ),
+    *(_recorded(name, _SURFACE) for name in ("latitude", "longitude", "azimuth", "day_period")),
+    _recorded("primary_pointing_cel_body_name", "used by pointing at a body only, refused"),
+    _recorded("second_pointing_cel_body_name", "used by pointing at a body only, refused"),
+    *(
+        _recorded(name, _MAPS)
+        for name in (
+            "planet_temperature_distribution",
+            "planet_temperature_interpolate",
+            "planet_temp_offset_lat",
+            "planet_temp_offset_long",
+            "planet_num_lat_steps",
+            "planet_num_long_steps",
+            "planet_solar_absorptivity",
+            "planet_minimum_temperatures",
+            "planet_albedo_distribution",
+            "planet_albedo_interpolate",
+            "planet_albedo_offset_lat",
+            "planet_albedo_offset_long",
+        )
+    ),
+    _recorded("spin_orientations", _SPIN),
+    _recorded("spin", _SPIN),
+    _row(
+        "argument",
+        "DEFINE_MISSION(moving_geometry)",
+        _NA,
+        "ERK_UNUSED_ARGUMENT",
+        note="no longer used by the source tool",
+    ),
+    _row(
+        "argument",
+        "DEFINE_MISSION(prop_env)",
+        note="sets the case's property environment, the one attribute DEFINE_RADIATIVE_CASE's "
+        "sets too: the later call wins, as in the source tool",
+    ),
+)
+_OVERRIDES.update({row.construct: row for row in _MISSION_OVERRIDES})
 
 #: Rows written by hand: statements, attributes, refusals and diagnostics.
 _STATEMENTS = (
@@ -430,6 +558,61 @@ _STATEMENTS = (
         "ERK_RESULT_WRITE",
         effect=_RESULTS,
         consequence="the case keeps the results of its calculations",
+    ),
+    # -- the mission
+    *(
+        _row("attribute", f"attribute {name}", note="as the argument")
+        for name in MISSION_ATTRIBUTES
+    ),
+    *(_row("attribute", f"read {name}") for name in MISSION_ATTRIBUTES),
+    _row(
+        "mission",
+        "spinning or rotating craft",
+        _REFUSED,
+        "ERK_SPIN",
+        effect=_RESULTS,
+        consequence="the case has no mission to build",
+    ),
+    _row(
+        "mission",
+        "planet map turning with the planet",
+        _REFUSED,
+        "ERK_ROTATING_MAP",
+        effect=_RESULTS,
+        consequence="the case has no mission to build",
+    ),
+    _row(
+        "mission",
+        "finite Sun",
+        _APPROXIMATED,
+        "ERK_FINITE_SUN",
+        effect=_RESULTS,
+        consequence="a point Sun: no penumbra from the Sun's size in the fluxes",
+    ),
+    _row(
+        "mission",
+        "pointing vectors without an orientation",
+        _APPROXIMATED,
+        "ERK_ORIENTATION_DEFAULT",
+        effect=_RESULTS,
+        consequence="the default local orbital frame is kept and the vectors are not used; "
+        "whether the source tool does the same is not established",
+    ),
+    _row(
+        "mission",
+        "Euler angle from a property without a table",
+        _REFUSED,
+        "ERK_PROPERTY_UNDEFINED",
+        effect=_RESULTS,
+        consequence="the angle keeps its value",
+    ),
+    _row(
+        "mission",
+        "Euler angle from a property not over time",
+        _REFUSED,
+        "ERK_PROPERTY_DEPENDENCE",
+        effect=_RESULTS,
+        consequence="the angle keeps its value",
     ),
     # -- procedures not read, and their failures
     *(

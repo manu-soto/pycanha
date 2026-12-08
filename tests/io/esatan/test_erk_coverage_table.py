@@ -25,13 +25,14 @@ from pycanha.io.esatan.cases.erk import (
     PROCEDURES,
 )
 from pycanha.io.esatan.cases.erk_coverage import erk_rows, erk_table
+from pycanha.io.esatan.cases.mission import MISSION_ATTRIBUTES
 from pycanha.io.esatan.lang.signatures import CODES as BINDING_CODES
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 #: The reader's modules, and the language modules whose codes take its prefix.
-_READER_MODULES = ("executor.py", "erk.py")
+_READER_MODULES = ("executor.py", "erk.py", "mission.py")
 _PREFIXED_MODULES = ("interpreter.py",)
 
 
@@ -45,6 +46,7 @@ def codes_the_reader_gives() -> set[str]:
     for name in _READER_MODULES:
         text = _source("pycanha.io.esatan.cases", name)
         found |= set(re.findall(r'"(ERK_[A-Z_]+)"', text))
+        found |= {f"ERK_{code}" for code in re.findall(r'_Refusal\(\s*"([A-Z_]+)"', text)}
         found |= {
             f"ERK_{code}"
             for code in re.findall(
@@ -72,7 +74,7 @@ def test_every_procedure_argument_and_option_has_a_row() -> None:
 
 def test_every_attribute_and_named_procedure_has_a_row() -> None:
     table = erk_table()
-    for name in (*GENERAL_ATTRIBUTES, *ACCURACY_ATTRIBUTES):
+    for name in (*GENERAL_ATTRIBUTES, *ACCURACY_ATTRIBUTES, *MISSION_ATTRIBUTES):
         assert ("erk", f"attribute {name}") in table
         assert ("erk", f"read {name}") in table
     for name in ORBIT_ATTRIBUTES:

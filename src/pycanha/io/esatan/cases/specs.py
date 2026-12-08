@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 from ..lang.signatures import Reference
+from .mission import DEFINE_MISSION, MISSION_DEFAULTS, MissionSpec
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -181,6 +182,8 @@ class RadiativeCaseSpec:
     """Every attribute, given or defaulted, by key (``TITLE``, ``ACCURACY.SEED``)."""
     accuracy: AccuracySpec
     calculations: tuple[CalculationRequest, ...]
+    mission: MissionSpec | None = None
+    """The mission, when DEFINE_MISSION (or a mission attribute) set one."""
     source: str = ""
     line: int = 0
 
@@ -196,6 +199,10 @@ class RadiativeCaseState:
     version: int = 0
     """Moves on with every attribute set."""
     calculations: list[CalculationRequest] = field(default_factory=list)
+    mission_defined: bool = False
+    """DEFINE_MISSION, or a mission attribute, has created the case's mission."""
+    tables: dict[str, PropertySpec] = field(default_factory=dict)
+    """The property tables the mission names, as they were when it named them."""
 
     def set(self, key: str, value: Bound, *, expr: ast.Expr | None, source: str, line: int) -> None:
         """Set one attribute, as given in the file."""
@@ -272,8 +279,27 @@ class RadiativeCaseState:
             attributes=MappingProxyType(attributes),
             accuracy=self._accuracy(),
             calculations=tuple(self.calculations),
+            mission=self._mission(),
             source=self.source,
             line=self.line,
+        )
+
+    def _mission(self) -> MissionSpec | None:
+        if not self.mission_defined:
+            return None
+        attributes: dict[str, AttributeValue] = {}
+        for param in DEFINE_MISSION.params[1:]:
+            given = self.attributes.get(f"MISSION.{param.name.upper()}")
+            if given is not None:
+                attributes[param.name] = given
+            elif param.name in MISSION_DEFAULTS:
+                attributes[param.name] = AttributeValue(
+                    value=MISSION_DEFAULTS[param.name], defaulted=True
+                )
+        return MissionSpec(
+            attributes=MappingProxyType(attributes),
+            tables=MappingProxyType(dict(self.tables)),
+            case_init_time=_real(self._value("INIT_TIME")),
         )
 
     def _value(self, key: str) -> Bound | None:

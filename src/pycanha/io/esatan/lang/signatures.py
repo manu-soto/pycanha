@@ -91,6 +91,8 @@ class ArgType(StrEnum):
     """One string holding a comma-separated list of option values."""
     VECTOR = "REAL vector"
     """Three REALs: a literal, or a POINT."""
+    REALS = "REAL list"
+    """REALs of any number: a literal, or a REAL vector."""
     MATRIX = "REAL matrix"
     """The name of a REAL declared with two dimensions."""
     SYMBOL = "symbol"
@@ -478,6 +480,12 @@ class _Binder:
             return None
         return tuple(float(v) for v in items if isinstance(v, float))
 
+    def _reals(self, spelled: str, value: Value) -> Bound | None:
+        items = value if isinstance(value, tuple) else (value,)
+        if not items or any(isinstance(v, bool) or not isinstance(v, int | float) for v in items):
+            raise _MistypedError(f"{value!r} is not a list of REALs")
+        return self._reals_of(spelled, items)
+
     def _names(self, spelled: str, value: Value) -> Bound:
         del spelled
         items = value if isinstance(value, tuple) else (value,)
@@ -536,7 +544,7 @@ class _MistypedError(Exception):
 
 #: The check of each evaluated type that is not a STRING.
 #: The types whose values are REALs, which INTEGER arithmetic may not give.
-_REAL_TYPES = frozenset({ArgType.REAL, ArgType.REAL_OR_PROPERTY, ArgType.VECTOR})
+_REAL_TYPES = frozenset({ArgType.REAL, ArgType.REAL_OR_PROPERTY, ArgType.VECTOR, ArgType.REALS})
 
 #: Operators of arithmetic, whose two sides must be of one type.
 _ARITHMETIC = frozenset({"+", "-", "*", "/"})
@@ -624,6 +632,7 @@ _CHECKS: dict[ArgType, Callable[[_Binder, str, Value], Bound | None]] = {
     ArgType.LOGICAL: _Binder._logical,
     ArgType.VECTOR: _Binder._vector,
     ArgType.NAMES: _Binder._names,
+    ArgType.REALS: _Binder._reals,
 }
 
 
