@@ -68,8 +68,9 @@ def add_edge_interface_conductors(model: Any) -> int:
     if not joints:
         return 0
     chains = _transform_chains(model.gmm)
-    couplings = model.tmm.conductive_couplings
-    added = 0
+    first_nodes: list[int] = []
+    second_nodes: list[int] = []
+    values: list[float] = []
     for joint in joints:
         if joint.first not in chains or joint.second not in chains:
             continue
@@ -85,14 +86,17 @@ def add_edge_interface_conductors(model: Any) -> int:
                     continue
                 left = cell_a.conductivity * cell_a.factor(low, high)
                 right = cell_b.conductivity * cell_b.factor(low, high)
-                value = 1.0 / (1.0 / left + 1.0 / right)
-                if couplings.coupling_exists(cell_a.node, cell_b.node):
-                    value += couplings.get_coupling_value(cell_a.node, cell_b.node)
-                    couplings.set_coupling_value(cell_a.node, cell_b.node, value)
-                else:
-                    couplings.add_coupling(cell_a.node, cell_b.node, value)
-                added += 1
-    return added
+                first_nodes.append(cell_a.node)
+                second_nodes.append(cell_b.node)
+                values.append(1.0 / (1.0 / left + 1.0 / right))
+    if values:
+        model.tmm.conductive_couplings.add_couplings(
+            np.asarray(first_nodes, dtype=np.int64),
+            np.asarray(second_nodes, dtype=np.int64),
+            np.asarray(values, dtype=np.float64),
+            merge=pcc.tmm.CouplingMerge.SUM,
+        )
+    return len(values)
 
 
 def _transform_chains(gmm: Any) -> dict[str, list[Any]]:

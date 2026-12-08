@@ -43,17 +43,21 @@ def test_a_model_with_nothing_deferred_reports_nothing(tmp_path: Path) -> None:
 
 
 def test_a_conductive_interface_is_kept(tmp_path: Path) -> None:
+    """A connection type other than FUSED is not applied, and stays a record.
+
+    A FUSED one between two shells is joined (test_erg_edge_interfaces.py).
+    """
     _, report, deferred = read(
         tmp_path,
         _PLATES + "CONDUCTIVE_INTERFACE CI1;\n"
         "DEFINE_CONDUCTIVE_INTERFACE(conductive_interface = CI1, primitiveA = P, "
         "primitiveB = Q, start_point = [1.0, 0.0, 0.0], end_point = [1.0, 1.0, 0.0], "
-        'connect_type = "FUSED");',
+        'connect_type = "CONTACT");',
     )
     (interface,) = deferred.conductive_interfaces
     assert (interface.name, interface.primitive_a, interface.primitive_b) == ("CI1", "P", "Q")
     assert interface.arguments["start_point"] == (1.0, 0.0, 0.0)
-    assert interface.arguments["connect_type"] == "FUSED"
+    assert interface.arguments["connect_type"] == "CONTACT"
     assert interface.line == 8
     assert interface.source.endswith("model.erg")
     assert "ERG_UNHANDLED_STATEMENT" not in report.codes()

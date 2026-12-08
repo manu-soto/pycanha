@@ -52,13 +52,15 @@ def joint(start: str, end: str, connect: str = "FUSED") -> str:
 
 
 def links(model: pc.ThermalModel) -> dict[tuple[int, int], float]:
+    """The conductors between A's edge cells and B's (a missing one reads 0)."""
     couplings = model.tmm.conductive_couplings
-    return {
+    found = {
         (a, b): couplings.get_coupling_value(a, b)
         for a in (2, 4)
         for b in (11, 12, 13)
-        if model.tmm.nodes.is_node(b) and couplings.coupling_exists(a, b)
+        if model.tmm.nodes.is_node(b)
     }
+    return {pair: value for pair, value in found.items() if value > 0.0}
 
 
 def test_a_full_edge_joins_each_pair_of_cells_in_series(tmp_path: Path) -> None:
