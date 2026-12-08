@@ -418,18 +418,35 @@ class AnalysisCaseState:
         self.version += 1
 
     def selections(self) -> Selections:
-        """The case's selections as they stand."""
+        """The case's selections as they stand.
+
+        A deprecated ``hf_mf`` other than one is a heat-flux multiplier of its
+        own, on the whole model and the case's heat-flux types, as the source
+        tool stores it.
+        """
 
         def chosen(kind: str, *, applies: bool) -> tuple[str, ...]:
             names = self.selected.get(kind, {})
             return tuple(name for name, value in names.items() if value is applies)
 
+        multipliers = list(self.hf_multipliers)
+        given = self.attributes.get("GENERATE.HF_MF")
+        if given is not None and isinstance(given.value, float) and given.value != 1.0:
+            multipliers.append(
+                HfMultiplier(
+                    reference=self.model or self.name,
+                    hf_types=str(self.value("GENERATE.HF_TYPE")),
+                    value=given.value,
+                    source=given.source,
+                    line=given.line,
+                )
+            )
         return Selections(
             boundary_conditions=chosen("BOUNDARY_CONDITION", applies=True),
             capacitance_overrides=chosen("CAPACITANCE_OVERRIDE", applies=True),
             contact_zones_excluded=chosen("CONTACT_ZONE", applies=False),
             user_conductors_excluded=chosen("CONDUCTOR", applies=False),
-            hf_multipliers=tuple(self.hf_multipliers),
+            hf_multipliers=tuple(multipliers),
             parameter_values=MappingProxyType(dict(self.parameters)),
         )
 

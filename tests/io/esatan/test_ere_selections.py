@@ -264,6 +264,20 @@ def test_heat_flux_multipliers_accumulate_until_unset(tmp_path: Path) -> None:
     assert result.session.analysis_case("B").selections.hf_multipliers == ()
 
 
+def test_a_deprecated_flux_multiplier_other_than_one_multiplies_the_whole_model(
+    tmp_path: Path,
+) -> None:
+    result = read(
+        tmp_path,
+        'GENERATE_ANALYSIS_FILE(analysis_case = A, hf_type = "S,A,P", hf_mf = 2.0, '
+        "environment = 9, inactive = 8);\n"
+        "GENERATE_ANALYSIS_FILE(analysis_case = B, hf_mf = 1.0, environment = 9, inactive = 8);\n",
+    )
+    (multiplier,) = result.session.analysis_case("A").selections.hf_multipliers
+    assert (multiplier.reference, multiplier.hf_types, multiplier.value) == ("M", "S,A,P", 2.0)
+    assert result.session.analysis_case("B").selections.hf_multipliers == ()
+
+
 def test_a_variable_takes_a_case_value_until_it_is_taken_back(tmp_path: Path) -> None:
     result = read(
         tmp_path,
