@@ -543,6 +543,7 @@ _ERG_RECORDED = frozenset(
         "DEFINE_CONTACT_ZONE",
         "CONDUCTIVE_CONDUCTOR",
         "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...",
+        "DEFINE_CAPACITANCE_OVERRIDE",
     }
 )
 

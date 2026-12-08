@@ -333,6 +333,11 @@ _INVENTORY: Mapping[str, _Entry] = {
     "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": _Entry(
         "boundary condition", "kept as a record of the read, not applied", status="unsupported"
     ),
+    "DEFINE_CAPACITANCE_OVERRIDE": _Entry(
+        "capacitance override",
+        "kept as a record of the read, for the analysis cases that select it; not applied",
+        status="unsupported",
+    ),
     "CAVITY": _Entry("statement", status="unsupported"),
 }
 

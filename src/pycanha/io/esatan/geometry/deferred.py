@@ -24,11 +24,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BOUNDARY_CONDITIONS",
+    "CAPACITANCE_OVERRIDES",
     "CONTACT_ZONES",
     "DEFERRED_CALLS",
     "PROPERTY_TABLES",
     "USER_CONDUCTORS",
     "BoundaryCondition",
+    "CapacitanceOverride",
     "ConductiveInterface",
     "ContactZone",
     "Deferred",
@@ -67,8 +69,13 @@ BOUNDARY_CONDITIONS = frozenset(
 #: Assigned calls that define a property table.
 PROPERTY_TABLES = frozenset({"DEFINE_PROPERTY"})
 
+#: Assigned calls that replace the capacitance of some elements.
+CAPACITANCE_OVERRIDES = frozenset({"DEFINE_CAPACITANCE_OVERRIDE"})
+
 #: Every assigned call that becomes a record.
-DEFERRED_CALLS = CONTACT_ZONES | USER_CONDUCTORS | BOUNDARY_CONDITIONS | PROPERTY_TABLES
+DEFERRED_CALLS = (
+    CONTACT_ZONES | USER_CONDUCTORS | BOUNDARY_CONDITIONS | PROPERTY_TABLES | CAPACITANCE_OVERRIDES
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -115,6 +122,16 @@ class BoundaryCondition(DeferredStatement):
     """A heat load or a temperature on a reference; ``function`` says which."""
 
     reference: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class CapacitanceOverride(DeferredStatement):
+    """``DEFINE_CAPACITANCE_OVERRIDE``: a capacitance spread over some elements.
+
+    An analysis case applies it only when it selects it.
+    """
+
+    elements: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,6 +234,12 @@ _KINDS = (
         "boundary conditions",
         "no load or temperature is set from them",
     ),
+    _Kind(
+        "capacitance_overrides",
+        "capacitance override",
+        "capacitance overrides",
+        "no capacitance is replaced by them",
+    ),
     _Kind("groups", "GROUP", "GROUPs", "no group of references is kept"),
     _Kind(
         "face_attributes",
@@ -263,6 +286,7 @@ class Deferred:
     contact_zones: list[ContactZone] = field(default_factory=list)
     user_conductors: list[UserConductor] = field(default_factory=list)
     boundary_conditions: list[BoundaryCondition] = field(default_factory=list)
+    capacitance_overrides: list[CapacitanceOverride] = field(default_factory=list)
     groups: list[GeometryReferenceGroup] = field(default_factory=list)
     face_attributes: list[FaceAttributes] = field(default_factory=list)
     through_thickness: list[ThroughThickness] = field(default_factory=list)
@@ -308,6 +332,14 @@ class Deferred:
             )
         elif upper in PROPERTY_TABLES:
             self.property_tables.append(PropertyTable(**common))
+        elif upper in CAPACITANCE_OVERRIDES:
+            listed = arguments.get("element_list")
+            items = listed if isinstance(listed, tuple) else (listed,)
+            self.capacitance_overrides.append(
+                CapacitanceOverride(
+                    **common, elements=tuple(item for item in items if isinstance(item, str))
+                )
+            )
 
     def apply(self, diagnostics: DiagnosticCollector) -> None:
         """Apply every kind to the model; for now, report the ones that occur.
