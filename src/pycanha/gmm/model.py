@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from .interfaces import EdgeInterface
     from .nongeometric import NonGeometricNode
 
 
@@ -115,6 +116,16 @@ class GeometryModel(pcc.gmm.GeometryModel):
         # there however the model was constructed.
         nodes: list[NonGeometricNode] = self.__dict__.setdefault("_non_geometric_nodes", [])
         return nodes
+
+    @property
+    def edge_interfaces(self) -> list[EdgeInterface]:
+        """Fused joints between shells along a shared edge.
+
+        The conduction build (``build_tmm_from_gmm``) adds one conductor per
+        pair of edge cells whose edge segments overlap.
+        """
+        joints: list[EdgeInterface] = self.__dict__.setdefault("_edge_interfaces", [])
+        return joints
 
     @property
     def temperature_tables(self) -> dict[str, tuple[tuple[float, ...], tuple[float, ...]]]:

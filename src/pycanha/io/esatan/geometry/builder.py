@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pycanha_core as pcc
 
+from pycanha.gmm.interfaces import EdgeInterface
+
 # Imported from the defining modules rather than from `pycanha.gmm`: a model
 # reaches this package through its own `io` accessor, so going through the
 # package __init__ would close an import cycle.
@@ -1120,6 +1122,8 @@ class _Builder:
                 f"read this way, so '{target}' stays empty",
                 line=statement.line,
             )
+        elif function == "DEFINE_CONDUCTIVE_INTERFACE" and self._edge_interface(call):
+            pass
         elif function == "DEFINE_CONDUCTIVE_INTERFACE":
             self.deferred.conductive_interfaces.append(
                 ConductiveInterface(
@@ -1142,6 +1146,38 @@ class _Builder:
             )
         else:
             self.unhandled.append(statement)
+
+    def _edge_interface(self, call: ast.Call) -> bool:
+        """A fused edge interface between two shells, given to the model to join.
+
+        Returns False, keeping it as a record, for any other connection type,
+        for a name that is not a shell, or for a model that holds no joints.
+        """
+        args = self._arguments(call)
+        first = self.geometries.get(_name_of(call.args.get("primitivea")))
+        second = self.geometries.get(_name_of(call.args.get("primitiveb")))
+        holder: list[EdgeInterface] | None = getattr(self.model, "edge_interfaces", None)
+        if (
+            holder is None
+            or args.text("connect_type", "").upper() != "FUSED"
+            or not isinstance(first, GeometryItem)
+            or not isinstance(second, GeometryItem)
+        ):
+            return False
+        try:
+            start, end = args.point("start_point"), args.point("end_point")
+        except EvaluationError:
+            return False
+        holder.append(
+            EdgeInterface(
+                name=_name_of(call.args.get("conductive_interface")),
+                first=first.name,
+                second=second.name,
+                start=(float(start[0]), float(start[1]), float(start[2])),
+                end=(float(end[0]), float(end[1]), float(end[2])),
+            )
+        )
+        return True
 
     def _remove_face(self, call: ast.Call) -> bool:
         """``REMOVE_FACE(face = "shell:faceN")``: take a face pair out of the model.

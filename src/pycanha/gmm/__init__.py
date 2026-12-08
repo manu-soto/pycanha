@@ -22,6 +22,7 @@ from __future__ import annotations
 import pycanha_core as pcc
 
 from . import mesh, ops
+from .interfaces import EdgeInterface
 from .materials import BulkMaterial, Color, OpticalMaterial
 from .model import GeometryModel
 from .nongeometric import NonGeometricNode
@@ -72,6 +73,7 @@ __all__ = [
     "CutSense",
     "Cylinder",
     "Disc",
+    "EdgeInterface",
     "FacePairGeometry",
     "FacePairGeometryEvaluator",
     "Geometry",
