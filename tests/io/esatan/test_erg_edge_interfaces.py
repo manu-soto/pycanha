@@ -1,7 +1,8 @@
 """``DEFINE_CONDUCTIVE_INTERFACE(connect_type = "FUSED")``: a joint along a shared edge.
 
-One conductor per pair of edge cells whose edge segments overlap, the two cells'
-halves in series; nothing joins the shells where no interface names them.
+One conductor per pair of edge cells whose whole edges meet, the two cells'
+halves in series; a pair sharing part of an edge is refused by name, and
+nothing joins the shells where no interface names them.
 """
 
 from __future__ import annotations
@@ -82,9 +83,12 @@ def test_a_stretch_joins_only_the_cells_inside_it(tmp_path: Path) -> None:
     assert set(links(model)) == {(2, 11)}
 
 
-def test_unequal_meshes_join_every_overlapping_pair(tmp_path: Path) -> None:
-    model, _ = build(tmp_path, joint("[0.4, 0.0, 0.0]", "[0.4, 0.2, 0.0]"), along=3)
-    assert set(links(model)) == {(2, 11), (2, 12), (4, 12), (4, 13)}
+def test_cells_sharing_part_of_an_edge_are_refused_by_name(tmp_path: Path) -> None:
+    """2 cells against 3: every pair shares part of an edge, whose factor is not known."""
+    model, diagnostics = build(tmp_path, joint("[0.4, 0.0, 0.0]", "[0.4, 0.2, 0.0]"), along=3)
+    assert links(model) == {}
+    (note,) = [d for d in diagnostics if d.code == "ERG_INTERFACE_PARTIAL_EDGE"]
+    assert "4 pair(s)" in note.message
 
 
 def test_shells_that_only_touch_are_not_joined(tmp_path: Path) -> None:

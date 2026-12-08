@@ -6,12 +6,13 @@ overlap gets one conductor, the two cells' halves in series:
 
 ``GL = 1 / (1 / (k_a * f_a) + 1 / (k_b * f_b))``
 
-with ``f = t * S`` a cell's geometric factor towards the overlapping segment:
-its thickness times the shape factor of a conduction solve over the cell (an
-N x N sub-grid, temperature zero on the sub-cell faces of the segment, a uniform
-flux into the far edge, ``S = Q / mean T`` for unit conductivity).  Over a whole
-cell edge that is ``width / (depth / 2)``, the plain conductance from the cell's
-middle to its edge; a segment covering part of the edge spreads into the cell.
+with ``f = t * width / (depth / 2)`` a cell's geometric factor: its thickness
+times the conductance from the cell's middle to its edge.
+
+That holds where the common segment is the whole edge of both cells.  Over part
+of a cell's edge the source format scales both factors by a ratio that is
+neither the covered fraction nor a plain spreading solve, and is not known
+here: such a pair is not joined, and :func:`partial_edge_pairs` counts them.
 
 Only planar shells are joined (rectangles and quadrilaterals); a cell whose two
 sides carry different nodes is not joined.
@@ -20,19 +21,16 @@ sides carry different nodes is not joined.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
 import pycanha_core as pcc
-import scipy.sparse as sp
-import scipy.sparse.linalg as spla
 
-__all__ = ["add_edge_interface_conductors"]
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
-#: Sub-cells per direction of the solve that gives a cell's shape factor.
-_SUBCELLS = 24
+__all__ = ["add_edge_interface_conductors", "partial_edge_pairs"]
 
 #: Primitives whose parametric square maps onto a flat patch with straight edges.
 _PLANAR = (pcc.gmm.Rectangle, pcc.gmm.Quadrilateral)
@@ -49,49 +47,29 @@ class _EdgeCell:
     thickness: float
     conductivity: float
 
-    def factor(self, low: float, high: float) -> float:
-        """The cell's geometric factor towards the stretch [low, high] of its edge."""
-        width = self.end - self.start
-        lo = (low - self.start) / width
-        hi = (high - self.start) / width
-        return self.thickness * _shape_factor(
-            round(width / self.depth, 9), round(lo, 9), round(hi, 9)
-        )
+    @property
+    def factor(self) -> float:
+        """The conductance factor from the cell's middle to its whole edge."""
+        return self.thickness * (self.end - self.start) / (0.5 * self.depth)
 
 
 def add_edge_interface_conductors(model: Any) -> int:
     """Add the conductors of the gmm's edge interfaces; return how many were added.
 
+    Only pairs whose common segment is the whole edge of both cells are joined.
     A conductor between two nodes that already share one adds to it.
     """
-    joints = getattr(model.gmm, "edge_interfaces", ())
-    if not joints:
-        return 0
-    chains = _transform_chains(model.gmm)
     first_nodes: list[int] = []
     second_nodes: list[int] = []
     values: list[float] = []
-    for joint in joints:
-        if joint.first not in chains or joint.second not in chains:
+    for _joint, cell_a, cell_b, whole in _cell_pairs(model.gmm):
+        if not whole:
             continue
-        frame = chains[joint.first]
-        start = _apply(frame, np.asarray(joint.start, dtype=np.float64))
-        end = _apply(frame, np.asarray(joint.end, dtype=np.float64))
-        first = _edge_cells(model.gmm.get_item(joint.first), chains[joint.first], start, end)
-        second = _edge_cells(model.gmm.get_item(joint.second), chains[joint.second], start, end)
-        stretch = float(np.linalg.norm(end - start))
-        for cell_a in first:
-            for cell_b in second:
-                # The two cells' common segment, within the joined stretch.
-                low = max(cell_a.start, cell_b.start, 0.0)
-                high = min(cell_a.end, cell_b.end, stretch)
-                if high - low <= 1e-9 * (stretch + 1.0):
-                    continue
-                left = cell_a.conductivity * cell_a.factor(low, high)
-                right = cell_b.conductivity * cell_b.factor(low, high)
-                first_nodes.append(cell_a.node)
-                second_nodes.append(cell_b.node)
-                values.append(1.0 / (1.0 / left + 1.0 / right))
+        left = cell_a.conductivity * cell_a.factor
+        right = cell_b.conductivity * cell_b.factor
+        first_nodes.append(cell_a.node)
+        second_nodes.append(cell_b.node)
+        values.append(1.0 / (1.0 / left + 1.0 / right))
     if values:
         model.tmm.conductive_couplings.add_couplings(
             np.asarray(first_nodes, dtype=np.int64),
@@ -100,6 +78,48 @@ def add_edge_interface_conductors(model: Any) -> int:
             merge=pcc.tmm.CouplingMerge.SUM,
         )
     return len(values)
+
+
+def partial_edge_pairs(gmm: Any) -> dict[str, int]:
+    """For each edge interface, how many of its cell pairs share part of an edge only.
+
+    Those pairs are not joined (see the module's note); a reader reports them.
+    """
+    partial: dict[str, int] = {}
+    for joint, _cell_a, _cell_b, whole in _cell_pairs(gmm):
+        if not whole:
+            partial[joint.name] = partial.get(joint.name, 0) + 1
+    return partial
+
+
+def _cell_pairs(gmm: Any) -> Iterator[tuple[Any, _EdgeCell, _EdgeCell, bool]]:
+    """Every pair of edge cells an interface joins, and whether they share whole edges."""
+    joints = getattr(gmm, "edge_interfaces", ())
+    if not joints:
+        return
+    chains = _transform_chains(gmm)
+    for joint in joints:
+        if joint.first not in chains or joint.second not in chains:
+            continue
+        frame = chains[joint.first]
+        start = _apply(frame, np.asarray(joint.start, dtype=np.float64))
+        end = _apply(frame, np.asarray(joint.end, dtype=np.float64))
+        first = _edge_cells(gmm.get_item(joint.first), chains[joint.first], start, end)
+        second = _edge_cells(gmm.get_item(joint.second), chains[joint.second], start, end)
+        stretch = float(np.linalg.norm(end - start))
+        tolerance = 1e-9 * (stretch + 1.0)
+        for cell_a in first:
+            for cell_b in second:
+                # The two cells' common segment, within the joined stretch.
+                low = max(cell_a.start, cell_b.start, 0.0)
+                high = min(cell_a.end, cell_b.end, stretch)
+                if high - low <= tolerance:
+                    continue
+                whole = all(
+                    abs(low - cell.start) <= tolerance and abs(high - cell.end) <= tolerance
+                    for cell in (cell_a, cell_b)
+                )
+                yield joint, cell_a, cell_b, whole
 
 
 def _transform_chains(gmm: Any) -> dict[str, list[Any]]:
@@ -192,41 +212,3 @@ def _edge_cells(
 def _uv(along: int, position: float, fixed: float) -> tuple[float, float]:
     """Parametric (u, v) of a point on an edge along direction *along* at *fixed* across."""
     return (position, fixed) if along == 0 else (fixed, position)
-
-
-@lru_cache(maxsize=4096)
-def _shape_factor(aspect: float, low: float, high: float) -> float:
-    """S of a cell of width / depth = *aspect* towards the stretch [low, high] of its edge.
-
-    The cell is an N x N sub-grid; T = 0 on the edge faces of the sub-cells whose
-    middle lies in the stretch, a uniform flux enters the far edge, every other
-    face is insulated; S = Q / mean T for unit conductivity and thickness.
-    """
-    n = _SUBCELLS
-    width, depth = aspect, 1.0
-    du, dv = width / n, depth / n
-    index = np.arange(n * n).reshape(n, n)
-    g_u, g_v = dv / du, du / dv
-    rows: list[int] = []
-    cols: list[int] = []
-    values: list[float] = []
-    diagonal = np.zeros(n * n)
-    for p in range(n):
-        for q in range(n):
-            for dp, dq, g in ((1, 0, g_u), (0, 1, g_v)):
-                if p + dp < n and q + dq < n:
-                    a, b = index[p, q], index[p + dp, q + dq]
-                    rows += [a, b, a, b]
-                    cols += [b, a, a, b]
-                    values += [-g, -g, g, g]
-    middles = (np.arange(n) + 0.5) / n
-    for p in range(n):
-        if low <= middles[p] <= high:
-            diagonal[index[p, 0]] += 2.0 * g_v
-    flux = np.zeros(n * n)
-    flux[index[:, n - 1]] = du
-    matrix = sp.coo_matrix((values, (rows, cols)), shape=(n * n, n * n)).tocsr() + sp.diags(
-        diagonal
-    )
-    temperature = spla.spsolve(matrix.tocsc(), flux)
-    return float(flux.sum() / np.mean(temperature))

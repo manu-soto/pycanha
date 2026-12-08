@@ -28,6 +28,7 @@ import dataclasses
 import itertools
 import math
 import re
+from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -350,6 +351,7 @@ class _Builder:
         self.diagnostics.current_source = None
         self._number_automatically(self._attach_roots(parsed.name), apply=number_automatically)
         self._attach_nodes(parsed.name)
+        self._report_partial_edges()
         for name, (line, _meshed, source) in self._boxes.items():
             # Reported here rather than where the box was built, because until
             # every statement has been seen it is not known whether the box was
@@ -1178,6 +1180,23 @@ class _Builder:
             )
         )
         return True
+
+    def _report_partial_edges(self) -> None:
+        """Name the edge interfaces with cell pairs that share part of an edge only.
+
+        The source format scales such a pair's factors by a ratio that is not
+        known here, so the build leaves the pair unjoined.
+        """
+        if not getattr(self.model, "edge_interfaces", None):
+            return
+        # Imported where used: the conduction package reaches back into io.
+        partial_edge_pairs = import_module("pycanha.conduction.interfaces").partial_edge_pairs
+        for joint, count in partial_edge_pairs(self.model).items():
+            self.diagnostics.unsupported(
+                "ERG_INTERFACE_PARTIAL_EDGE",
+                f"conductive interface '{joint}': {count} pair(s) of edge cells share part of "
+                "an edge only and are not joined (the factor over part of an edge is not known)",
+            )
 
     def _remove_face(self, call: ast.Call) -> bool:
         """``REMOVE_FACE(face = "shell:faceN")``: take a face pair out of the model.
