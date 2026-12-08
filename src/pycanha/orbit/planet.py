@@ -37,7 +37,7 @@ from ._fold import GridSamples, engine_fold, fold
 from ._geometry import unit
 from .bodies import SurfaceMap
 from .eclipse import cap_overlap_rad
-from .loads import NodeLoads, TabledColumns, TabledShares
+from .loads import NodeLoads, TabledColumns, TabledShares, _face_groups
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -367,6 +367,7 @@ class DirectionMaps:
         solar: object = None,
         face_nodes: ArrayLike | None = None,
         samples: int = 2,
+        materials: object = None,
     ) -> DirectionMaps:
         """Maps from the escape-direction tallies of exchange traces.
 
@@ -383,11 +384,23 @@ class DirectionMaps:
         :meth:`DirectionGrid.octahedral` at the tally's resolution with
         ``samples x samples`` samples per cell, in the frame the scene was
         traced in -- the body frame of the orbit's attitude.
+
+        ``materials`` is the material table of the traced scene
+        (``scene.materials()``). Faces whose emissivity (infrared) or solar
+        absorptivity (solar) is a table are also summed per node, table and
+        traced value into the band's :class:`TabledMap`, so the loads can
+        follow their temperature; that needs a tally in face rows, and a
+        node-row tally of such a band is refused.
         """
         tallies: dict[str, tuple[NDArray[np.int64], csr_matrix]] = {}
+        tabled: dict[str, TabledMap] = {}
         for band, result in (("infrared", infrared), ("solar", solar)):
             if result is not None:
-                tallies[band] = _tally_rows(band, result, face_nodes)
+                rows, matrix, by_face = _tally_rows(band, result, face_nodes)
+                tallies[band] = (rows, matrix)
+                found = _tabled_tally(band, materials, face_nodes, by_face)
+                if found is not None:
+                    tabled[band] = found
         if not tallies:
             msg = "give the infrared result, the solar result or both"
             raise ValueError(msg)
@@ -417,13 +430,38 @@ class DirectionMaps:
             nodes=nodes,
             infrared=maps.get("infrared"),
             solar=maps.get("solar"),
+            infrared_tabled=tabled.get("infrared"),
+            solar_tabled=tabled.get("solar"),
         )
+
+
+def _tabled_tally(
+    band: str, materials: object, face_nodes: ArrayLike | None, by_face: csr_matrix | None
+) -> TabledMap | None:
+    """The tally rows of a band's tabled faces, summed per (node, table, traced value)."""
+    if materials is None:
+        return None
+    faces = np.asarray(face_nodes if face_nodes is not None else [], dtype=np.int64).reshape(-1)
+    groups = _face_groups(materials, faces, band)
+    if groups.columns is None:
+        return None
+    if by_face is None:
+        msg = (
+            f"the scene's {band} absorptances are tables: their faces need a tally in face rows "
+            "(trace with face rows, node_rows=False), a node-row tally mixes them with the others"
+        )
+        raise ValueError(msg)
+    summed = csr_matrix(
+        (np.ones(groups.faces.size), (groups.column, groups.faces)),
+        shape=(len(groups.columns), by_face.shape[0]),
+    )
+    return TabledMap(columns=groups.columns, matrix=csr_matrix(summed @ by_face))
 
 
 def _tally_rows(
     band: str, result: object, face_nodes: ArrayLike | None
-) -> tuple[NDArray[np.int64], csr_matrix]:
-    """The node numbers and the node-row tally of one exchange result."""
+) -> tuple[NDArray[np.int64], csr_matrix, csr_matrix | None]:
+    """The node numbers and the node-row tally of one exchange result, and its face rows if any."""
     escape = getattr(result, "escape", None)
     if escape is None:
         msg = f"the {band} result holds no escape tally: trace it with an EscapeTallyConfig"
@@ -439,7 +477,7 @@ def _tally_rows(
         if rows.size != matrix.shape[0] or np.unique(rows).size != rows.size:
             msg = f"the {band} result's nodes do not label its {matrix.shape[0]} tally rows"
             raise ValueError(msg)
-        return rows, matrix
+        return rows, matrix, None
     if face_nodes is None:
         msg = "a tally in face rows needs face_nodes (one node number per scene face)"
         raise ValueError(msg)
@@ -452,7 +490,7 @@ def _tally_rows(
     summed = csr_matrix(
         (np.ones(keep.size), (column.reshape(-1), keep)), shape=(rows.size, faces.size)
     )
-    return rows, csr_matrix(summed @ matrix)
+    return rows, csr_matrix(summed @ matrix), matrix
 
 
 class MapProvider(Protocol):
@@ -601,7 +639,12 @@ class SceneMapProvider:
     default when ``None``; the Tiled layout for a large model). The tally is
     kept in node rows when the engine has a node accumulator (``node_rows``
     ``None`` or ``True``), in face rows summed afterwards otherwise; its memory
-    is rows x resolution^2 x 8 bytes on the GPU and as much on the host.
+    is rows x resolution^2 x 8 bytes on the GPU and as much on the host. A
+    band whose faces have a tabled absorptance (the scene's
+    ``materials()``: emissivity for infrared, solar absorptivity for solar)
+    is traced in face rows and its tabled faces are kept per node and table
+    (:class:`TabledMap`), so its loads follow their temperature;
+    ``node_rows=True`` is then refused.
     ``settings.normal_emission`` is refused: the reciprocity needs diffuse
     emission.
 
@@ -658,12 +701,23 @@ class SceneMapProvider:
         node_rows = self.node_rows
         if node_rows is None:
             node_rows = hasattr(engine, "NodeExchangeAccumulator")
+        read = getattr(self.scene, "materials", None)
+        materials = None if read is None else read()
+        faces = np.asarray(self.face_nodes, dtype=np.int64)
+        tabled = {b for b in bands if _face_groups(materials, faces, b).columns is not None}
+        if tabled and self.node_rows:
+            msg = (
+                f"the scene's {sorted(tabled)} absorptances are tables: their maps need face "
+                "rows, leave node_rows None or False"
+            )
+            raise ValueError(msg)
         config = self.config if self.config is not None else engine.AccumConfig()
         escape = engine.EscapeTallyConfig(self.resolution)
         results: dict[str, object] = {}
         for band in bands:
             engine_band = getattr(engine.Band, _ENGINE_BANDS[band])
-            if node_rows:
+            # a band with tabled faces keeps face rows, grouped per table afterwards
+            if node_rows and band not in tabled:
                 accumulator = engine.NodeExchangeAccumulator(
                     self.scene, engine_band, self.face_nodes, config, escape=escape
                 )
@@ -676,6 +730,7 @@ class SceneMapProvider:
             solar=results.get("solar"),
             face_nodes=self.face_nodes,
             samples=self.samples,
+            materials=materials,
         )
 
 
