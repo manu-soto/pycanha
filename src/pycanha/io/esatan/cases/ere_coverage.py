@@ -168,7 +168,9 @@ _OVERRIDES: dict[str, CoverageRow] = {
         _row(
             "argument",
             "GENERATE_ANALYSIS_FILE(hf_deviation)",
-            note="default 0.005 (the stored default of a run)",
+            note="default 0.005 (the stored default of a run); hf_averaged = FALSE is kept with "
+            "a positive hf_deviation (not established: the source tool forces averaging only "
+            "for the exchange factors, as measured)",
         ),
         _row(
             "argument",
@@ -566,7 +568,8 @@ _STATEMENTS = (
         "ERE_DEFAULT_NODE_NUMBER",
         note="no geometry read: 99998 / 99999 assumed; with one, the inactive node is the "
         "highest node number plus one (99998 at least) and the environment the next, as the "
-        "source tool does",
+        "source tool does when neither is given; with the inactive node given alone, the "
+        "environment as the next one is not established",
     ),
     _row(
         "generation",
