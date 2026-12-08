@@ -19,6 +19,8 @@ from pycanha.io.esatan.errors import EsatanParseError
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pycanha.io.diagnostics import Diagnostic
+
 _GEOMETRY = """BEGIN_MODEL M
 OPTICAL black;
 black = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
@@ -174,6 +176,33 @@ def test_a_radiative_case_gives_its_mission_and_positions(tmp_path: Path) -> Non
     timeline = case.timeline()
     assert len(timeline) == 5
     assert case.report.serious() == []
+
+
+def test_the_radiative_case_property_environment_is_applied_to_the_geometry(
+    tmp_path: Path,
+) -> None:
+    erg = write(
+        tmp_path,
+        "m.erg",
+        _GEOMETRY.replace(
+            "black = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];",
+            "black = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];\n"
+            "black[AGED] = [0.6, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0];",
+        ),
+    )
+    heard: list[Diagnostic] = []
+    erk, ere = files(
+        tmp_path, radiative='DEFINE_RADIATIVE_CASE(radiative_case = HOT, prop_env = "AGED");\n'
+    )
+    case = load_case(erg, erk, ere, on_diagnostic=heard.append)
+    assert [d.code for d in heard if d.code.startswith("ERE_PROP_ENV")] == ["ERE_PROP_ENV_APPLIED"]
+    missing, _ = files(
+        tmp_path, radiative='DEFINE_RADIATIVE_CASE(radiative_case = HOT, prop_env = "NEW");\n'
+    )
+    heard.clear()
+    case = load_case(erg, missing, ere, on_diagnostic=heard.append)
+    assert "ERE_PROP_ENV_NOT_APPLIED" in {d.code for d in heard}
+    assert case.report.serious()
 
 
 def test_products_are_checked(tmp_path: Path) -> None:

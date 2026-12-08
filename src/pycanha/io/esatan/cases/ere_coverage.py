@@ -740,6 +740,22 @@ _STATEMENTS = (
         "ERE_PARAMETER_NOT_SET",
         note="nothing changes",
     ),
+    # -- loading a case (load_case)
+    _row(
+        "load",
+        "property environment applied to the geometry",
+        _EXACT,
+        "ERE_PROP_ENV_APPLIED",
+        note="the opticals with a row of the radiative case's prop_env take it",
+    ),
+    _row(
+        "load",
+        "property environment not applied",
+        _APPROXIMATED,
+        "ERE_PROP_ENV_NOT_APPLIED",
+        effect=_RESULTS,
+        consequence="the geometry keeps its default optical rows",
+    ),
     # -- procedures not read, and their failures
     _row(
         "procedure",

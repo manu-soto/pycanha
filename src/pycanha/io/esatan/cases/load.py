@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pycanha.io.coverage import CoverageReport, CoverageTable, erg_rows
 from pycanha.io.errors import ModelReadError
 
+from ..lang.diagnostics import DiagnosticCollector
 from .ere import read_esatan_ere
 from .ere_coverage import ere_rows
 from .erk import read_esatan_erk
@@ -46,8 +47,9 @@ if TYPE_CHECKING:
 
 __all__ = ["PRODUCTS", "Case", "CaseMissionError", "CaseSelectionError", "load_case"]
 
-#: What :func:`load_case` can give a case as its thermal model.
-PRODUCTS = ("none", "esatan", "pycanha")
+#: What :func:`load_case` can give a case as its thermal model today
+#: (``"pycanha"``, a model built from the case's inputs, is planned).
+PRODUCTS = ("none", "esatan")
 
 #: The rules a mission is built under (see the orbit module).
 PARITIES = ("esatan", "physical")
@@ -151,18 +153,18 @@ def load_case(
     """
     paths = tuple(Path(item) for item in files)
     kinds = _kinds(paths)
-    if products not in PRODUCTS:
-        msg = f"products = {products!r} is not one of {', '.join(PRODUCTS)}"
-        raise ValueError(msg)
-    if parity not in PARITIES:
-        msg = f"parity = {parity!r} is not one of {', '.join(PARITIES)}"
-        raise ValueError(msg)
     if products == "pycanha":
         msg = (
             'products="pycanha" builds the thermal model from the case\'s inputs, which is not '
             'available yet; use "none" or "esatan"'
         )
         raise NotImplementedError(msg)
+    if products not in PRODUCTS:
+        msg = f"products = {products!r} is not one of {', '.join(PRODUCTS)}"
+        raise ValueError(msg)
+    if parity not in PARITIES:
+        msg = f"parity = {parity!r} is not one of {', '.join(PARITIES)}"
+        raise ValueError(msg)
 
     reads: list[tuple[str, Sequence[Diagnostic], Any]] = []
     session = WorkbenchSession()
@@ -185,6 +187,13 @@ def load_case(
     analysis = _analysis(session, analysis_case, radiative_case)
     radiative = _radiative(session, analysis, radiative_case)
     name = analysis.name if analysis is not None else next(iter(radiative), session.model_name)
+    checks = DiagnosticCollector(
+        source=analysis.source if analysis is not None else str(paths[-1]),
+        operation="Load an ESATAN case",
+        on_diagnostic=on_diagnostic,
+    )
+    _property_environment(session, radiative, checks)
+    reads.append(("ere", checks.items, None))
     report = CoverageReport(_table("erg" in kinds), name=name)
     for kind, items, tally in reads:
         report.add(items, tally, file_kind=kind)
@@ -201,6 +210,48 @@ def load_case(
         products=products,
         parity=parity,
     )
+
+
+def _property_environment(
+    session: WorkbenchSession,
+    radiative: Mapping[str, RadiativeCaseSpec],
+    checks: DiagnosticCollector,
+) -> None:
+    """Give the geometry's opticals the rows of the case's property environment.
+
+    A radiative case may name a property environment (``prop_env``), whose
+    optical rows replace the default ones for its faces.  Without a geometry
+    there is nothing to change; with radiative cases naming different ones,
+    none is applied and the report says so.
+    """
+    named = sorted({spec.prop_env.strip() for spec in radiative.values() if spec.prop_env.strip()})
+    if not named or session.geometry is None:
+        return
+    first = next(iter(radiative.values()))
+    if len(named) > 1:
+        checks.warning(
+            "ERE_PROP_ENV_NOT_APPLIED",
+            f"the radiative cases name the property environments {', '.join(named)}; one "
+            "geometry cannot hold them all, and the default optical rows stay",
+            line=first.line,
+            source=first.source or None,
+        )
+        return
+    found = session.select_property_environment(named[0])
+    if found:
+        checks.info(
+            "ERE_PROP_ENV_APPLIED",
+            f"property environment {named[0]}: {len(found)} optical(s) take its rows",
+            line=first.line,
+            source=first.source or None,
+        )
+    else:
+        checks.warning(
+            "ERE_PROP_ENV_NOT_APPLIED",
+            f"property environment {named[0]}: no optical has a row for it; the default rows stay",
+            line=first.line,
+            source=first.source or None,
+        )
 
 
 def _kinds(paths: Sequence[Path]) -> list[str]:
