@@ -199,6 +199,16 @@ _ROWS: tuple[Row, ...] = (
         "on reader.solver_settings for the caller to apply (an info record)",
     ),
     Row(
+        "METHOD of a transient (in $CONTROL, or set to a number in $EXECUTION)",
+        "$CONSTANTS, $EXECUTION",
+        "supported",
+        "DECK_FORMULA_ITERATIONS",
+        "solver_settings.formula_iterations: 0 with METHOD = 2, otherwise 2, the default "
+        "METHOD's refresh of the temperature-dependent data in ESATAN-TMS's iteration; "
+        "ESATANReader(tm, solver='esatan') puts the Crank-Nicolson on that iteration with it "
+        "(an info record)",
+    ),
+    Row(
         "repeated $CONSTANTS or $ARRAYS block",
         "$CONSTANTS, $ARRAYS",
         "supported",

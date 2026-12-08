@@ -311,6 +311,10 @@ EXAMPLES: dict[str, Example] = {
         "$CONSTANTS\n$CONTROL\nRELXCA = 0.001;\nNLOOP = 500;\n" + _TWO_NODES,
         probe=lambda _tm, r: r.solver_settings.max_iterations == 500,
     ),
+    "METHOD of a transient (in $CONTROL, or set to a number in $EXECUTION)": Example(
+        "$CONSTANTS\n$CONTROL\nMETHOD = 2;\n" + _TWO_NODES,
+        probe=lambda _tm, r: r.solver_settings.formula_iterations == 0,
+    ),
     "parallel conductors": Example(
         _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = 1.0;\nGL(2, 1) = 0.5;\n",
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.5),

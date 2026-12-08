@@ -216,6 +216,17 @@ radiative conductors exchange as in the file; a model with radiative conductors
 gets an info record when it differs from pycanha's default, and a warning when
 an operations block assigns another, which is not applied.
 
+Transients can be read two ways. By default the model's Crank-Nicolson keeps
+pycanha's own iteration, which refreshes the temperature-dependent data before
+every iteration (``formula_iterations = 0``). ``ESATANReader(tm,
+solver="esatan")`` puts it on ESATAN-TMS's iteration instead
+(``iteration_method = ESATAN``) with the refresh the file's ``METHOD`` asks for
+(of ``$CONTROL``, or set to a number on its own line in ``$EXECUTION``):
+ESATAN-TMS's default refreshes the data at the start of a step and before its
+first two iterations (``formula_iterations = 2``), ``METHOD = 2`` before every
+iteration (0). Either way the value is on ``reader.solver_settings``. The first
+is pycanha's solution; the second takes ESATAN-TMS's iteration and refresh schedule.
+
 When the ``$MODEL`` line names ``ACDFILE``, the analysis case definition file
 beside the deck (``<MODEL>.acd``, an HDF5 file) is read for its static
 radiative results, as ESATAN-TMS combines them with the deck: its radiative

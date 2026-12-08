@@ -19,7 +19,15 @@ from typing import Final
 
 from pycanha.tmm.thermalnetwork import _STEFAN_BOLTZMANN
 
-__all__ = ["CONTROL_NAMES", "DEFAULTS", "PYCANHA_STEFAN", "STEFAN", "TABS", "SolverSettings"]
+__all__ = [
+    "CONTROL_NAMES",
+    "DEFAULTS",
+    "DEFAULT_FORMULA_ITERATIONS",
+    "PYCANHA_STEFAN",
+    "STEFAN",
+    "TABS",
+    "SolverSettings",
+]
 
 #: pycanha's default Stefan-Boltzmann constant (CODATA 2018), which a network
 #: keeps unless it is set.
@@ -46,7 +54,14 @@ CONTROL_NAMES: Final[dict[str, str]] = {
     "TIMEND": "the end time of a transient",
     "DTIMEI": "the time step of a transient",
     "OUTINT": "the output interval of a transient",
+    "METHOD": "when a transient refreshes the temperature-dependent data",
 }
+
+#: The Crank-Nicolson iterations after which ESATAN-TMS's default METHOD stops
+#: refreshing the temperature-dependent data of a step: it refreshes them at
+#: the start of the step and before its first two iterations (measured on our
+#: own ESATAN-TMS runs).  METHOD = 2 refreshes them before every iteration (0).
+DEFAULT_FORMULA_ITERATIONS: Final[int] = 2
 
 
 @dataclass(frozen=True)
@@ -54,8 +69,12 @@ class SolverSettings:
     """The control constants of a deck that pycanha's solvers have a setting for.
 
     ``tabs`` and ``stefan`` are ESATAN-TMS's defaults where the deck does not
-    set them; the others are ``None`` then.  ``others`` holds the control
-    constants without a counterpart, by name.
+    set them; the others are ``None`` then.  ``formula_iterations`` is the
+    Crank-Nicolson setting of the same name that METHOD stands for in
+    ESATAN-TMS's iteration: 0 with METHOD = 2, otherwise
+    :data:`DEFAULT_FORMULA_ITERATIONS` (``ESATANReader(tm, solver="esatan")``
+    applies it).  ``others`` holds the control constants without a
+    counterpart, by name.
     """
 
     tabs: float = TABS
@@ -66,17 +85,25 @@ class SolverSettings:
     end_time: float | None = None
     time_step: float | None = None
     output_interval: float | None = None
+    formula_iterations: int = DEFAULT_FORMULA_ITERATIONS
     others: dict[str, float | int | str] = field(default_factory=dict)
 
     @classmethod
-    def from_constants(cls, constants: dict[str, float | int | str]) -> SolverSettings:
-        """Sort a deck's control constants into settings."""
+    def from_constants(
+        cls, constants: dict[str, float | int | str], method: float | None = None
+    ) -> SolverSettings:
+        """Sort a deck's control constants into settings.
+
+        ``method`` is a METHOD an operations block assigns, which wins over the
+        control constant.
+        """
 
         def real(name: str) -> float | None:
             value = constants.get(name)
             return None if value is None or isinstance(value, str) else float(value)
 
         tabs, stefan, iterations = real("TABS"), real("STEFAN"), real("NLOOP")
+        method = real("METHOD") if method is None else method
         return cls(
             tabs=TABS if tabs is None else tabs,
             stefan=STEFAN if stefan is None else stefan,
@@ -86,6 +113,7 @@ class SolverSettings:
             end_time=real("TIMEND"),
             time_step=real("DTIMEI"),
             output_interval=real("OUTINT"),
+            formula_iterations=0 if method == 2 else DEFAULT_FORMULA_ITERATIONS,
             others={k: v for k, v in constants.items() if k not in CONTROL_NAMES},
         )
 

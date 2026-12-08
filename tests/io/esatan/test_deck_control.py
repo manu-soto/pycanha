@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pycanha_core as pcc
 import pytest
 
 import pycanha as pc
@@ -88,13 +89,54 @@ def test_pycanha_stefan_draws_no_warning(tmp_path: Path) -> None:
 def test_what_has_no_counterpart_is_stored_and_reported(tmp_path: Path) -> None:
     reader, codes = _read(
         tmp_path,
-        "$CONSTANTS\n$CONTROL\nDTMIN = 0.01;\nMETHOD = 2;\nHEADER = 'RUN 1';\n" + _NODES,
+        "$CONSTANTS\n$CONTROL\nDTMIN = 0.01;\nDTPMAX = 2;\nHEADER = 'RUN 1';\n" + _NODES,
     )
-    assert reader.solver_settings.others == {"DTMIN": 0.01, "METHOD": 2.0, "HEADER": "'RUN 1'"}
+    assert reader.solver_settings.others == {"DTMIN": 0.01, "DTPMAX": 2.0, "HEADER": "'RUN 1'"}
     params = reader._tmm.parameters
     assert params.get_parameter("HEADER") == "RUN 1"
     assert params.get_parameter("DTMIN") == pytest.approx(0.01)
     assert codes == {"DECK_CONTROL_NOT_APPLIED"}
+
+
+@pytest.mark.parametrize(
+    ("body", "iterations", "recorded"),
+    [
+        ("", 2, False),  # the default METHOD
+        ("$CONSTANTS\n$CONTROL\nMETHOD = 2;\n", 0, True),
+        ("$CONSTANTS\n$CONTROL\nMETHOD = 1;\n", 2, True),
+        ("$EXECUTION\n      METHOD = 2\n      CALL SLCRNC\n", 0, True),
+        ("$EXECUTION\nC     METHOD = 2\n      CALL SLCRNC\n", 2, False),  # a comment line
+    ],
+)
+def test_method_sets_the_formula_iterations(
+    tmp_path: Path, body: str, iterations: int, recorded: bool
+) -> None:
+    deck = tmp_path / "method.d"
+    deck.write_text(f"$MODEL M\n{_NODES}{body}$ENDMODEL M\n", encoding="utf-8")
+    # By default the Crank-Nicolson keeps its own iteration: data refreshed
+    # before every iteration; METHOD is on solver_settings, and reported.
+    tm = pc.ThermalModel("method")
+    reader = ESATANReader(tm)
+    codes = reader.parse_analysis_file(deck).codes()
+    solver = tm.solvers.transient.crank_nicolson
+    # Left unset: the solver's default, a refresh before every iteration.
+    assert solver.formula_iterations in (None, 0)
+    assert solver.iteration_method != pcc.solvers.IterationMethod.ESATAN
+    assert reader.solver_settings.formula_iterations == iterations
+    assert ("DECK_FORMULA_ITERATIONS" in codes) == recorded
+    # ESATAN-TMS's iteration, with METHOD's refresh.
+    tm = pc.ThermalModel("method")
+    reader = ESATANReader(tm, solver="esatan")
+    codes = reader.parse_analysis_file(deck).codes()
+    solver = tm.solvers.transient.crank_nicolson
+    assert solver.iteration_method == pcc.solvers.IterationMethod.ESATAN
+    assert solver.formula_iterations == iterations
+    assert "DECK_FORMULA_ITERATIONS" in codes
+
+
+def test_an_unknown_solver_is_refused() -> None:
+    with pytest.raises(ValueError, match="solver"):
+        ESATANReader(pc.ThermalModel("x"), solver="direct")  # type: ignore[arg-type]
 
 
 def test_a_reused_reader_forgets_the_control_constants(tmp_path: Path) -> None:

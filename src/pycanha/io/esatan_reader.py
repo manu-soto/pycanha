@@ -279,6 +279,11 @@ _VFAC_CALL_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*\bCALL\s+VFAC\b", re.MULT
 _OPERATIONS_TABS_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bTABS\s*=", re.MULTILINE)
 # An assignment to STEFAN in an operations block (a comment line excluded).
 _OPERATIONS_STEFAN_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bSTEFAN\s*=", re.MULTILINE)
+# METHOD set to a number on a line of its own in an operations block.
+_OPERATIONS_METHOD_RE = re.compile(
+    r"^(?![Cc*!](?:\s|$))[ \t]*METHOD[ \t]*=[ \t]*(\d+)[ \t]*(?:#.*)?$",
+    re.MULTILINE | re.IGNORECASE,
+)
 # A node temperature read in an expression (``T12``), not part of a longer name.
 _NODE_T_REF_RE = re.compile(r"(?<![A-Za-z0-9_.:])T(\d+)\b")
 # ``TEMP = unit`` on the $MODEL line.
@@ -367,6 +372,11 @@ class ESATANReader:
     ``"convert"`` reads the value as meant, with a warning.  ESATAN-TMS's
     compiled program reads such a value as a double precision one, so neither
     gives ESATAN-TMS's number.
+
+    ``solver="esatan"`` puts the model's Crank-Nicolson on ESATAN-TMS's
+    iteration, with the refresh of the temperature-dependent data the file's
+    METHOD asks for (``formula_iterations``); the default, ``"pycanha"``,
+    leaves the solvers as they are.
     """
 
     def __init__(
@@ -376,6 +386,7 @@ class ESATANReader:
         strict: bool = False,
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
         argument_mismatch: Literal["refuse", "convert"] = "refuse",
+        solver: Literal["pycanha", "esatan"] = "pycanha",
     ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
@@ -390,6 +401,10 @@ class ESATANReader:
             msg = f"argument_mismatch must be 'refuse' or 'convert', not {argument_mismatch!r}"
             raise ValueError(msg)
         self._argument_mismatch = argument_mismatch
+        if solver not in ("pycanha", "esatan"):
+            msg = f"solver must be 'pycanha' or 'esatan', not {solver!r}"
+            raise ValueError(msg)
+        self._solver = solver
         self._reset("")
 
     def _reset(self, source: str) -> None:
@@ -852,9 +867,10 @@ class ESATANReader:
         constant, so the radiative conductors exchange as in the file; a model
         with radiative conductors and a STEFAN other than pycanha's default
         gets an info record, and a warning when an operations block assigns
-        another (not applied).  The others with a counterpart in pycanha's
-        solvers are on :attr:`solver_settings`, not applied; the rest are only
-        stored.
+        another (not applied).  With ``solver="esatan"``, the Crank-Nicolson
+        takes ESATAN-TMS's iteration and METHOD's ``formula_iterations``.  The
+        others with a counterpart in pycanha's solvers are on
+        :attr:`solver_settings`, not applied; the rest are only stored.
         """
         settings = self.solver_settings
         unmapped = sorted(settings.others)
@@ -864,12 +880,13 @@ class ESATANReader:
                 f"$CONTROL {', '.join(unmapped)}: no counterpart in pycanha's solvers; stored "
                 "as parameters, not applied",
             )
-        mapped = sorted(set(self._control) & set(control.CONTROL_NAMES) - {"TABS"})
+        mapped = sorted(set(self._control) & set(control.CONTROL_NAMES) - {"TABS", "METHOD"})
         if mapped:
             self._diagnostics.info(
                 "DECK_SOLVER_SETTINGS",
                 f"$CONTROL {', '.join(mapped)}: on reader.solver_settings, not applied to a solver",
             )
+        self._apply_formula_iterations(settings)
         try:
             self._tmm.stefan_boltzmann = settings.stefan
         except ValueError:
@@ -907,9 +924,71 @@ class ESATANReader:
     def solver_settings(self) -> control.SolverSettings:
         """The control constants that have a counterpart in pycanha's solvers.
 
-        Not applied to any solver: see :class:`~pycanha.io.esatan.control.SolverSettings`.
+        Not applied to any solver, except ``formula_iterations`` with
+        ``solver="esatan"``: see :class:`~pycanha.io.esatan.control.SolverSettings`.
+        A METHOD that ``$EXECUTION`` sets to a number counts as the file's.
         """
-        return control.SolverSettings.from_constants(self._control)
+        return control.SolverSettings.from_constants(self._control, self._operations_method())
+
+    def _operations_method(self) -> float | None:
+        """The METHOD ``$EXECUTION`` sets to a number (its last such line), or None."""
+        found = _OPERATIONS_METHOD_RE.findall(self._block_texts.get("$EXECUTION", ""))
+        return float(found[-1]) if found else None
+
+    def _apply_formula_iterations(self, settings: control.SolverSettings) -> None:
+        """With ``solver="esatan"``, put the model's Crank-Nicolson on ESATAN-TMS's iteration.
+
+        ESATAN-TMS's own iteration of a step refreshes the temperature-dependent
+        data at its start and before its first two iterations under the default
+        METHOD, before every iteration with METHOD = 2: that is
+        ``formula_iterations``, which describes ESATAN-TMS's iteration only.
+        So with ``solver="esatan"`` the reader sets ``iteration_method = ESATAN``
+        and ``formula_iterations`` from METHOD; by default the Crank-Nicolson is
+        left as it is (its own iteration, the data refreshed before every
+        iteration), and a METHOD the file sets is only reported.
+        """
+        if self._operations_method() is not None:
+            source = "$EXECUTION"
+        elif "METHOD" in self._control:
+            source = "$CONTROL"
+        else:
+            source = "ESATAN-TMS's default"
+        refresh = (
+            "before every iteration"
+            if settings.formula_iterations == 0
+            else f"at the start of a step and before its first {settings.formula_iterations} "
+            "iterations"
+        )
+        if self._solver != "esatan":
+            if source != "ESATAN-TMS's default":
+                self._diagnostics.info(
+                    "DECK_FORMULA_ITERATIONS",
+                    f"METHOD ({source}) concerns ESATAN-TMS's own iteration, which refreshes "
+                    f"the temperature-dependent data {refresh}: solver_settings."
+                    f"formula_iterations = {settings.formula_iterations}, applied with "
+                    "ESATANReader(tm, solver='esatan')",
+                )
+            return
+        try:
+            crank_nicolson: Any = self._tm.solvers.transient.crank_nicolson
+        except (AttributeError, RuntimeError):
+            # A bare model without solvers (one not owned by a ThermalModel).
+            crank_nicolson = None
+        if crank_nicolson is None or not hasattr(crank_nicolson, "formula_iterations"):
+            self._diagnostics.warning(
+                "DECK_FORMULA_ITERATIONS",
+                "solver='esatan': the model has no Crank-Nicolson with ESATAN-TMS's iteration "
+                "and formula_iterations; its transient is left as it is",
+            )
+            return
+        crank_nicolson.iteration_method = pcc.solvers.IterationMethod.ESATAN
+        crank_nicolson.formula_iterations = settings.formula_iterations
+        self._diagnostics.info(
+            "DECK_FORMULA_ITERATIONS",
+            "solver='esatan': the Crank-Nicolson iterates as ESATAN-TMS does and refreshes the "
+            f"temperature-dependent data {refresh} (METHOD: {source}; formula_iterations = "
+            f"{settings.formula_iterations})",
+        )
 
     def _read_model_acd(self, deck: Path, model: str) -> None:
         """Read the analysis case definition file that ``$MODEL ..., ACDFILE`` announces."""
