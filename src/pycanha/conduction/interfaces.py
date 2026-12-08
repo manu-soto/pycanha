@@ -79,10 +79,13 @@ def add_edge_interface_conductors(model: Any) -> int:
         end = _apply(frame, np.asarray(joint.end, dtype=np.float64))
         first = _edge_cells(model.gmm.get_item(joint.first), chains[joint.first], start, end)
         second = _edge_cells(model.gmm.get_item(joint.second), chains[joint.second], start, end)
+        stretch = float(np.linalg.norm(end - start))
         for cell_a in first:
             for cell_b in second:
-                low, high = max(cell_a.start, cell_b.start), min(cell_a.end, cell_b.end)
-                if high - low <= 1e-9 * (np.linalg.norm(end - start) + 1.0):
+                # The two cells' common segment, within the joined stretch.
+                low = max(cell_a.start, cell_b.start, 0.0)
+                high = min(cell_a.end, cell_b.end, stretch)
+                if high - low <= 1e-9 * (stretch + 1.0):
                     continue
                 left = cell_a.conductivity * cell_a.factor(low, high)
                 right = cell_b.conductivity * cell_b.factor(low, high)
