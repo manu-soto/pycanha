@@ -31,12 +31,14 @@ if TYPE_CHECKING:
 
     import pycanha_core as pcc
 
+    from pycanha.io.coverage import CoverageTally
     from pycanha.io.diagnostics import Diagnostic
 
     from ..geometry.deferred import Deferred
     from ..lang.evaluate import Value
+    from .specs import PropertySpec, RadiativeCaseSpec, RadiativeCaseState
 
-__all__ = ["VALUE_KINDS", "ValueStore", "WorkbenchSession", "read_erg_session"]
+__all__ = ["VALUE_KINDS", "CaseFileRead", "ValueStore", "WorkbenchSession", "read_erg_session"]
 
 #: Declaration kinds whose symbols hold a value an expression can read.
 VALUE_KINDS = frozenset({"REAL", "INTEGER", "LOGICAL", "STRING", "POINT", "COORDINATE"})
@@ -204,6 +206,16 @@ class WorkbenchSession:
     files: list[str] = field(default_factory=list)
     """The files read into the session, in order."""
 
+    radiative_cases: dict[str, RadiativeCaseState] = field(default_factory=dict)
+    """The radiative cases declared, by name, as their files left them."""
+
+    properties: dict[str, PropertySpec] = field(default_factory=dict)
+    """The properties a case file defined, by name."""
+
+    def radiative_case(self, name: str) -> RadiativeCaseSpec:
+        """The radiative case *name*, frozen; raises :class:`KeyError` when there is none."""
+        return self.radiative_cases[name].spec()
+
     def kind_of(self, name: str) -> str | None:
         """The kind *name* was declared as; None when nothing declared it."""
         return self.symbols.get(name)
@@ -295,6 +307,15 @@ def _place(name: str, shape: Sequence[int], indices: Sequence[int]) -> int:
             raise EvaluationError(msg)
         place = place * extent + index - 1
     return place
+
+
+@dataclass(frozen=True)
+class CaseFileRead:
+    """What reading one case file gives: the session, its diagnostics and its tally."""
+
+    session: WorkbenchSession
+    diagnostics: DiagnosticCollector
+    tally: CoverageTally
 
 
 def read_erg_session(
