@@ -236,6 +236,8 @@ class _LanguageState:
     """The shells that follow each variable (see ``_Builder._follow``)."""
     vectors: dict[str, int] = dataclasses.field(default_factory=dict)
     """Geometry vectors (``GEOMETRY c[3];``) and their sizes."""
+    node_aliases: dict[str, str] = dataclasses.field(default_factory=dict)
+    """Geometry names given a node without geometry (``G = N;``), and that node's name."""
 
 
 class _Builder:
@@ -812,6 +814,10 @@ class _Builder:
             # like a top-level geometry would attach that object a second time.
             self._register(name, self.geometries[value.name])
             self.consumed.add(value.name)
+        elif isinstance(value, ast.Ref) and (node := self._node_name(value.name)) is not None:
+            # `G = N;` with N a node without geometry: G names the node, and a
+            # sum that takes G takes the node.
+            self._language.node_aliases[name] = node
         elif kind in _GEOMETRY_KINDS:
             self.diagnostics.unsupported(
                 "ERG_UNKNOWN_GEOMETRY_VALUE",
@@ -858,6 +864,12 @@ class _Builder:
         else:
             return False
         return True
+
+    def _node_name(self, name: str) -> str | None:
+        """The node without geometry *name* stands for, itself or by an alias; else None."""
+        if name in self._nodes:
+            return name
+        return self._language.node_aliases.get(name)
 
     def _assign_call(self, name: str, call: ast.Call, line: int) -> None:
         function = call.name.upper()
@@ -2096,9 +2108,10 @@ class _Builder:
         else:
             self._rebind_member(name, self.geometries[name], geometry)
         self.geometries[name] = geometry
-        # A new value is not the half space or the cutter the name was before.
+        # A new value is not the half space, the cutter or the node the name was before.
         self._half_spaces.discard(name)
         self._plane_cutters.discard(name)
+        self._language.node_aliases.pop(name, None)
 
     def _rebind_member(
         self,
@@ -2493,10 +2506,11 @@ class _Builder:
                 )
             elif child is not None:
                 kept.append((sign, term, child))
-            elif isinstance(term, ast.Ref) and term.name in self._nodes:
+            elif isinstance(term, ast.Ref) and self._node_name(term.name) is not None:
                 # Where the node stands among the sum's shapes: its place in
                 # the model's order, which automatic numbering follows.
-                self._node_owners[term.name] = (name, sum(1 for s, _, _ in kept if s == "+"))
+                node_name = self._node_name(term.name) or term.name
+                self._node_owners[node_name] = (name, sum(1 for s, _, _ in kept if s == "+"))
         if not kept:
             if any((self._node_owners.get(_name_of(term)) or ("",))[0] == name for term in terms):
                 # Nodes without geometry only: the sum still exists, to hold them.
@@ -2639,7 +2653,7 @@ class _Builder:
                 line=line,
             )
             return None
-        if expr.name in self._nodes:
+        if self._node_name(expr.name) is not None:
             # A node without geometry has no shape for the group: the sum is
             # remembered as its owner (in _assign_composition), which decides
             # whether the model reaches it.

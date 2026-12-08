@@ -97,6 +97,29 @@ def test_automatic_numbers_pass_over_a_node_number(tmp_path: Path) -> None:
     assert sorted(model.tmm.nodes.node_numbers()) == [1, 2]
 
 
+def test_a_geometry_given_a_node_names_the_node(tmp_path: Path) -> None:
+    """``G = N;`` makes G another name of the node: a sum taking G takes the node."""
+    model, diagnostics = read(
+        tmp_path,
+        node(707, "capacitance_override = 1.5") + "GEOMETRY G;\nG = N707;\n",
+        "P + G",
+    )
+    assert [item.node_number for item in model.gmm.non_geometric_nodes] == [707]
+    assert not {"ERG_UNKNOWN_GEOMETRY_VALUE", "ERG_UNREACHED_GEOMETRY"} & diagnostics.codes()
+
+
+def test_a_geometry_given_a_node_and_then_a_shape_is_the_shape(tmp_path: Path) -> None:
+    model, _ = read(
+        tmp_path,
+        node(708, "capacitance_override = 1.5")
+        + "GEOMETRY G;\nG = N708;\n"
+        + "G = SHELL_SCS_RECTANGLE(xmax = 0.2, ymax = 0.2, nbase = 30);\n",
+        "P + G",
+    )
+    assert model.gmm.non_geometric_nodes == []
+    assert model.gmm.get_item("G").thermal_mesh.node1_start == 30
+
+
 def test_only_the_nodes_the_model_reaches_are_kept(tmp_path: Path) -> None:
     """A sum of nodes alone still holds them, inside the model or not."""
     model, diagnostics = read(
