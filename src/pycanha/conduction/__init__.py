@@ -44,6 +44,10 @@ from pycanha.io.diagnostics import Diagnostic, DiagnosticCollector, Severity
 if TYPE_CHECKING:
     from pycanha_core.conduction import (
         BuildDiagnostic,
+        BulkLaw,
+        BulkShares,
+        BulkTables,
+        ConductivityMean,
         DiagnosticCode,
         FacePairLink,
         MeridianProfile,
@@ -63,6 +67,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BuildDiagnostic",
+    "BulkLaw",
+    "BulkShares",
+    "BulkTables",
+    "ConductivityMean",
     "DiagnosticCode",
     "FacePairLink",
     "MeridianProfile",
@@ -106,6 +114,9 @@ _SEVERITIES: dict[str, Severity] = {
     "MixedBulkOnNode": Severity.WARNING,
     "NoNodeNumbers": Severity.WARNING,
     "DegenerateFacePair": Severity.WARNING,
+    # A conductance or capacity that should follow a bulk table keeps its
+    # value at the initial temperature.
+    "TableFormulaSkipped": Severity.WARNING,
 }
 
 
