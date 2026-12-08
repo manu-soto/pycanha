@@ -215,6 +215,11 @@ _PRODUCT_TOKEN_RE = re.compile(_NUMBER + r"|[*/]")
 _LITERAL_CONDUCTOR_RE = re.compile(
     r"(GL|GR)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(" + _NUMBER + r")"
 )
+# A conductor given by a number or by numbers multiplied and divided (what a
+# product of constants becomes once their values are in).
+_NUMERIC_CONDUCTOR_RE = re.compile(
+    r"(GL|GR)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(" + _NUMBER + r"(?:\s*[*/]\s*" + _NUMBER + r")*)"
+)
 _OTHER_COND_RE = re.compile(r"\b(GL|GR|GF|GV|GP|M)\s*\([^)]*\)\s*=", re.IGNORECASE)
 # A statement that is only a call of VFAC.
 _VFAC_ALONE_RE = re.compile(
@@ -1542,15 +1547,16 @@ class ESATANReader:
         """Add the conductors given by a number together; return the others, in order.
 
         A conductor is added here when it is a GL or GR the caller wants,
-        given by a number, between two nodes of the model, and of a pair no
-        other definition of the block (and no earlier one) gives by an
-        expression: then the order of the pair's conductors among the other
-        definitions does not matter.  Its pair gets the sum of its
-        conductors, as one by one, in one insertion per kind.  Everything
+        given by a number (or by numbers multiplied and divided, which the
+        one-by-one way reads as a number too), between two nodes of the
+        model, and of a pair no other definition of the block (and no earlier
+        one) gives by an expression: then the order of the pair's conductors
+        among the other definitions does not matter.  Its pair gets the sum of
+        its conductors, as one by one, in one insertion per kind.  Everything
         else -- and its diagnostics, a refusal by the model included -- goes
         the one-by-one way.
         """
-        matches = [_LITERAL_CONDUCTOR_RE.fullmatch(text) for text in definitions]
+        matches = [_NUMERIC_CONDUCTOR_RE.fullmatch(text) for text in definitions]
         rows = [match.groups() for match in matches if match is not None]
         known = self._known_nodes
         if not rows or known is None:
@@ -1558,15 +1564,12 @@ class ESATANReader:
         kinds = np.array([row[0] for row in rows])
         first = np.fromiter(map(int, (row[1] for row in rows)), dtype=np.int64, count=len(rows))
         second = np.fromiter(map(int, (row[2] for row in rows)), dtype=np.int64, count=len(rows))
-        written = [row[3] for row in rows]
-        joined = "".join(written)
-        if "D" in joined or "d" in joined:
-            written = [value.replace("D", "e").replace("d", "e") for value in written]
-        values = np.fromiter(map(float, written), dtype=np.float64, count=len(rows))
+        values = _written_values([row[3] for row in rows])
         low, high = np.minimum(first, second), np.maximum(first, second)
-        # What the model refuses (a pair of one node, a value that is negative
-        # or not finite) goes one by one with its pair: it is then refused in
-        # one record with the block's other refusals.
+        # What has no value (a quotient by zero, NaN here) or what the model
+        # refuses (a pair of one node, a value that is negative or not finite)
+        # goes one by one with its pair: it is then read, and refused in one
+        # record with the block's other refusals, as before.
         refused = (first == second) | ~np.isfinite(values) | (values < 0.0)
         read = matches
         if refused.any():
@@ -2277,6 +2280,12 @@ class ESATANReader:
         if _NUMBER_RE.fullmatch(clean):
             # A number, the common case.
             return _literal_float(clean)
+        if ("*" in clean or "/" in clean) and _PRODUCT_RE.fullmatch(clean):
+            # Numbers multiplied and divided (constants with their values in):
+            # what the way below gives, without its look for names.
+            value = _product_value(clean)
+            if value is not None:
+                return value
         clean = sanitise_d_notation(clean)
         if clean.upper() == "U":
             # ESATAN-TMS's undefined value: the entity keeps its default here.
@@ -2798,6 +2807,21 @@ def _literal_float(text: str) -> float:
     return float(text.replace("D", "e").replace("d", "e"))
 
 
+def _product_value(expr: str) -> float | None:
+    """The value of numbers multiplied and divided (``_PRODUCT_RE``); None for a quotient by zero.
+
+    Left to right, as Python computes the same expression.
+    """
+    tokens = _PRODUCT_TOKEN_RE.findall(expr)
+    value = _literal_float(tokens[0])
+    for operator_, operand in zip(tokens[1::2], tokens[2::2], strict=True):
+        number = _literal_float(operand)
+        if operator_ == "/" and number == 0.0:
+            return None
+        value = value * number if operator_ == "*" else value / number
+    return value
+
+
 @lru_cache(maxsize=8192)
 def _arithmetic_value(expr: str) -> float | None:
     """The value of a number or an expression of literals only, or None.
@@ -2810,19 +2834,32 @@ def _arithmetic_value(expr: str) -> float | None:
     except ValueError:
         pass
     if _PRODUCT_RE.fullmatch(expr):
-        # A chain of products and quotients, left to right as Python does.
-        tokens = _PRODUCT_TOKEN_RE.findall(expr)
-        value = _literal_float(tokens[0])
-        for operator_, operand in zip(tokens[1::2], tokens[2::2], strict=True):
-            number = _literal_float(operand)
-            if operator_ == "/" and number == 0.0:
-                return None
-            value = value * number if operator_ == "*" else value / number
-        return value
+        return _product_value(expr)
     try:
         return safe_arithmetic(expr)
     except SafeEvalError:
         return None
+
+
+def _written_values(written: list[str]) -> np.ndarray:
+    """The values of numbers, or of numbers multiplied and divided; NaN for a quotient by zero."""
+    joined = "".join(written)
+    products: dict[int, float | None] = {}
+    if "*" in joined or "/" in joined:
+        products = {
+            i: _arithmetic_value(value)
+            for i, value in enumerate(written)
+            if "*" in value or "/" in value
+        }
+        written = list(written)
+        for i in products:
+            written[i] = "0"
+    if "D" in joined or "d" in joined:
+        written = [value.replace("D", "e").replace("d", "e") for value in written]
+    values = np.fromiter(map(float, written), dtype=np.float64, count=len(written))
+    for i, value in products.items():
+        values[i] = np.nan if value is None else value
+    return values
 
 
 def _without_strings(text: str) -> str:
