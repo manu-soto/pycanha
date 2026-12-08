@@ -28,7 +28,11 @@ blocks from its callbacks in ESATAN-TMS's order:
 When the core's Crank-Nicolson offers ESATAN's point iteration
 (``iteration_method``), SLCRNC uses it: the core takes ESATAN's forward step
 and sweeps the nodes one by one as ESATAN does, so ``$VARIABLES1`` sees
-ESATAN's iterates and a step takes ESATAN's number of iterations.  With the
+ESATAN's iterates and a step takes ESATAN's number of iterations.  Where the
+core can pause the model's formulas (``formula_iterations``), they run when
+ESATAN refreshes temperature-dependent data: with ``$VARIABLES1``, at the
+start of a step and before its first two iterations, or before every
+iteration with ``METHOD = 2``.  With the
 direct solve, the iterations start, as ESATAN's do, from its forward step
 (:mod:`.forward`; ``forward_step=False`` starts them from the step's start
 temperatures), and from ``LOOPCT`` 2 on the temperatures ``$VARIABLES1``
@@ -215,6 +219,7 @@ class OpsRun:
         solver = _transient_solver(self.model)
         self._iteration_settings(solver)
         self._point_iteration = _choose_iteration(solver, esatan=self.iteration == "esatan")
+        _schedule_formulas(solver, every_iteration=grid.every_iteration)
         self._set("SOLVER", "TRTH")
         self._set("MODULE", "SLCRNC")
         self._set("DTIMEU", step)
@@ -455,6 +460,18 @@ def _structure(model: Any) -> object:
     tmm = getattr(model, "tmm", model)
     versions = getattr(tmm, "structure_versions", None)
     return versions() if callable(versions) else None
+
+
+def _schedule_formulas(solver: Any, *, every_iteration: bool) -> None:
+    """Refresh temperature-dependent data when ESATAN does, for a core that can pause it.
+
+    ESATAN refreshes it with $VARIABLES1: at the start of a step and before
+    its first two iterations, or before every iteration with METHOD = 2.
+    The core's ``formula_iterations`` is the number of iterations before
+    which the formulas run, 0 for all of them.
+    """
+    if hasattr(solver, "formula_iterations"):
+        solver.formula_iterations = 0 if every_iteration else 2
 
 
 def _choose_iteration(solver: Any, *, esatan: bool) -> bool:

@@ -10,7 +10,7 @@ factor capped at 11).
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 import pytest
@@ -140,6 +140,39 @@ def test_the_iteration_is_chosen_when_the_core_offers_it(monkeypatch: pytest.Mon
     assert solver.iteration_method == "direct"
     monkeypatch.setattr(run_module, "pcc", SimpleNamespace(solvers=SimpleNamespace()))
     assert not run_module._choose_iteration(solver, esatan=True)
+
+
+def test_the_formulas_follow_the_variables1_schedule() -> None:
+    solver = SimpleNamespace(formula_iterations=None)
+    run_module._schedule_formulas(solver, every_iteration=False)
+    assert solver.formula_iterations == 2  # the step's start and iterations 1 and 2
+    run_module._schedule_formulas(solver, every_iteration=True)
+    assert solver.formula_iterations == 0  # METHOD = 2: every iteration
+    older = SimpleNamespace()
+    run_module._schedule_formulas(older, every_iteration=False)
+    assert not hasattr(older, "formula_iterations")
+
+
+HAS_FORMULA_SCHEDULE = hasattr(
+    ThermalModel("probe").solvers.transient.crank_nicolson, "formula_iterations"
+)
+
+
+@pytest.mark.skipif(not HAS_FORMULA_SCHEDULE, reason="the core cannot pause the formulas")
+@pytest.mark.parametrize(("method", "expected"), [(0, 2), (2, 0)])
+def test_slcrnc_sets_the_formula_schedule_from_method(method: int, expected: int) -> None:
+    tm, view = _model()
+    lines = (
+        "DTIMEI = 100.0D0",
+        "TIMEND = 100.0D0",
+        "OUTINT = 100.0D0",
+        f"METHOD = {method}",
+        "CALL SLCRNC",
+    )
+    blocks = {"$EXECUTION": parse_block(fixed_form(*lines), name="$EXECUTION")}
+    OpsRun(tm, view, blocks, diagnostics=DiagnosticCollector(strict=True)).run()
+    solver: Any = tm.solvers.transient.crank_nicolson  # a core newer than the stubs
+    assert solver.formula_iterations == expected
 
 
 def test_an_unknown_iteration_is_an_error() -> None:
