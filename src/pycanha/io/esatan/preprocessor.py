@@ -30,6 +30,10 @@ _C_ASSIGNMENT_RE = re.compile(r"[Cc]\s*=(?!=)")
 # The column-1 characters that may open a comment line in a data block ('*' is
 # data there: a product continued from the line before).
 _COLUMN_ONE_COMMENT = frozenset("Cc!")
+# The line breaks of str.splitlines other than '\n'.
+_OTHER_LINE_BREAKS = tuple(
+    chr(code) for code in (0x0D, 0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)
+)
 
 # Match a Fortran double-precision literal:
 #   - digits with optional decimal point and decimal digits
@@ -41,6 +45,8 @@ _FORTRAN_D_NUMBER_RE = re.compile(
     r"(\d+(?:\.\d*)?|\.\d+)"
     r"[Dd]([+-]?\d+)"
 )
+# What every such literal holds: a quick test before the full rewrite.
+_D_EXPONENT_HINT_RE = re.compile(r"[\d.][Dd][+-]?\d")
 
 
 def esatan_float(text: str) -> float:
@@ -63,7 +69,7 @@ def sanitise_d_notation(text: str) -> str:
     Identifiers (``D1``, ``DAMPT``, ``DTIMEI``) are preserved because the
     regex requires the literal to start with a digit or decimal point.
     """
-    if "D" not in text and "d" not in text:
+    if ("D" not in text and "d" not in text) or _D_EXPONENT_HINT_RE.search(text) is None:
         return text
     return _FORTRAN_D_NUMBER_RE.sub(r"\1e\2", text)
 
@@ -116,6 +122,14 @@ def strip_data_comments(text: str, skipped: list[str] | None = None) -> str:
     and a line that starts with ``*`` (a product continued from the line
     before) are data.
     """
+    if (
+        "#" not in text
+        and text[:1] not in _COLUMN_ONE_COMMENT
+        and not any(f"\n{first}" in text for first in _COLUMN_ONE_COMMENT)
+        and not any(separator in text for separator in _OTHER_LINE_BREAKS)
+    ):
+        # Nothing to strip: the lines as the loop below joins them.
+        return "\n".join(text.splitlines())
     lines: list[str] = []
     for raw in text.splitlines():
         if (
@@ -135,6 +149,8 @@ def strip_data_comments(text: str, skipped: list[str] | None = None) -> str:
 def _include_paths(text: str) -> list[str]:
     """The files the ``$INCLUDE`` lines of *text* name, commented-out ones left out."""
     found: list[str] = []
+    if "$INCLUDE" not in text.upper():
+        return found
     for line in text.splitlines():
         if "$INCLUDE" not in line.upper() or is_fortran_comment_line(line):
             continue
@@ -172,6 +188,8 @@ def expand_includes(
         msg = f"could not read ESATAN file {path}: {exc}"
         raise EsatanParseError(msg) from exc
 
+    if "$INCLUDE" not in text.upper():
+        return text
     resolver = _resolver
     if resolver is None:
         resolver = IncludeResolver(path, relocate=relocate_includes, on_relocated=_log_relocation)

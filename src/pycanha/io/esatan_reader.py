@@ -162,7 +162,6 @@ _FUNCTION_DEF_RE = re.compile(
     r"(?:\b[A-Z][A-Z ]*(?:\*\s*\d+\s*)?\*\s*)?\bFUNCTION\s*\*\s*[A-Za-z]\w*[^=;]*=[^;]*;",
     re.IGNORECASE,
 )
-_FUNCTION_WORD_RE = re.compile(r"FUNCTION", re.IGNORECASE)
 # A character string continued on the next line with '//'.
 _STRING_CONTINUATION_RE = re.compile(r"//[ \t]*$|^[ \t]*//", re.MULTILINE)
 # Keywords that make a model a copy of another one (a template, a preprocessed
@@ -209,6 +208,9 @@ _GR_RE = re.compile(r"\bGR\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 # A signed numeric literal, a D exponent allowed.
 _NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[EeDd][-+]?\d+)?"
 _NUMBER_RE = re.compile(_NUMBER)
+# Numbers multiplied and divided, ``9.5E-06 * 900.0 * 2700.0``, and its tokens.
+_PRODUCT_RE = re.compile(_NUMBER + r"(?:\s*[*/]\s*" + _NUMBER + r")+")
+_PRODUCT_TOKEN_RE = re.compile(_NUMBER + r"|[*/]")
 # A conductor given by a number, the common case.
 _LITERAL_CONDUCTOR_RE = re.compile(
     r"(GL|GR)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(" + _NUMBER + r")"
@@ -704,7 +706,12 @@ class ESATANReader:
             raise EsatanParseError(msg)
         # A model copied from elsewhere has no blocks of its own: refused,
         # rather than read as an empty model.
-        implicit = _IMPLICIT_MODEL_RE.search(uncommented)
+        upper = uncommented.upper()
+        implicit = (
+            _IMPLICIT_MODEL_RE.search(uncommented)
+            if any(f"${word}" in upper for word in ("ELEMENT", "EXTERNAL", "REPEAT", "VIRTUAL"))
+            else None
+        )
         if implicit is not None:
             msg = (
                 f"{path.name}: ${implicit.group(1).upper()} defines the model as a copy "
@@ -1048,7 +1055,7 @@ class ESATANReader:
             )
             return ""
 
-        if _FUNCTION_WORD_RE.search(text) is None:
+        if "FUNCTION" not in text.upper():
             return text
         return _FUNCTION_DEF_RE.sub(drop, text)
 
@@ -1098,7 +1105,7 @@ class ESATANReader:
                 continue
             if keyword in _DATA_BLOCKS:
                 block_text = self._strip_comments(block_text)
-                if _STRING_CONTINUATION_RE.search(block_text):
+                if "//" in block_text and _STRING_CONTINUATION_RE.search(block_text):
                     self._diagnostics.warning(
                         "DECK_STRING_CONTINUATION",
                         f"{keyword}: a character string continued with '//' is read as "
@@ -1523,12 +1530,118 @@ class ESATANReader:
         self._parallel_counts = {}
         self._known_nodes = set(self._tmm.nodes.node_numbers().tolist())
         try:
-            for definition in _split_top_level(text, ";"):
+            definitions = _split_top_level(text, ";")
+            for definition in self._add_literal_conductors(definitions, wanted):
                 self._parse_one_conductor(definition, wanted)
         finally:
             self._known_nodes = None
             self._flush_couplings()
         self._report_parallel("$CONDUCTORS")
+
+    def _add_literal_conductors(self, definitions: list[str], wanted: set[str]) -> list[str]:
+        """Add the conductors given by a number together; return the others, in order.
+
+        A conductor is added here when it is a GL or GR the caller wants,
+        given by a number, between two nodes of the model, and of a pair no
+        other definition of the block (and no earlier one) gives by an
+        expression: then the order of the pair's conductors among the other
+        definitions does not matter.  Its pair gets the sum of its
+        conductors, as one by one, in one insertion per kind.  Everything
+        else -- and its diagnostics, a refusal by the model included -- goes
+        the one-by-one way.
+        """
+        matches = [_LITERAL_CONDUCTOR_RE.fullmatch(text) for text in definitions]
+        rows = [match.groups() for match in matches if match is not None]
+        known = self._known_nodes
+        if not rows or known is None:
+            return definitions
+        kinds = np.array([row[0] for row in rows])
+        first = np.fromiter(map(int, (row[1] for row in rows)), dtype=np.int64, count=len(rows))
+        second = np.fromiter(map(int, (row[2] for row in rows)), dtype=np.int64, count=len(rows))
+        written = [row[3] for row in rows]
+        joined = "".join(written)
+        if "D" in joined or "d" in joined:
+            written = [value.replace("D", "e").replace("d", "e") for value in written]
+        values = np.fromiter(map(float, written), dtype=np.float64, count=len(rows))
+        low, high = np.minimum(first, second), np.maximum(first, second)
+        # What the model refuses (a pair of one node, a value that is negative
+        # or not finite) goes one by one with its pair: it is then refused in
+        # one record with the block's other refusals.
+        refused = (first == second) | ~np.isfinite(values) | (values < 0.0)
+        read = matches
+        if refused.any():
+            flags = iter(refused.tolist())
+            read = [None if match is not None and next(flags) else match for match in matches]
+
+        nodes = np.fromiter(known, dtype=np.int64, count=len(known))
+        bulk = np.isin(kinds, sorted(wanted)) & np.isin(first, nodes) & np.isin(second, nodes)
+        bulk &= ~refused
+        held = self._pairs_held(definitions, read)
+        if held:
+            bulk &= np.array(
+                [
+                    (k, a, b) not in held
+                    for k, a, b in zip(kinds.tolist(), low.tolist(), high.tolist(), strict=True)
+                ]
+            )
+        self._add_conductor_groups(kinds[bulk], low[bulk], high[bulk], values[bulk])
+
+        added = iter(bulk.tolist())
+        return [
+            text
+            for text, match in zip(definitions, matches, strict=True)
+            if match is None or not next(added)
+        ]
+
+    def _pairs_held(
+        self, definitions: list[str], matches: list[re.Match[str] | None]
+    ) -> set[tuple[str, int, int]]:
+        """The pairs whose conductors go one by one: met before, or one given by an expression."""
+        held = set(self._conductor_sums) | set(self._conductor_formula_idx)
+        for text, match in zip(definitions, matches, strict=True):
+            if match is None:
+                head = _GL_RE.match(text) or _GR_RE.match(text)
+                if head is not None:
+                    n1, n2 = int(head.group(1)), int(head.group(2))
+                    held.add((text[:2], min(n1, n2), max(n1, n2)))
+        return held
+
+    def _add_conductor_groups(
+        self, kinds: np.ndarray, low: np.ndarray, high: np.ndarray, values: np.ndarray
+    ) -> None:
+        """Add conductors of pairs met for the first time: each pair gets their sum."""
+        if values.size == 0:
+            return
+        radiative = kinds == "GR"
+        order = np.lexsort((high, low, radiative))
+        radiative, low, high, values = radiative[order], low[order], high[order], values[order]
+        starts = np.flatnonzero(
+            np.r_[True, (np.diff(low) != 0) | (np.diff(high) != 0) | (np.diff(radiative) != 0)]
+        )
+        counts = np.diff(np.r_[starts, values.size])
+        group_kind = np.where(radiative[starts], "GR", "GL").tolist()
+        group_low, group_high = low[starts].tolist(), high[starts].tolist()
+        keys = list(zip(group_kind, group_low, group_high, strict=True))
+        totals = values[starts] + 0.0
+        # A pair of parallel conductors keeps each, in order (the sort is
+        # stable), and their sum is made in that order, as one by one: numpy's
+        # reduction adds in another order, which can change the last bit. One
+        # of a single conductor is its sum (see _parts).
+        for k in np.flatnonzero(counts > 1).tolist():
+            start = int(starts[k])
+            parts = values[start : start + int(counts[k])].tolist()
+            total = 0.0
+            for part in parts:
+                total += part
+            totals[k] = total
+            self._conductor_parts[keys[k]] = parts
+            self._parallel_counts[keys[k]] = int(counts[k])
+        self._conductor_sums.update(zip(keys, totals.tolist(), strict=True))
+        for kind, mask in (("GL", ~radiative[starts]), ("GR", radiative[starts])):
+            if np.any(mask):
+                if kind == "GR":
+                    self._radiative_read = True
+                self._add_coupling_arrays(kind, low[starts][mask], high[starts][mask], totals[mask])
 
     def _report_parallel(self, source: str) -> None:
         """One info record for the parallel conductors ``source`` added."""
@@ -1651,13 +1764,24 @@ class ESATANReader:
         except fortran.FortranError as exc:
             raise initial.InitialNotSupportedError(str(exc)) from exc
 
+    def _parts(self, key: tuple[str, int, int]) -> list[float | None]:
+        """The conductors of a pair, in order (None for an expression).
+
+        A pair of one conductor added with others in one insertion keeps no
+        list of its own: its one conductor is its sum.
+        """
+        parts = self._conductor_parts.get(key)
+        if parts is None and key in self._conductor_sums and key not in self._conductor_formula_idx:
+            parts = self._conductor_parts[key] = [self._conductor_sums[key]]
+        return parts if parts is not None else []
+
     def _conductor_part(self, kind: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
         """The value of one conductor of a pair, the first unless a sequence number says."""
         if len(args) not in (2, 3) or any(arg.kind != "I" for arg in args):
             msg = f"{kind}{tuple(a.value for a in args)}: not a conductor"
             raise initial.InitialNotSupportedError(msg)
         n1, n2, sequence = (int(a.value) for a in (*args, fortran.Value("I", 1))[:3])
-        parts = self._conductor_parts.get((kind, min(n1, n2), max(n1, n2)), [])
+        parts = self._parts((kind, min(n1, n2), max(n1, n2)))
         if not 1 <= sequence <= len(parts):
             msg = f"{kind}({n1},{n2}) has no conductor {sequence}"
             raise initial.InitialNotSupportedError(msg)
@@ -1675,7 +1799,7 @@ class ESATANReader:
     ) -> Callable[[], object] | None:
         """The change an assignment to one conductor of a pair makes, not made yet."""
         key = (target.kind, min(target.node1, target.node2), max(target.node1, target.node2))
-        parts = self._conductor_parts.get(key, [])
+        parts = self._parts(key)
         if not 1 <= target.sequence <= len(parts):
             msg = f"{statement!r}: the pair has no conductor {target.sequence}"
             raise initial.InitialNotSupportedError(msg)
@@ -2049,7 +2173,7 @@ class ESATANReader:
         rest = text[head_match.end() :]
         # Detect supernode merge syntax: "= A:5 + B:12" or any colon path. A
         # colon inside the label is not one ('<model>:<shell>').
-        if ":" in _without_strings(text):
+        if ":" in text and ":" in _without_strings(text):
             self._diagnostics.error(
                 "DECK_SUBMODEL_REFERENCE",
                 f"$NODES: submodel/supernode references not supported yet in {text[:60]!r}; "
@@ -2450,7 +2574,7 @@ class ESATANReader:
             self._parallel_counts[key] = self._parallel_counts.get(key, 1) + 1
         # Each conductor of the pair, in order (None for an expression). As
         # in ESATAN-TMS, the file's conductors of a pair come before the deck's.
-        parts = self._conductor_parts.setdefault(key, [])
+        parts = self._conductor_parts[key] = self._parts(key)
         part = None if expression else value
         if from_acd:
             position = self._acd_parts.get(key, 0)
@@ -2512,22 +2636,28 @@ class ESATANReader:
                 continue
             pairs = np.array(list(buffer), dtype=np.int64)
             values = np.fromiter(buffer.values(), dtype=np.float64, count=len(buffer))
-            couplings = (
-                self._tmm.conductive_couplings if kind == "GL" else self._tmm.radiative_couplings
-            )
-            report = couplings.add_couplings(
-                np.ascontiguousarray(pairs[:, 0]),
-                np.ascontiguousarray(pairs[:, 1]),
-                values,
-                pcc.tmm.CouplingMerge.OVERWRITE,
-            )
             buffer.clear()
-            if report.rejected:
-                self._diagnostics.error(
-                    "DECK_COUPLINGS_REJECTED",
-                    f"{kind}: {report.rejected} couplings refused by the model "
-                    f"({'; '.join(report.first_rejections)})",
-                )
+            self._add_coupling_arrays(kind, pairs[:, 0], pairs[:, 1], values)
+
+    def _add_coupling_arrays(
+        self, kind: str, first: np.ndarray, second: np.ndarray, values: np.ndarray
+    ) -> None:
+        """Set couplings of one kind in the model in one call; report what it refuses."""
+        couplings = (
+            self._tmm.conductive_couplings if kind == "GL" else self._tmm.radiative_couplings
+        )
+        report = couplings.add_couplings(
+            np.ascontiguousarray(first, dtype=np.int64),
+            np.ascontiguousarray(second, dtype=np.int64),
+            np.ascontiguousarray(values, dtype=np.float64),
+            pcc.tmm.CouplingMerge.OVERWRITE,
+        )
+        if report.rejected:
+            self._diagnostics.error(
+                "DECK_COUPLINGS_REJECTED",
+                f"{kind}: {report.rejected} couplings refused by the model "
+                f"({'; '.join(report.first_rejections)})",
+            )
 
     def _apply_pending_formulas(self) -> None:
         """Attach deferred NODE/CONDUCTOR formulas now the network is built.
@@ -2679,6 +2809,16 @@ def _arithmetic_value(expr: str) -> float | None:
         return esatan_float(expr)
     except ValueError:
         pass
+    if _PRODUCT_RE.fullmatch(expr):
+        # A chain of products and quotients, left to right as Python does.
+        tokens = _PRODUCT_TOKEN_RE.findall(expr)
+        value = _literal_float(tokens[0])
+        for operator_, operand in zip(tokens[1::2], tokens[2::2], strict=True):
+            number = _literal_float(operand)
+            if operator_ == "/" and number == 0.0:
+                return None
+            value = value * number if operator_ == "*" else value / number
+        return value
     try:
         return safe_arithmetic(expr)
     except SafeEvalError:
@@ -2755,24 +2895,45 @@ def _apply_substitutions(text: str, subs: dict[str, str]) -> str:
     """
     if not subs:
         return text
-    # Longest first, so "Cp_Delrin_X" is not read as "Cp_Delrin".
+    # Longest first, so "Cp_Delrin_X" is not read as "Cp_Delrin". A string
+    # matches first and is left as it is: one pass over the whole text.
+    # The lookahead on the first characters lets the scan skip every other
+    # position cheaply.
     names = sorted(subs, key=len, reverse=True)
-    pattern = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b")
+    first = re.escape("".join(sorted({name[0] for name in names} | {"'", '"'})))
+    pattern = re.compile(
+        f"(?=[{first}])(?:({STRING_RE.pattern})|"
+        + r"\b(?:"
+        + "|".join(re.escape(n) for n in names)
+        + r")\b)"
+    )
 
-    def rewrite(stretch: str) -> str:
-        def value_of(match: re.Match[str]) -> str:
-            value = subs[match.group(0)]
-            if _PLAIN_VALUE_RE.fullmatch(value):
-                return value
-            before = stretch[: match.start()].rstrip()[-1:]
-            after = stretch[match.end() :].lstrip()[:1]
-            if before in ("", "=", ",", "(") and after in ("", ",", ";", ")", "["):
-                return value
-            return f"({value})"
+    def value_of(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            return match.group(0)
+        value = subs[match.group(0)]
+        if _PLAIN_VALUE_RE.fullmatch(value):
+            return value
+        before = _neighbour(text, match.start() - 1, -1)
+        after = _neighbour(text, match.end(), 1)
+        if before in ("", "=", ",", "(") and after in ("", ",", ";", ")", "["):
+            return value
+        return f"({value})"
 
-        return pattern.sub(value_of, stretch)
+    return pattern.sub(value_of, text)
 
-    return map_outside_strings(text, rewrite)
+
+def _neighbour(text: str, index: int, step: int) -> str:
+    """The first character from ``index`` on, going ``step``, that is not blank.
+
+    A quote (the edge of a character string) and the edge of the text read
+    as nothing.
+    """
+    while 0 <= index < len(text) and text[index].isspace():
+        index += step
+    if not 0 <= index < len(text) or text[index] in "'\"":
+        return ""
+    return text[index]
 
 
 def _split_top_level(text: str, sep: str, *, keep_empty: bool = False) -> list[str]:
