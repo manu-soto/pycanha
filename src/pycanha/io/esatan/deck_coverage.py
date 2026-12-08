@@ -355,6 +355,14 @@ _ROWS: tuple[Row, ...] = (
         "full grid as a sum of products of tables of one variable",
     ),
     Row(
+        "a REAL or INTEGER value passed to an interpolation function (20.0, not 20.0D0)",
+        "$NODES, $CONDUCTORS",
+        "dropped",
+        "DECK_UNSUPPORTED_ARGUMENT",
+        "ESATAN-TMS reads it as a double precision number; no formula is attached "
+        "(argument_mismatch='convert' converts it, with a warning)",
+    ),
+    Row(
         "interpolation of another order, other intrinsic functions",
         "$NODES, $CONDUCTORS",
         "dropped",
@@ -545,8 +553,8 @@ OTHER_CODES: dict[str, str] = {
     "DECK_INACTIVE_CONDUCTOR": "a conductor kept aside with its inactive node",
     "DECK_INACTIVE_FORMULA": "an expression of an inactive node's entity, not evaluated",
     "DECK_INITIAL_OVERWRITTEN": "a $INITIAL assignment that the entity's expression overrides",
-    "DECK_INTERPOLATION_ARGUMENT": "a literal argument of an interpolation without an exponent: "
-    "single precision where a double is taken",
+    "DECK_ARGUMENT_CONVERTED": "a value of another type passed to an interpolation function, "
+    "converted to double precision (argument_mismatch='convert')",
     "DECK_INTERPOLATION_ORDER": "an interpolation order out of range, taken as the nearest valid "
     "one",
     "DECK_LOCAL_TYPE_MISMATCH": "a local constant given a value of another type",

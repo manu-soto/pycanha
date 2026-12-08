@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
 import pycanha as pc
+from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan_reader import ESATANReader
 
 if TYPE_CHECKING:
@@ -22,14 +23,22 @@ _ARRAYS = (
 _NODES = "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\nD2 = 'b', T = 40.0, C = 1.0;\n"
 
 
-def _read(tmp_path: Path, nodes: str, conductors: str) -> tuple[pc.ThermalModel, dict[str, int]]:
+def _read(
+    tmp_path: Path,
+    nodes: str,
+    conductors: str,
+    constants: str = "",
+    *,
+    argument_mismatch: Literal["refuse", "convert"] = "refuse",
+) -> tuple[pc.ThermalModel, dict[str, int]]:
     deck = tmp_path / "interp.d"
     deck.write_text(
-        f"$MODEL INTERP\n{nodes}$CONDUCTORS\n{conductors}{_ARRAYS}$ENDMODEL INTERP\n",
+        f"$MODEL INTERP\n{nodes}$CONDUCTORS\n{conductors}{constants}{_ARRAYS}$ENDMODEL INTERP\n",
         encoding="utf-8",
     )
     tm = pc.ThermalModel("interp")
-    return tm, ESATANReader(tm).parse_analysis_file(deck).counts()
+    reader = ESATANReader(tm, argument_mismatch=argument_mismatch)
+    return tm, reader.parse_analysis_file(deck).counts()
 
 
 def _gl(tm: pc.ThermalModel, n1: int, n2: int) -> float:
@@ -94,13 +103,55 @@ def test_intrp2_is_bilinear_on_the_grid(tmp_path: Path) -> None:
     assert "DECK_FORMULA_NOT_BUILT" not in counts
 
 
-def test_a_literal_argument_without_exponent_is_flagged(tmp_path: Path) -> None:
+_CONSTANTS = "$CONSTANTS\n$INTEGER\nNI = 20;\n$REAL\nXR = 20.0;\n"
+
+
+@pytest.mark.parametrize(
+    ("argument", "refused"),
+    [
+        ("20.0", True),  # REAL: single precision
+        ("2.0E1", True),
+        ("20", True),  # INTEGER
+        ("NI", True),  # an INTEGER constant
+        ("NI * 2.0", True),  # INTEGER times REAL: REAL
+        ("20.0D0", False),  # double precision
+        ("XR", False),  # a REAL constant is double precision
+        ("XL", False),  # a REAL local too: substituted as a double precision literal
+        ("2.0 * 10.0", True),  # literals only, single precision
+        ("NL", True),  # an INTEGER local: an integer literal
+        ("T1 + 0.0", False),  # a temperature makes it double precision
+        ("INTRP1(T1, CX, 1) * 10.0", False),  # the function's value is double precision
+    ],
+)
+def test_a_value_of_another_type_is_refused(tmp_path: Path, argument: str, refused: bool) -> None:
+    nodes = "$LOCALS\n$REAL\nXL = 20.0;\n$INTEGER\nNL = 20;\n" + _NODES
+    tm, counts = _read(tmp_path, nodes, f"GL(1, 2) = INTRP1({argument}, HT, 1);\n", _CONSTANTS)
+    assert ("DECK_UNSUPPORTED_ARGUMENT" in counts) == refused
+    assert (_gl(tm, 1, 2) == 0.0) == refused
+
+
+def test_a_node_entity_is_refused_too_and_strict_raises(tmp_path: Path) -> None:
+    nodes = "$NODES\nD1 = 'a', T = 20.0, C = INTRP1(20.0, HT, 1);\nD2 = 'b', T = 40.0;\n"
+    tm, counts = _read(tmp_path, nodes, "GL(1, 2) = 1.0;\n")
+    assert counts["DECK_UNSUPPORTED_ARGUMENT"] == 1
+    assert tm.tmm.nodes.get_C(1) == 0.0
+    deck = tmp_path / "interp.d"
+    with pytest.raises(EsatanParseError, match=r"INTRP1 is passed 20.0"):
+        ESATANReader(pc.ThermalModel("strict"), strict=True).parse_analysis_file(deck)
+
+
+def test_converted_on_request(tmp_path: Path) -> None:
     tm, counts = _read(
-        tmp_path, _NODES, "GL(1, 2) = INTRP1(20.0, CX, 1);\nGR(1, 2) = INTRP1(20.0D0, CX, 1);\n"
+        tmp_path, _NODES, "GL(1, 2) = INTRP1(20.0, CX, 1);\n", argument_mismatch="convert"
     )
-    assert counts["DECK_INTERPOLATION_ARGUMENT"] == 1
+    assert counts["DECK_ARGUMENT_CONVERTED"] == 1
+    assert "DECK_UNSUPPORTED_ARGUMENT" not in counts
     assert _gl(tm, 1, 2) == pytest.approx(1.2)
-    assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == pytest.approx(1.2)
+
+
+def test_an_unknown_policy_is_refused() -> None:
+    with pytest.raises(ValueError, match="argument_mismatch"):
+        ESATANReader(pc.ThermalModel("x"), argument_mismatch="ignore")  # type: ignore[arg-type]
 
 
 def test_an_order_out_of_range_is_taken_as_the_nearest(tmp_path: Path) -> None:

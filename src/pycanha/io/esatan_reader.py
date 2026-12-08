@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import h5py
 import numpy as np
@@ -205,8 +205,16 @@ _POSITIONAL_NODE_ATTRS: Final[tuple[str, ...]] = (
 )
 _GL_RE = re.compile(r"\bGL\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 _GR_RE = re.compile(r"\bGR\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
-# A numeric literal without an exponent: single precision, or an integer.
-_SINGLE_LITERAL_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)")
+# The tokens that decide the Fortran type of a value as written: a number (its
+# exponent letter, if any), a name (and whether a call follows it).
+_KIND_TOKEN_RE = re.compile(
+    r"(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?P<exponent>[EeDd][-+]?\d+)?)"
+    r"|(?P<name>[A-Za-z_]\w*)(?P<call>\s*\()?"
+)
+# A conductor definition as written: kind, node pair, expression.
+_WRITTEN_CONDUCTOR_RE = re.compile(
+    r"\s*(GL|GR|GF)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL
+)
 # A one-way conductor: from the first node (upstream) to the second.
 _GF_RE = re.compile(r"\bGF\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 # A signed numeric literal, a D exponent allowed.
@@ -331,6 +339,14 @@ class ESATANReader:
     :class:`~pycanha.io.esatan.errors.EsatanParseError` on the first one of
     severity ``unsupported`` or ``error``; ``on_diagnostic`` receives each one
     as it is produced.
+
+    ``argument_mismatch`` says what becomes of an expression that passes an
+    interpolation function a value of another type than the double precision
+    it takes (a REAL literal without a D exponent, an INTEGER): ``"refuse"``
+    (the default) leaves the entity without its formula, with an error;
+    ``"convert"`` reads the value as meant, with a warning.  ESATAN-TMS's
+    compiled program reads such a value as a double precision one, so neither
+    gives ESATAN-TMS's number.
     """
 
     def __init__(
@@ -339,6 +355,7 @@ class ESATANReader:
         *,
         strict: bool = False,
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
+        argument_mismatch: Literal["refuse", "convert"] = "refuse",
     ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
@@ -349,6 +366,10 @@ class ESATANReader:
             self._tmm = tm
         self._strict = strict
         self._on_diagnostic = on_diagnostic
+        if argument_mismatch not in ("refuse", "convert"):
+            msg = f"argument_mismatch must be 'refuse' or 'convert', not {argument_mismatch!r}"
+            raise ValueError(msg)
+        self._argument_mismatch = argument_mismatch
         self._reset("")
 
     def _reset(self, source: str) -> None:
@@ -438,6 +459,10 @@ class ESATANReader:
         # two variables.
         self._linear_tables: dict[str, str] = {}
         self._bilinear_tables: dict[str, list[tuple[str, str]]] = {}
+        # Entities whose expression passes an interpolation function a value of
+        # another type than double precision, as written: (entity or conductor
+        # kind, node, other node or None) -> what is passed.
+        self._argument_mismatches: dict[tuple[str, int, int | None], str] = {}
         # Node entities given by a data-block expression: (entity, node).
         self._formula_targets: set[tuple[str, int]] = set()
         # Whether a straight-line $INITIAL was applied to the model.
@@ -757,6 +782,7 @@ class ESATANReader:
         parts = self._split_into_blocks(body)
         self._block_texts = {keyword: "\n".join(texts) for keyword, texts in parts.items()}
         self._parse_data_blocks(parts)
+        self._find_argument_mismatches(raw)
         self._check_designator_order(body)
         if self._acd_announced:
             self._read_model_acd(path, self._tmm.name)
@@ -2729,6 +2755,8 @@ class ESATANReader:
                     f"{pending.label}: could not build entity for {pending.expr!r} ({exc})",
                 )
                 continue
+            if not self._argument_types_accepted(pending):
+                continue
             try:
                 expr = self._interpolations_in(pending.expr)
             except interpolation.InterpolationError as exc:
@@ -2802,18 +2830,136 @@ class ESATANReader:
             return expr
         return interpolation.rewrite_calls(expr, self._table_call)
 
+    def _find_argument_mismatches(self, raw: str) -> None:
+        """Note the expressions that pass an interpolation function a value of another type.
+
+        The interpolation functions take the values of their variables in
+        double precision.  A REAL literal without a D exponent (``20.0``), an
+        INTEGER one, an INTEGER constant, or an expression of only these, has
+        another type; the compiled program reads its memory as a double
+        precision number, so ESATAN-TMS does not interpolate at that value.
+        The file is read as written here, before its D exponents are
+        rewritten.  A REAL variable, constant or local, is double precision and
+        is read correctly.
+        """
+        if not interpolation.has_calls(raw):
+            return
+        for keyword in ("$NODES", "$CONDUCTORS"):
+            text = strip_data_comments(_block_as_written(raw, keyword))
+            if not interpolation.has_calls(text):
+                continue
+            for definition in _split_top_level(self._resolve_aliases(text), ";"):
+                if not interpolation.has_calls(definition):
+                    continue
+                for target, expr in self._written_expressions(keyword, definition):
+                    passed = self._mismatched_argument(expr)
+                    if passed is not None:
+                        self._argument_mismatches.setdefault(target, passed)
+
+    def _written_expressions(
+        self, keyword: str, definition: str
+    ) -> list[tuple[tuple[str, int, int | None], str]]:
+        """The (target, expression) pairs of a definition as written."""
+        if keyword == "$CONDUCTORS":
+            match = _WRITTEN_CONDUCTOR_RE.match(definition)
+            if match is None:
+                return []
+            kind, first, second, expr = match.groups()
+            return [((kind, *_pair(kind, int(first), int(second))), expr)]
+        head = _NODE_HEAD_RE.match(definition.strip())
+        if head is None:
+            return []
+        node = int(head.group(2))
+        rest = definition.strip()[head.end() :]
+        # Its diagnostics are the read's, made already: a scratch collector.
+        assignments = _node_entity_assignments(node, rest, DiagnosticCollector())
+        return [((entity, node, None), expr) for entity, expr in assignments]
+
+    def _mismatched_argument(self, expr: str) -> str | None:
+        """What ``expr`` passes an interpolation function in another type, or None."""
+        found: list[str] = []
+
+        def check(call: interpolation.Call) -> str:
+            for argument in interpolation.value_arguments(call):
+                kind = self._written_kind(argument)
+                if kind != "R8":
+                    written = "REAL" if kind == "R4" else "INTEGER"
+                    found.append(f"{call.function} is passed {argument} ({written})")
+            # The call's own value is double precision.
+            return "0.0D0"
+
+        try:
+            interpolation.rewrite_calls(expr, check)
+        except interpolation.InterpolationError:
+            return None  # reported when the formula is made
+        return found[0] if found else None
+
+    def _written_kind(self, text: str) -> str:
+        """The Fortran type of a value as written: ``"I"``, ``"R4"`` or ``"R8"``.
+
+        Fortran's mixed arithmetic takes the widest operand.  A literal with a
+        D exponent is double precision, one with a decimal point or an E
+        exponent single precision, one without either an integer.  A node
+        entity, a REAL constant or local constant and a function's value count
+        as double precision (a REAL local is substituted as a double precision
+        literal); an INTEGER constant or local and an element of an INTEGER
+        array as integers.
+        """
+        kinds: set[str] = set()
+        for match in _KIND_TOKEN_RE.finditer(text):
+            number, name = match.group("number"), match.group("name")
+            if number is not None:
+                exponent = match.group("exponent") or ""
+                if exponent[:1] in ("D", "d"):
+                    kinds.add("R8")
+                elif exponent or "." in number:
+                    kinds.add("R4")
+                else:
+                    kinds.add("I")
+            elif name is not None:
+                definition = _named(self._array_definitions, name)
+                if match.group("call") is not None:
+                    integer_array = definition is not None and definition.type == "INTEGER"
+                    kinds.add("I" if integer_array else "R8")
+                elif name in self._locals:
+                    # Substituted as written: an INTEGER local as an integer
+                    # literal, a REAL one as a double precision literal.
+                    local = self._locals[name]
+                    kinds.add("I" if local.lstrip("+-").isdigit() else "R8")
+                else:
+                    kinds.add("I" if self._integer_constant(name) is not None else "R8")
+        if not kinds or "R8" in kinds:
+            return "R8"
+        return "R4" if "R4" in kinds else "I"
+
+    def _argument_types_accepted(self, pending: _PendingFormula) -> bool:
+        """Whether ``pending`` is made a formula, as ``argument_mismatch`` says for a mismatch."""
+        target = (
+            (pending.kind, pending.node1, None)
+            if pending.node2 is None
+            else (pending.kind, *_pair(pending.kind, pending.node1, pending.node2))
+        )
+        passed = self._argument_mismatches.get(target)
+        if passed is None:
+            return True
+        if self._argument_mismatch == "refuse":
+            self._diagnostics.error(
+                "DECK_UNSUPPORTED_ARGUMENT",
+                f"{pending.label}: {passed} where it takes double precision; the compiled "
+                "program would read it as another type (a D exponent makes a double precision "
+                "constant). No formula attached",
+            )
+            return False
+        self._diagnostics.warning(
+            "DECK_ARGUMENT_CONVERTED",
+            f"{pending.label}: {passed}, converted to double precision (ESATAN-TMS reads it "
+            "as another type)",
+        )
+        return True
+
     def _table_call(self, call: interpolation.Call) -> str:
         """The calls of tables that compute one interpolation call."""
         *arguments, name, order = call.arguments
-        for argument in arguments:
-            if _SINGLE_LITERAL_RE.fullmatch(argument):
-                self._diagnostics.warning(
-                    "DECK_INTERPOLATION_ARGUMENT",
-                    f"{call.function}({', '.join(call.arguments)}): {argument} is a literal "
-                    "without an exponent, single precision (or an integer) where the function "
-                    "takes a double precision value, so ESATAN-TMS may not interpolate at "
-                    f"{argument}; read as {argument} (a D exponent makes both agree)",
-                )
         if call.function == "INTRP2":
             xs, ys, values = self._grid_of(name)
             self._check_order(call, order, 2)

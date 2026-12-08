@@ -131,7 +131,13 @@ the two temperatures, ``INTRP2(x, y, A, 1)`` in a ``$TABLE`` of two variables
 on a full grid -- becomes a call of linear tables of the model
 (``model.tmm.parameters.table_names()``), which takes the end value outside the
 data, so the formula follows the temperatures. Another order, and the other
-intrinsic functions, leave the entity without its formula, with an error.
+intrinsic functions, leave the entity without its formula, with an error. These
+functions take the values of their variables in double precision: an
+expression that passes a REAL literal without a D exponent (``20.0``), an
+INTEGER literal or constant, or an expression of only these, is refused the same
+way (``DECK_UNSUPPORTED_ARGUMENT``), since the compiled program reads that value
+as a double precision number; ``ESATANReader(tm, argument_mismatch="convert")``
+converts it instead, with a warning.
 
 A line whose first non-blank character is ``$`` holds a keyword, as in
 ESATAN-TMS. A model may hold several ``$CONSTANTS`` and ``$ARRAYS`` blocks: each

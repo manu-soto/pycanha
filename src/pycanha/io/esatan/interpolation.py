@@ -38,6 +38,7 @@ __all__ = [
     "bilinear_grid",
     "has_calls",
     "rewrite_calls",
+    "value_arguments",
 ]
 
 #: The interpolation functions read, with their number of arguments.
@@ -61,6 +62,12 @@ class Call:
 def has_calls(expr: str) -> bool:
     """Whether ``expr`` calls an interpolation function."""
     return _CALL_RE.search(expr) is not None
+
+
+def value_arguments(call: Call) -> tuple[str, ...]:
+    """The arguments of ``call`` that are values of its variables (double precision ones)."""
+    count = 2 if call.function in ("CNDFN1", "INTRP2") else 1
+    return call.arguments[:count]
 
 
 def rewrite_calls(expr: str, rewrite: Callable[[Call], str]) -> str:
