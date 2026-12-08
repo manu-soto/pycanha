@@ -211,6 +211,26 @@ _KIND_TOKEN_RE = re.compile(
     r"(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?P<exponent>[EeDd][-+]?\d+)?)"
     r"|(?P<name>[A-Za-z_]\w*)(?P<call>\s*\()?"
 )
+# A numeric literal as written, not part of a name or of a longer number, nor
+# followed by a D exponent or a unit designator.
+_REAL_LITERAL_RE = re.compile(r"(?<![\w.])(?:\d+\.\d*|\.\d+|\d+)(?:[Ee][-+]?\d+)?(?![\w.]|\s*\[)")
+# A name in an expression (an exponent letter follows a digit, so is no name).
+_NAME_TOKEN_RE = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
+# A node number as a definition's head (D12, B3, X4, and the fluid ones).
+_NODE_HEAD_NAME_RE = re.compile(r"[DBXFJKRH]\d+", re.IGNORECASE)
+# The words of a definition that are no name of a formula.
+_DEFINITION_WORDS: Final[frozenset[str]] = frozenset(
+    {*ESATAN_NODE_ATTRS, "QAI", "QEI", "QSI", "GL", "GR", "GF", "GV", "GP", "M"}
+)
+# A conductor definition with its value, at the start of the text or after ';'.
+_CONDUCTOR_VALUE_RE = re.compile(
+    r"(?P<head>(?:^|;)\s*(?:GL|GR|GF)\s*\([^)]*\)\s*=)(?P<value>[^;]*)"
+)
+# A node definition after its number, its strings kept whole.
+_NODE_BODY_RE = re.compile(
+    r"(?P<head>(?:^|;)\s*[DBX]\s*\d+)(?P<value>(?:'(?:[^']|'')*'|\"[^\"]*\"|[^;'\"])*)",
+    re.IGNORECASE,
+)
 # A conductor definition as written: kind, node pair, expression.
 _WRITTEN_CONDUCTOR_RE = re.compile(
     r"\s*(GL|GR|GF)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL
@@ -781,6 +801,8 @@ class ESATANReader:
 
         parts = self._split_into_blocks(body)
         self._block_texts = {keyword: "\n".join(texts) for keyword, texts in parts.items()}
+        if raw != sanitised:
+            self._use_written_blocks(parts, _ENDMODEL_RE.sub("", _MODEL_RE.sub("", raw)))
         self._parse_data_blocks(parts)
         self._find_argument_mismatches(raw)
         self._check_designator_order(body)
@@ -1137,6 +1159,23 @@ class ESATANReader:
             self.parse_nodes(parts["$NODES"][-1])
         if "$CONDUCTORS" in parts:
             self.parse_conductors(parts["$CONDUCTORS"][-1])
+
+    def _use_written_blocks(self, parts: dict[str, list[str]], written_body: str) -> None:
+        """Give the node and conductor blocks of ``parts`` their D exponents as written.
+
+        A literal's D exponent decides its precision in a formula (see
+        :meth:`_single_precision_literals`); the blocks are split again from
+        the body as written, their diagnostics already made.
+        """
+        collector, self._diagnostics = self._diagnostics, DiagnosticCollector()
+        try:
+            written = self._split_into_blocks(written_body)
+        finally:
+            self._diagnostics = collector
+        for keyword in ("$NODES", "$CONDUCTORS"):
+            texts = written.get(keyword, [])
+            if keyword in parts and len(texts) == len(parts[keyword]):
+                parts[keyword] = texts
 
     def _split_into_blocks(self, text: str) -> dict[str, list[str]]:
         """Split a model body into ``{$BLOCK: [text, ...]}``, one text per occurrence.
@@ -1500,6 +1539,9 @@ class ESATANReader:
         """Parse a ``$NODES`` block."""
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
+        text = sanitise_d_notation(
+            self._single_precision_literals(text, _NODE_BODY_RE, substitutions)
+        )
         text = self._drop_functions(_apply_substitutions(text, substitutions))
         text = self._resolve_aliases(text)
 
@@ -1582,6 +1624,9 @@ class ESATANReader:
 
         text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
+        text = sanitise_d_notation(
+            self._single_precision_literals(text, _CONDUCTOR_VALUE_RE, substitutions)
+        )
         text = self._drop_functions(_apply_substitutions(text, substitutions))
         text = self._convert_designators(self._resolve_aliases(text))
 
@@ -2864,6 +2909,60 @@ class ESATANReader:
         msg = f"{call.function} of type {kind} with {len(arguments)} more arguments is not read"
         raise interpolation.InterpolationError(msg)
 
+    def _single_precision_literals(
+        self, text: str, definition_re: re.Pattern[str], substitutions: dict[str, str]
+    ) -> str:
+        """``text`` with the REAL literals of its formulas at their single-precision value.
+
+        A node or conductor value that reads a name -- a constant, a node
+        entity, an array, a function -- is a formula of the Fortran program
+        ESATAN-TMS builds, where a literal without a D exponent is a REAL (single
+        precision) constant: in arithmetic with a double precision value it
+        counts with its single-precision value (0.4 as 0.4000000059604645).  A
+        value of literals only, local constants included (substituted as double
+        precision literals), is computed in double precision, and so is a
+        literal with a D exponent.  ``text`` is the block with its D exponents
+        as written; ``definition_re`` finds its definitions (head, value).
+        """
+        if _REAL_LITERAL_RE.search(text) is None:
+            return text
+        locals_ = set(substitutions)
+
+        def formula_names(value: str) -> bool:
+            return any(
+                name not in locals_
+                and name.upper() not in _DEFINITION_WORDS
+                and _NODE_HEAD_NAME_RE.fullmatch(name) is None
+                for name in set(_NAME_TOKEN_RE.findall(_without_strings(value)))
+            )
+
+        if not formula_names(text):
+            return text
+
+        def rounded(value: str) -> str:
+            if not formula_names(value):
+                return value
+            return map_outside_strings(value, lambda part: _REAL_LITERAL_RE.sub(_single, part))
+
+        def definition(match: re.Match[str]) -> str:
+            value = match.group("value")
+            if definition_re is _CONDUCTOR_VALUE_RE:
+                new = rounded(value)
+            else:
+                # The entities of a node, each its own value.
+                fragments = _split_top_level(value, ",", keep_empty=True)
+                parts = []
+                for fragment in fragments:
+                    entity, sign, written = fragment.partition("=")
+                    if not sign:
+                        # A value given by position.
+                        entity, written = "", fragment
+                    parts.append(f"{entity}{sign}{rounded(written)}")
+                new = ",".join(parts) if parts != fragments else value
+            return match.group("head") + new if new != value else match.group(0)
+
+        return definition_re.sub(definition, text)
+
     def _find_argument_mismatches(self, raw: str) -> None:
         """Note the expressions that pass an interpolation function a value of another type.
 
@@ -3208,6 +3307,15 @@ def _arithmetic_value(expr: str) -> float | None:
         return safe_arithmetic(expr)
     except SafeEvalError:
         return None
+
+
+def _single(match: re.Match[str]) -> str:
+    """A REAL literal at its single-precision value, widened; an INTEGER one as written."""
+    text = match.group(0)
+    if "." not in text and "e" not in text and "E" not in text:
+        return text
+    value = float(np.float32(float(text)))
+    return repr(value) if np.isfinite(value) else text
 
 
 def _written_values(written: list[str]) -> np.ndarray:
