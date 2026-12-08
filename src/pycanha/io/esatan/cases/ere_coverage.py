@@ -145,12 +145,14 @@ _OVERRIDES: dict[str, CoverageRow] = {
         _row(
             "argument",
             "GENERATE_ANALYSIS_FILE(results)",
-            note="no default is established: not given, the case holds none",
+            note="not given, none: the analysis file then holds the nodes only, as the source "
+            "tool writes it",
         ),
         _row(
             "argument",
             "GENERATE_ANALYSIS_FILE(acd_file)",
-            note="default TRUE: the analysis file then keeps part of the model in the ACD file",
+            note="default TRUE, as the source tool stores it: the analysis file then keeps "
+            "part of the model in the ACD file",
         ),
         _row(
             "argument",
@@ -539,10 +541,9 @@ _STATEMENTS = (
     _row(
         "generation",
         "ref_averaged FALSE with a positive deviation",
-        _APPROXIMATED,
+        _EXACT,
         "ERE_DEVIATION_AVERAGE",
-        effect=_RESULTS,
-        consequence="read as TRUE, as the source tool documents; not established by a run",
+        note="read as TRUE, as the source tool does; only a deviation of 0 gives arrays",
     ),
     _row(
         "generation",
@@ -563,8 +564,9 @@ _STATEMENTS = (
         "default environment or inactive node",
         _APPROXIMATED,
         "ERE_DEFAULT_NODE_NUMBER",
-        note="99999 / 99998; the source tool moves them above the model's own numbers when "
-        "those reach them, which is checked when the thermal model is built",
+        note="no geometry read: 99998 / 99999 assumed; with one, the inactive node is the "
+        "highest node number plus one (99998 at least) and the environment the next, as the "
+        "source tool does",
     ),
     _row(
         "generation",
@@ -591,11 +593,12 @@ _STATEMENTS = (
     ),
     _row(
         "generation",
-        "environment property cyclic or step-wise",
+        "environment property step-wise",
         _APPROXIMATED,
         "ERE_ENVIRONMENT_TABLE_FORM",
         effect=_RESULTS,
-        consequence="kept as a table; how the source tool writes it is not established",
+        consequence="kept as a table; how the source tool writes a step-wise one is not "
+        "established (a cyclic one is a table over its own period, as written)",
     ),
     # -- procedures not read, and their failures
     *(

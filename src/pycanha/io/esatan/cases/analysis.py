@@ -68,8 +68,10 @@ ANALYSIS_DEFAULTS: Mapping[str, Bound] = MappingProxyType(
 )
 
 #: The generation options a case starts from, by attribute key.  ``results``
-#: has none; the heat-flux type and the ACD contents depend on the case (see
-#: :meth:`AnalysisCaseState.generation_default`).
+#: has none (the file then holds nodes only); the title, the node numbers, the
+#: heat-flux type and the ACD contents depend on the case and its model (see
+#: :meth:`AnalysisCaseState.default`), and the values here are those of a model
+#: whose nodes stay below 99998.
 GENERATION_DEFAULTS: Mapping[str, Bound] = MappingProxyType(
     {
         "GENERATE.TITLE": "",
@@ -284,6 +286,10 @@ class AnalysisCaseState:
     tabs_given: bool = False
     environment_table: EnvironmentTable | None = None
     """The environment temperature's table, once its property has been read."""
+    model: str = ""
+    """The model the case belongs to (its title defaults to ``<model>_<case>``)."""
+    highest_node: int | None = None
+    """The highest node number of the model's geometry, when it was read."""
 
     def set(self, key: str, value: Bound, *, expr: ast.Expr | None, source: str, line: int) -> None:
         """Set one attribute, as given in the file."""
@@ -300,16 +306,39 @@ class AnalysisCaseState:
 
     def default(self, key: str) -> Bound | None:
         """The default of *key* for this case; None when it has none."""
-        if key == "GENERATE.HF_TYPE":
-            if self.value("SOLVER") == "SINDA-G":
-                return "S+A+P"
-            return "E" if self.enclosure else "S,A,P"
-        if key == "GENERATE.ACD_FILE_CONTENTS":
-            none = self.case_type()[0] == "No Radiative Case"
-            return ("None",) if none else ("RadiativeResults",)
+        derived = {
+            "GENERATE.HF_TYPE": self._hf_type,
+            "GENERATE.ACD_FILE_CONTENTS": self._acd_contents,
+            "GENERATE.TITLE": self._title,
+            "GENERATE.INACTIVE": self._inactive,
+            "GENERATE.ENVIRONMENT": self._environment,
+        }.get(key)
+        if derived is not None:
+            return derived()
         if key in ANALYSIS_DEFAULTS:
             return ANALYSIS_DEFAULTS[key]
         return GENERATION_DEFAULTS.get(key)
+
+    def _hf_type(self) -> Bound:
+        if self.value("SOLVER") == "SINDA-G":
+            return "S+A+P"
+        return "E" if self.enclosure else "S,A,P"
+
+    def _acd_contents(self) -> Bound:
+        none = self.case_type()[0] == "No Radiative Case"
+        return ("None",) if none else ("RadiativeResults",)
+
+    def _title(self) -> Bound:
+        return f"{self.model}_{self.name}" if self.model else self.name
+
+    def _inactive(self) -> Bound:
+        # Above the model's own numbers: the highest plus one, 99998 at least.
+        highest = self.highest_node
+        return 99998 if highest is None else max(99998, highest + 1)
+
+    def _environment(self) -> Bound:
+        inactive = self.value("GENERATE.INACTIVE")
+        return inactive + 1 if isinstance(inactive, int) else 99999
 
     def value(self, key: str) -> Bound | None:
         """The value of one attribute, given or defaulted; None when it has neither."""

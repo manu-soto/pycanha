@@ -6,7 +6,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pycanha.io.esatan.cases import WorkbenchSession, read_esatan_ere, read_esatan_erk
+from pycanha.io.esatan.cases import (
+    WorkbenchSession,
+    read_erg_session,
+    read_esatan_ere,
+    read_esatan_erk,
+)
 from pycanha.io.esatan.cases.analysis import EnvironmentTable
 from pycanha.io.esatan.cases.template import CELSIUS_TABS, template_tabs
 
@@ -38,10 +43,11 @@ def read(
     control: str = "",
     radiative: str = "",
     template: bool = True,
+    session: WorkbenchSession | None = None,
 ) -> CaseFileRead:
     erk = tmp_path / "cases.erk"
     erk.write_text(f"BEGIN_MODEL M\nRADIATIVE_CASE R;\n{radiative}END_MODEL\n", encoding="utf-8")
-    session = WorkbenchSession()
+    session = session or WorkbenchSession()
     read_esatan_erk(erk, session=session, on_diagnostic=lambda _: None)
     tpl = tmp_path / "case.tpl"
     tpl.write_text(_TEMPLATE.format(control=control), encoding="utf-8")
@@ -93,6 +99,7 @@ def test_the_defaults_hold_what_is_not_given(tmp_path: Path) -> None:
     options = spec.generation
     assert options is not None
     assert options.results == ()
+    assert options.title == "M_A"
     assert options.acd_file is True
     assert options.acd_file_contents == ("RadiativeResults",)
     assert (options.ref_deviation, options.hf_deviation) == (0.005, 0.005)
@@ -277,7 +284,6 @@ def test_a_time_property_gives_a_table_in_kelvin(tmp_path: Path) -> None:
     ("dependence", "extra", "code"),
     [
         ("TEMPERATURE", "", "ERE_ENVIRONMENT_PROPERTY"),
-        ("TIME_CYCLIC", ", period = 300.0", "ERE_ENVIRONMENT_TABLE_FORM"),
         ("TIME", ', interpolation = "step-wise"', "ERE_ENVIRONMENT_TABLE_FORM"),
     ],
 )
@@ -289,6 +295,52 @@ def test_other_properties_are_named(tmp_path: Path, dependence: str, extra: str,
         "environment = 1, inactive = 2);\n",
     )
     assert codes(result) == {code}
+
+
+def test_a_cyclic_property_keeps_its_own_period(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        _PROPERTY.replace("{dependence}", "TIME_CYCLIC").replace("{extra}", ", period = 300.0")
+        + "GENERATE_ANALYSIS_FILE(analysis_case = A, environment_temperature = env, "
+        "environment = 1, inactive = 2);\n",
+    )
+    assert codes(result) == set()
+    options = result.session.analysis_case("A").generation
+    assert options is not None
+    assert isinstance(options.environment_temperature, EnvironmentTable)
+    assert options.environment_temperature.period == 300.0
+
+
+_PLATE = (
+    "BEGIN_MODEL M\nOPTICAL black;\nblack = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];\n"
+    "BULK al;\nDEFINE_BULK (bulk = al, density = 2700.0, sp_heat = 900.0, "
+    'type = "Isotropic", cond = 160.0);\nGEOMETRY P;\n'
+    "P = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], point2 = [1.0, 0.0, 0.0], "
+    "point4 = [0.0, 1.0, 0.0], nbase1 = {first}, nbase2 = {second}, opt1 = black, "
+    "opt2 = black, bulk = al, thick = 1.0e-3, nodes1 = 1, nodes2 = 1);\nM = P;\nEND_MODEL\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("first", "given", "nodes"),
+    [
+        (1, "", (99998, 99999)),
+        (99997, "", (99999, 100000)),
+        (150009, "", (150011, 150012)),
+        (150009, ", inactive = 7", (7, 8)),
+    ],
+)
+def test_the_default_nodes_lie_above_the_models_own(
+    tmp_path: Path, first: int, given: str, nodes: tuple[int, int]
+) -> None:
+    erg = tmp_path / "m.erg"
+    erg.write_text(_PLATE.format(first=first, second=first + 1), encoding="utf-8")
+    session, _ = read_erg_session(erg, on_diagnostic=lambda _: None)
+    result = read(tmp_path, f"GENERATE_ANALYSIS_FILE(analysis_case = A{given});\n", session=session)
+    assert "ERE_DEFAULT_NODE_NUMBER" not in codes(result)
+    options = result.session.analysis_case("A").generation
+    assert options is not None
+    assert (options.inactive_node, options.environment_node) == nodes
 
 
 def test_a_kelvin_template_leaves_the_environment_unconverted(tmp_path: Path) -> None:

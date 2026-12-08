@@ -321,7 +321,7 @@ class _EreExecutor(CaseExecutor):
         name = statement.name
         if statement.kind.upper() == "ANALYSIS_CASE":
             self.session.analysis_cases[name] = AnalysisCaseState(
-                name, source=statement.source, line=statement.line
+                name, source=statement.source, line=statement.line, model=self.session.model_name
             )
             self.touched[name] = None
         if statement.init is not None:
@@ -623,25 +623,12 @@ def _generate_analysis_file(
     if state.value("GENERATE.REF_AVERAGED") is False:
         deviation = state.value("GENERATE.REF_DEVIATION")
         if isinstance(deviation, float) and deviation > 0.0:
-            executor.warning(
+            executor.info(
                 "DEVIATION_AVERAGE",
                 f"ref_averaged = FALSE with ref_deviation {deviation} > 0: read as TRUE, as the "
-                "source tool documents for a positive deviation (not established by a run)",
+                "source tool does (only a deviation of 0 gives arrays and zero start values)",
                 line,
             )
-    defaulted = [
-        key.lower()
-        for key in ("ENVIRONMENT", "INACTIVE")
-        if f"GENERATE.{key}" not in state.attributes
-    ]
-    if defaulted:
-        executor.met("default environment or inactive node", line)
-        executor.info(
-            "DEFAULT_NODE_NUMBER",
-            f"{' and '.join(defaulted)} not given: read as 99999 / 99998, which the source tool "
-            "moves above the model's own node numbers when they reach these",
-            line,
-        )
     writes = binding.get("save_only") is not True
     state.generations.append(
         GenerationRequest(version=state.version, writes_file=writes, source=call.source, line=line)
@@ -866,6 +853,30 @@ def _find_files(executor: _EreExecutor, path: str | Path, *, relocate: bool) -> 
         _check_generation(executor, state)
 
 
+def _highest_node(session: WorkbenchSession) -> int | None:
+    """The highest node number of the geometry read onto *session*; None without one."""
+    geometry = session.geometry
+    every = getattr(geometry, "children_recursive", None)
+    if every is None:
+        return None
+    numbers: list[int] = []
+    for child in every() if callable(every) else every:
+        mesh = getattr(child, "thermal_mesh", None)
+        if mesh is None:
+            continue
+        rows, columns = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
+        numbers.extend(
+            int(mesh.node_of(i, j, side))
+            for side in (1, 2)
+            for i in range(rows)
+            for j in range(columns)
+        )
+    numbers.extend(
+        int(node.node_number) for node in getattr(geometry, "non_geometric_nodes", ()) or ()
+    )
+    return max((number for number in numbers if number >= 0), default=None)
+
+
 def _check_generation(executor: _EreExecutor, state: AnalysisCaseState) -> None:
     """The template's TABS, and the environment temperature in kelvin."""
     if not state.generations:
@@ -875,6 +886,22 @@ def _check_generation(executor: _EreExecutor, state: AnalysisCaseState) -> None:
     def report(severity: str, code: str, message: str) -> None:
         add = getattr(executor.diagnostics, severity)
         add(code, message, line=last.line, source=last.source or None)
+
+    state.highest_node = _highest_node(executor.session)
+    defaulted = [
+        key.lower()
+        for key in ("INACTIVE", "ENVIRONMENT")
+        if f"GENERATE.{key}" not in state.attributes
+    ]
+    if defaulted and state.highest_node is None:
+        executor.met("default environment or inactive node", last.line)
+        report(
+            "info",
+            "ERE_DEFAULT_NODE_NUMBER",
+            f"{' and '.join(defaulted)} not given and no geometry read: read as 99998 / 99999; "
+            "the source tool takes the model's highest node number plus one (99998 at least) "
+            "for the inactive node, and the next for the environment",
+        )
 
     template = state.files.template if state.files is not None else None
     if template is not None and template.exists and template.path is not None:
@@ -926,13 +953,14 @@ def _environment_table(
             "property is needed; the case has no environment temperature",
         )
         return None
-    if dependence == "TIME_CYCLIC" or interpolation != "linear":
+    if interpolation != "linear":
         report(
             "warning",
             "ERE_ENVIRONMENT_TABLE_FORM",
-            f"the environment temperature follows the {dependence} property '{name}' "
-            f"({interpolation}): kept as a table, but how the source tool writes this kind is "
-            "not established (a time property is written as a linear interpolation in time)",
+            f"the environment temperature follows the {interpolation} property '{name}': kept "
+            "as a table, but how the source tool writes a step-wise one is not established (a "
+            "time property is written as a linear interpolation in time, a cyclic one over its "
+            "own period)",
         )
     return EnvironmentTable(
         property=name,
