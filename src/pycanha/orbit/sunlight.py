@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 
 from ._geometry import unit
-from .loads import NodeLoads
+from .loads import NodeLoads, TabledColumns, TabledShares, traced_absorptance
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
@@ -47,7 +47,9 @@ class SunlightTracer(Protocol):
     Called with the unit vector from the spacecraft towards the Sun in the
     body frame, it returns the power [W] each node absorbs, directly and after
     reflections, under an irradiance of 1 W/m^2 -- one value per node, in a
-    fixed node order.
+    fixed node order. A tracer with an attribute ``tabled``
+    (:class:`~pycanha.orbit.TabledColumns`, or ``None``) returns after them
+    one value per tabled column: what the faces of that column absorbed.
     """
 
     def __call__(self, direction: NDArray[np.float64], /) -> ArrayLike:
@@ -65,14 +67,23 @@ class SceneTracer:
     the faces' total (direct plus reflected) power per node, in the order of
     :attr:`nodes`. ``settings`` is read at every call: change it only before a
     :class:`Sunlight` starts its cache, so that all its traces share it.
+
+    Faces whose material names a solar absorptivity table (the scene's
+    ``materials().absorptivity_solar_tables``) are also summed per node and
+    table into :attr:`tabled`, returned after the nodes, so that the loads
+    can follow the temperature (:meth:`~pycanha.orbit.NodeLoads.rescaled`,
+    :meth:`~pycanha.orbit.OrbitalLoads.write`).
     """
 
     scene: RadiativeScene
     settings: TraceSettings
     face_nodes: NDArray[np.integer[Any]]
     nodes: NDArray[np.int64] = field(init=False)
+    tabled: TabledColumns | None = field(init=False)
     _keep: NDArray[np.bool_] = field(init=False, repr=False)
     _column: NDArray[np.intp] = field(init=False, repr=False)
+    _tabled_faces: NDArray[np.intp] = field(init=False, repr=False)
+    _tabled_column: NDArray[np.intp] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         faces = np.array(self.face_nodes, dtype=np.int64).reshape(-1)
@@ -82,14 +93,18 @@ class SceneTracer:
             raise ValueError(msg)
         keep = faces >= 0
         nodes = np.unique(faces[keep])
+        tabled, tabled_faces, tabled_column = _tabled_groups(self.scene, faces)
         for name, value in (
             ("face_nodes", faces),
             ("nodes", nodes),
             ("_keep", keep),
             ("_column", np.searchsorted(nodes, faces[keep])),
+            ("_tabled_faces", tabled_faces),
+            ("_tabled_column", tabled_column),
         ):
             value.setflags(write=False)
             object.__setattr__(self, name, value)
+        object.__setattr__(self, "tabled", tabled)
 
     def __call__(self, direction: NDArray[np.float64], /) -> NDArray[np.float64]:
         """Power per node [W] at 1 W/m^2 from ``direction`` (body frame, towards the Sun)."""
@@ -101,7 +116,46 @@ class SceneTracer:
         self.scene.accumulate_solar(snapshot, accumulator, self.settings)
         total = np.asarray(accumulator.result().total, dtype=np.float64)
         per_node = np.bincount(self._column, total[self._keep], minlength=self.nodes.size)
-        return np.asarray(per_node, dtype=np.float64)
+        if self.tabled is None:
+            return np.asarray(per_node, dtype=np.float64)
+        per_column = np.bincount(
+            self._tabled_column, total[self._tabled_faces], minlength=len(self.tabled)
+        )
+        return np.concatenate([per_node, per_column]).astype(np.float64)
+
+
+def _tabled_groups(
+    scene: RadiativeScene, faces: NDArray[np.int64]
+) -> tuple[TabledColumns | None, NDArray[np.intp], NDArray[np.intp]]:
+    """The tabled columns of a scene's faces: node, solar absorptivity table and traced value."""
+    empty = np.zeros(0, dtype=np.intp)
+    read = getattr(scene, "materials", None)
+    materials = None if read is None else read()
+    names = list(getattr(materials, "absorptivity_solar_tables", ()))
+    if materials is None or not any(names):
+        return None, empty, empty
+    rows = np.asarray(materials.face_material, dtype=np.int64)
+    active = np.asarray(materials.face_active, dtype=bool)
+    alpha = np.asarray(materials.properties, dtype=np.float32)[:, 3]
+    keys: dict[tuple[int, str, float], int] = {}
+    chosen: list[int] = []
+    column: list[int] = []
+    for face in np.flatnonzero((faces >= 0) & (rows >= 0) & active).tolist():
+        table = names[rows[face]]
+        if not table:
+            continue
+        key = (int(faces[face]), table, traced_absorptance(float(alpha[rows[face]])))
+        chosen.append(face)
+        column.append(keys.setdefault(key, len(keys)))
+    if not keys:
+        return None, empty, empty
+    ordered = sorted(keys, key=keys.__getitem__)
+    columns = TabledColumns(
+        nodes=np.array([k[0] for k in ordered], dtype=np.int64),
+        tables=tuple(k[1] for k in ordered),
+        reference=np.array([k[2] for k in ordered], dtype=np.float64),
+    )
+    return columns, np.array(chosen, dtype=np.intp), np.array(column, dtype=np.intp)
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -151,21 +205,32 @@ class Sunlight:
                 raise ValueError(msg)
         node_array = np.array(nodes, dtype=np.int64).reshape(-1)
         node_array.setflags(write=False)
+        tabled = getattr(tracer, "tabled", None)
+        if tabled is not None and not np.all(np.isin(tabled.nodes, node_array)):
+            msg = "every tabled column of the tracer must belong to one of its nodes"
+            raise ValueError(msg)
         self._tracer = tracer
         self._nodes = node_array
+        self._tabled: TabledColumns | None = tabled
+        self._width = node_array.size + (0 if tabled is None else len(tabled))
         self._reuse_angle = float(reuse_angle)
         self._tolerance = max(math.radians(reuse_angle), _SAME_DIRECTION_RAD)
         # cells as wide as the tolerance: a trace within it is in one of 27 neighbouring cells
         self._cell = self._tolerance
         self._cells: dict[tuple[int, int, int], list[int]] = {}
         self._directions = np.zeros((0, 3))
-        self._table = np.zeros((0, node_array.size))
+        self._table = np.zeros((0, self._width))
         self._count = 0
 
     @property
     def nodes(self) -> NDArray[np.int64]:
         """Node numbers of the loads' columns."""
         return self._nodes
+
+    @property
+    def tabled(self) -> TabledColumns | None:
+        """The tracer's tabled columns, or ``None``."""
+        return self._tabled
 
     @property
     def reuse_angle(self) -> float:
@@ -186,12 +251,13 @@ class Sunlight:
 
     def _trace(self, direction: NDArray[np.float64]) -> int:
         result = np.asarray(self._tracer(direction), dtype=np.float64).reshape(-1)
-        if result.size != self._nodes.size:
-            msg = f"the tracer returned {result.size} values for {self._nodes.size} nodes"
+        if result.size != self._width:
+            tabled = "" if self._tabled is None else f" and {len(self._tabled)} tabled columns"
+            msg = f"the tracer returned {result.size} values for {self._nodes.size} nodes{tabled}"
             raise ValueError(msg)
         if self._count == self._table.shape[0]:
             grow = max(16, self._count // 2)
-            self._table = np.vstack([self._table, np.zeros((grow, self._nodes.size))])
+            self._table = np.vstack([self._table, np.zeros((grow, self._width))])
             self._directions = np.vstack([self._directions, np.zeros((grow, 3))])
         self._table[self._count] = result
         self._directions[self._count] = direction
@@ -257,7 +323,7 @@ class Sunlight:
             msg = f"chunk must be at least 1, got {chunk}"
             raise ValueError(msg)
         plan = self.schedule(timeline)
-        values = np.zeros((len(timeline), self._nodes.size))
+        values = np.zeros((len(timeline), self._width))
         table = self._table[: self._count]
         for start in range(0, len(timeline), chunk):
             stop = min(len(timeline), start + chunk)
@@ -267,4 +333,10 @@ class Sunlight:
                 block = table[idx[rows]]
                 block *= plan.irradiance[start:stop][rows, None]
                 values[start + rows] = block
-        return NodeLoads._own(timeline.time, self._nodes, values)
+        n = self._nodes.size
+        tabled = (
+            None
+            if self._tabled is None
+            else TabledShares(columns=self._tabled, values=values[:, n:])
+        )
+        return NodeLoads._own(timeline.time, self._nodes, values[:, :n], tabled)

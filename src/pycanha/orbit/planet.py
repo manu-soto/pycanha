@@ -31,13 +31,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, vstack
 
 from ._fold import GridSamples, engine_fold, fold
 from ._geometry import unit
 from .bodies import SurfaceMap
 from .eclipse import cap_overlap_rad
-from .loads import NodeLoads
+from .loads import NodeLoads, TabledColumns, TabledShares
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -56,6 +56,7 @@ __all__ = [
     "Plate",
     "SceneMapProvider",
     "Sphere",
+    "TabledMap",
     "planet_loads",
 ]
 
@@ -286,19 +287,36 @@ class DirectionGrid:
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
+class TabledMap:
+    """The part of a band's map taken by faces whose absorptance is a table.
+
+    Row ``k`` of ``matrix`` (columns, bins) [m^2] is the map of the faces of
+    column ``k`` of ``columns``: for the infrared band their emissivity is the
+    table, for the solar band (albedo) their solar absorptivity. It is already
+    part of the node's row of the band's map.
+    """
+
+    columns: TabledColumns
+    matrix: csr_matrix
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
 class DirectionMaps:
     """Direction maps of some nodes on a grid, one sparse matrix per band.
 
     ``infrared[k, b]`` and ``solar[k, b]`` [m^2] are the power node
     ``nodes[k]`` absorbs per unit radiosity [W/m^2] of a diffuse surface that
     fills bin ``b`` as seen from the spacecraft. A band the maps were not made
-    for is ``None``.
+    for is ``None``. ``infrared_tabled`` and ``solar_tabled`` (optional) hold
+    the part of each band taken by faces with a tabled absorptance.
     """
 
     grid: DirectionGrid
     nodes: NDArray[np.int64]
     infrared: csr_matrix | None = None
     solar: csr_matrix | None = None
+    infrared_tabled: TabledMap | None = None
+    solar_tabled: TabledMap | None = None
 
     def __post_init__(self) -> None:
         nodes = np.array(self.nodes, dtype=np.int64).reshape(-1)
@@ -310,6 +328,21 @@ class DirectionMaps:
             if m is not None and m.shape != expected:
                 msg = f"{name} map is {m.shape}, expected (nodes, bins) = {expected}"
                 raise ValueError(msg)
+            tabled: TabledMap | None = getattr(self, f"{name}_tabled")
+            if tabled is None:
+                continue
+            if m is None:
+                msg = f"a tabled {name} map needs the {name} map"
+                raise ValueError(msg)
+            if tabled.matrix.shape != (len(tabled.columns), self.grid.n_bins):
+                msg = (
+                    f"tabled {name} map is {tabled.matrix.shape}, expected "
+                    f"(columns, bins) = ({len(tabled.columns)}, {self.grid.n_bins})"
+                )
+                raise ValueError(msg)
+            if not np.all(np.isin(tabled.columns.nodes, nodes)):
+                msg = f"every tabled {name} column must belong to a node of the maps"
+                raise ValueError(msg)
 
     def band(self, name: str) -> csr_matrix:
         """The map of one band, ``"infrared"`` or ``"solar"``."""
@@ -319,6 +352,12 @@ class DirectionMaps:
             msg = f"these maps have no {name} band"
             raise ValueError(msg)
         return m
+
+    def tabled(self, name: str) -> TabledMap | None:
+        """The tabled part of one band, ``"infrared"`` or ``"solar"``, or ``None``."""
+        _check_band(name)
+        found: TabledMap | None = getattr(self, f"{name}_tabled")
+        return found
 
     @classmethod
     def from_tallies(
@@ -436,7 +475,10 @@ class Plate:
     """A flat element of area ``area`` [m^2] facing ``normal`` (body frame).
 
     Absorptances are per band: infrared (for planet emission) and solar (for
-    albedo). A two-sided plate absorbs on both faces.
+    albedo). A two-sided plate absorbs on both faces. ``infrared_table`` and
+    ``solar_table`` name tables of the thermal model's parameters that give
+    the absorptance against the node's temperature; the numbers are the
+    absorptances of the maps.
     """
 
     node: int
@@ -445,6 +487,8 @@ class Plate:
     absorptance_infrared: float = 1.0
     absorptance_solar: float = 1.0
     two_sided: bool = False
+    infrared_table: str = ""
+    solar_table: str = ""
 
     def response(self, directions: NDArray[np.float64], band: str) -> NDArray[np.float64]:
         """Power absorbed per unit radiance and solid angle from each direction [m^2]."""
@@ -458,12 +502,17 @@ class Plate:
 
 @dataclass(frozen=True, kw_only=True)
 class Sphere:
-    """A sphere of radius ``radius`` [m]: the same cross-section from every direction."""
+    """A sphere of radius ``radius`` [m]: the same cross-section from every direction.
+
+    ``infrared_table`` and ``solar_table`` as for :class:`Plate`.
+    """
 
     node: int
     radius: float
     absorptance_infrared: float = 1.0
     absorptance_solar: float = 1.0
+    infrared_table: str = ""
+    solar_table: str = ""
 
     def response(self, directions: NDArray[np.float64], band: str) -> NDArray[np.float64]:
         """Power absorbed per unit radiance and solid angle from each direction [m^2]."""
@@ -479,7 +528,8 @@ class AnalyticMapProvider:
     For an element of response ``g(d)`` [m^2] the map of bin ``b`` is
     ``(1 / pi) * integral over b of g(d) d omega``, evaluated on the grid's
     samples: a diffuse surface of radiosity ``J`` has radiance ``J / pi``.
-    Elements of the same node add up.
+    Elements of the same node add up; elements with a table for a band also
+    add up per node, table and absorptance into that band's tabled map.
     """
 
     grid: DirectionGrid
@@ -490,16 +540,42 @@ class AnalyticMapProvider:
         nodes = np.unique(np.array([e.node for e in self.elements], dtype=np.int64))
         row = np.searchsorted(nodes, [e.node for e in self.elements])
         out: dict[str, csr_matrix] = {}
+        tabled: dict[str, TabledMap] = {}
         g = self.grid
         for band in bands:
             _check_band(band)
             dense = np.zeros((nodes.size, g.n_bins))
+            groups: dict[tuple[int, str, float], NDArray[np.float64]] = {}
             for k, element in zip(row, self.elements, strict=True):
                 per_sample = g.weights * element.response(g.directions, band) / math.pi
-                dense[k] += np.bincount(g.bins, per_sample, minlength=g.n_bins)
+                binned = np.bincount(g.bins, per_sample, minlength=g.n_bins)
+                dense[k] += binned
+                table = element.infrared_table if band == "infrared" else element.solar_table
+                if table:
+                    alpha = (
+                        element.absorptance_infrared
+                        if band == "infrared"
+                        else element.absorptance_solar
+                    )
+                    key = (int(element.node), table, float(alpha))
+                    groups[key] = groups.get(key, np.zeros(g.n_bins)) + binned
             out[band] = csr_matrix(dense)
+            if groups:
+                columns = TabledColumns(
+                    nodes=np.array([k[0] for k in groups], dtype=np.int64),
+                    tables=tuple(k[1] for k in groups),
+                    reference=np.array([k[2] for k in groups], dtype=np.float64),
+                )
+                tabled[band] = TabledMap(
+                    columns=columns, matrix=csr_matrix(np.array(list(groups.values())))
+                )
         return DirectionMaps(
-            grid=g, nodes=nodes, infrared=out.get("infrared"), solar=out.get("solar")
+            grid=g,
+            nodes=nodes,
+            infrared=out.get("infrared"),
+            solar=out.get("solar"),
+            infrared_tabled=tabled.get("infrared"),
+            solar_tabled=tabled.get("solar"),
         )
 
 
@@ -727,6 +803,22 @@ def _is_zero(prop: float | SurfaceMap) -> bool:
     return float(prop) == 0.0
 
 
+def _stacked(maps: DirectionMaps, band: str) -> csr_matrix:
+    """A band's map, with the rows of its tabled map below it."""
+    tabled = maps.tabled(band)
+    if tabled is None:
+        return maps.band(band)
+    return csr_matrix(vstack([maps.band(band), tabled.matrix], format="csr"))
+
+
+def _split(timeline: Timeline, maps: DirectionMaps, band: str, q: NDArray[np.float64]) -> NodeLoads:
+    """Loads of the nodes, with the tabled columns computed below them split off."""
+    tabled = maps.tabled(band)
+    n = maps.nodes.size
+    shares = None if tabled is None else TabledShares(columns=tabled.columns, values=q[:, n:])
+    return NodeLoads._own(timeline.time, maps.nodes, q[:, :n], shares)
+
+
 def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) -> PlanetLoads:
     """Planet infrared and albedo absorbed by each node of ``maps`` at every position.
 
@@ -770,6 +862,9 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
         raise ValueError(msg)
     sun_body = timeline.to_body(unit(timeline.sun_position))
     emitted = timeline.stefan_boltzmann * planet.ir_emissivity
+    # a band's map with its tabled rows below, so both come out of one product
+    ir_map = _stacked(maps, "infrared") if need_ir else None
+    solar_map = _stacked(maps, "solar") if need_alb else None
     q_ir: NDArray[np.float64] | None
     q_alb: NDArray[np.float64] | None
     if not isinstance(temperature, SurfaceMap) and not isinstance(albedo, SurfaceMap):
@@ -779,18 +874,18 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
             centre=centre,
             sun_body=sun_body,
             radius=planet.radius,
-            infrared=maps.infrared if need_ir else None,
-            solar=maps.solar if need_alb else None,
+            infrared=ir_map,
+            solar=solar_map,
             ir_flux=emitted * float(temperature) ** 4,
             albedo_flux=float(albedo) * np.asarray(timeline.solar_constant),
         )
     else:
-        q_ir = np.zeros((len(timeline), maps.nodes.size)) if need_ir else None
-        q_alb = np.zeros((len(timeline), maps.nodes.size)) if need_alb else None
+        q_ir = None if ir_map is None else np.zeros((len(timeline), ir_map.shape[0]))
+        q_alb = None if solar_map is None else np.zeros((len(timeline), solar_map.shape[0]))
         _fold_by_view(timeline, maps, chunk, centre, sun_body, emitted, q_ir, q_alb)
     return PlanetLoads(
-        infrared=None if q_ir is None else NodeLoads._own(timeline.time, maps.nodes, q_ir),
-        albedo=None if q_alb is None else NodeLoads._own(timeline.time, maps.nodes, q_alb),
+        infrared=None if q_ir is None else _split(timeline, maps, "infrared", q_ir),
+        albedo=None if q_alb is None else _split(timeline, maps, "solar", q_alb),
     )
 
 
@@ -816,7 +911,13 @@ def _fold_by_view(
     q_ir: NDArray[np.float64] | None,
     q_alb: NDArray[np.float64] | None,
 ) -> None:
-    """The fold view by view, position by position: what surface maps need, and the reference."""
+    """The fold view by view, position by position: what surface maps need, and the reference.
+
+    Each band's map is taken with its tabled rows below it (``_stacked``), as
+    the rows of ``q_ir`` and ``q_alb`` are.
+    """
+    ir_map = None if q_ir is None else _stacked(maps, "infrared")
+    solar_map = None if q_alb is None else _stacked(maps, "solar")
     planet = timeline.planet
     temperature, albedo = planet.ir_temperature, planet.albedo
     mapped = _MapReader(timeline, both_bands=q_ir is not None and q_alb is not None)
@@ -831,14 +932,13 @@ def _fold_by_view(
             continue
         if q_ir is not None and not isinstance(temperature, SurfaceMap):
             flux_one = np.full(view.seen.size, emitted * float(temperature) ** 4)
-            q_ir[members] = maps.band("infrared") @ (view.aggregate @ flux_one)
+            q_ir[members] = ir_map @ (view.aggregate @ flux_one)
         # both bands chunk by chunk, so that a map located for one is reused by the other
         for part in np.array_split(members, max(1, math.ceil(members.size / chunk))):
             if q_ir is not None and isinstance(temperature, SurfaceMap):
                 flux = emitted * mapped(temperature, view, part, "infrared", 4)
-                q_ir[part] = (maps.band("infrared") @ (view.aggregate @ flux)).T
+                q_ir[part] = (ir_map @ (view.aggregate @ flux)).T
             if q_alb is not None:
-                solar_map = maps.band("solar")
                 cos = np.clip(view.normal_body @ sun_body[part].T, 0.0, None)
                 radiosity = cos * timeline.solar_constant[part][None, :]
                 if isinstance(albedo, SurfaceMap):

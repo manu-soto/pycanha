@@ -59,6 +59,7 @@ if TYPE_CHECKING:
         PatternState,
         RadiativeRetracer,
         RadiativeScene,
+        RescaledAbsorption,
         RetracerStatistics,
         ScenePart,
         SolarAccumulator,
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
         aggregate_flux,
         aggregate_matrix,
         aggregate_nodes,
+        check_optical_tables,
         enumerate_devices,
         estimate_memory,
         gebhart_factors,
@@ -80,7 +82,9 @@ if TYPE_CHECKING:
         inactive_column_offset,
         is_available,
         lost_column_offset,
+        materials_at_temperatures,
         num_virtual_columns,
+        rescale_absorption,
         space_column_offset,
     )
 
@@ -99,6 +103,7 @@ __all__ = [
     "PatternState",
     "RadiativeRetracer",
     "RadiativeScene",
+    "RescaledAbsorption",
     "RetracerStatistics",
     "ScenePart",
     "SolarAccumulator",
@@ -113,6 +118,7 @@ __all__ = [
     "aggregate_flux",
     "aggregate_matrix",
     "aggregate_nodes",
+    "check_optical_tables",
     "enumerate_devices",
     "estimate_memory",
     "gebhart_factors",
@@ -120,7 +126,9 @@ __all__ = [
     "inactive_column_offset",
     "is_available",
     "lost_column_offset",
+    "materials_at_temperatures",
     "num_virtual_columns",
+    "rescale_absorption",
     "space_column_offset",
 ]
 

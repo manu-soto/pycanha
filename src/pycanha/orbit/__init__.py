@@ -42,7 +42,7 @@ from .bodies import (
     SurfaceMap,
 )
 from .eclipse import EclipseModel
-from .loads import NodeLoads
+from .loads import NodeLoads, RescaledLoads, TabledColumns, TabledShares
 from .orbits import Ephemeris, Keplerian, grid, sun_synchronous_inclination
 from .planet import (
     AnalyticMapProvider,
@@ -53,6 +53,7 @@ from .planet import (
     Plate,
     SceneMapProvider,
     Sphere,
+    TabledMap,
     planet_loads,
 )
 from .sunlight import SceneTracer, Sunlight, SunlightTracer, SunSchedule
@@ -85,6 +86,7 @@ __all__ = [
     "PlanetLoads",
     "Plate",
     "Pointing",
+    "RescaledLoads",
     "SceneMapProvider",
     "SceneTracer",
     "Sphere",
@@ -93,6 +95,9 @@ __all__ = [
     "Sunlight",
     "SunlightTracer",
     "SurfaceMap",
+    "TabledColumns",
+    "TabledMap",
+    "TabledShares",
     "Timeline",
     "grid",
     "orbital_loads",
