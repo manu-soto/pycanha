@@ -342,48 +342,47 @@ class TestParseConductors:
 # ------------------------------------------------ intrinsics rejected for now
 
 
-class TestIntrinsicsRejected:
-    """ESATAN intrinsics (CNDFN1/NODFN1/...) are not yet supported by the
-    formula engine; the parser logs a warning and attaches no formula.
-
-    # TODO: revisit when a Python GeneralFormula backend handles intrinsics.
-    """
+class TestIntrinsicsAsTables:
+    """NODFN1 / CNDFN1 become calls of linear tables of the model (formulas of T)."""
 
     def test_node_capacity_with_nodfn1(self, reader: ESATANReader) -> None:
         reader.parse_arrays("$REAL\nCp_DUT(2,2) = 0.0, 1000.0, 100.0, 1100.0;\n")
         reader.parse_nodes("D1 = 'x', T = 25.0, C = 9.76D-06 * NODFN1(T1, Cp_DUT, 1);\n")
-        # Capacity is left at its default; the intrinsic is rejected on apply.
+        # Capacity is left at its default until the formulas are attached.
         node = reader._tmm.nodes.get_node_from_node_num(1)
         assert node.C == 0.0
         reader._apply_pending_formulas()
-        assert node.C == 0.0
-        assert len(list(reader._tmm.formulas.formulas)) == 0
+        # Cp at 25 degC: 1025.
+        assert reader._tmm.nodes.get_C(1) == pytest.approx(9.76e-6 * 1025.0)
+        assert len(list(reader._tmm.formulas.formulas)) == 1
+
+    def _two_nodes(self, reader: ESATANReader) -> None:
+        for nn, t in [(1, 25.0), (2, 50.0)]:
+            n = pc.tmm.Node(nn)
+            n.T = t + 273.15
+            reader._tmm.add_node(n)
 
     def test_conductor_with_cndfn1(self, reader: ESATANReader) -> None:
         reader.parse_arrays("$REAL\nk(2,2) = 0.0, 1.0, 100.0, 2.0;\n")
-        for nn, t in [(1, 25.0), (2, 50.0)]:
-            n = pc.tmm.Node(nn)
-            n.T = t
-            reader._tmm.add_node(n)
+        self._two_nodes(reader)
         reader.parse_conductors("GL(1,2) = CNDFN1(T1, T2, k, 1) * 9.530846D-03;\n")
         reader._apply_pending_formulas()
-        # No formula attached; coupling stays at its placeholder value.
-        assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 0.0
-        assert len(list(reader._tmm.formulas.formulas)) == 0
+        # k at the mean temperature, 37.5 degC: 1.375.
+        value = reader._tmm.conductive_couplings.get_coupling_value(1, 2)
+        assert value == pytest.approx(1.375 * 9.530846e-3)
+        assert len(list(reader._tmm.formulas.formulas)) == 1
 
     def test_parallel_conductor_with_cndfn1_keeps_numeric_sum(self, reader: ESATANReader) -> None:
         reader.parse_arrays("$REAL\nk(2,2) = 0.0, 1.0, 100.0, 2.0;\n")
-        for nn, t in [(1, 25.0), (2, 50.0)]:
-            n = pc.tmm.Node(nn)
-            n.T = t
-            reader._tmm.add_node(n)
+        self._two_nodes(reader)
         reader.parse_conductors(
             "GL(1,2) = 0.5;\nGL(1,2) = CNDFN1(T1, T2, k, 1) * 9.530846D-03;\nGL(2,1) = 0.25;\n"
         )
         reader._apply_pending_formulas()
-        # The pair's formula is rejected; its numeric conductors still add up.
-        assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(0.75)
-        assert len(list(reader._tmm.formulas.formulas)) == 0
+        # One formula for the pair: its numeric conductors and the table call.
+        value = reader._tmm.conductive_couplings.get_coupling_value(1, 2)
+        assert value == pytest.approx(0.75 + 1.375 * 9.530846e-3)
+        assert len(list(reader._tmm.formulas.formulas)) == 1
 
 
 # ------------------------------------------------------- stage 4 additions

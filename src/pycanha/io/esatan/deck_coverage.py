@@ -347,7 +347,15 @@ _ROWS: tuple[Row, ...] = (
         note="a formula of the core; A, ALP, EPS, FX, FY, FZ enter by value",
     ),
     Row(
-        "interpolation and other intrinsic functions",
+        "INTRP1, NODFN1, CNDFN1, INTRP2 of order 1",
+        "$NODES, $CONDUCTORS",
+        "supported",
+        "",
+        "calls of linear tables of the model, the end value outside the data; INTRP2 on a "
+        "full grid as a sum of products of tables of one variable",
+    ),
+    Row(
+        "interpolation of another order, other intrinsic functions",
         "$NODES, $CONDUCTORS",
         "dropped",
         "DECK_FORMULA_NOT_BUILT",
@@ -537,6 +545,10 @@ OTHER_CODES: dict[str, str] = {
     "DECK_INACTIVE_CONDUCTOR": "a conductor kept aside with its inactive node",
     "DECK_INACTIVE_FORMULA": "an expression of an inactive node's entity, not evaluated",
     "DECK_INITIAL_OVERWRITTEN": "a $INITIAL assignment that the entity's expression overrides",
+    "DECK_INTERPOLATION_ARGUMENT": "a literal argument of an interpolation without an exponent: "
+    "single precision where a double is taken",
+    "DECK_INTERPOLATION_ORDER": "an interpolation order out of range, taken as the nearest valid "
+    "one",
     "DECK_LOCAL_TYPE_MISMATCH": "a local constant given a value of another type",
     "DECK_LOOKUP_TABLE": "an array that could not be registered as a lookup table",
     "DECK_MODEL_OPTION": "a $MODEL option the reader does not apply",

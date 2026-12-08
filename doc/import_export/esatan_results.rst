@@ -124,6 +124,14 @@ match the list it follows, is an error. An element of a
 numeric array in an expression, ``KVEC(2)`` or ``CX(1, N)``, takes its value,
 the array as written; an element of an ``INTEGER`` array is an integer, so
 ``IARR(3) / 2 * 1.0`` is 2.0 when ``IARR(3)`` is 5, as in ESATAN-TMS.
+An interpolation of order 1 in a node or conductor expression --
+``INTRP1(x, A, 1)`` and ``NODFN1(Tn, A, 1)`` in a ``$TABLE`` of one variable or
+an array ``A(2, n)`` of x, y pairs, ``CNDFN1(Tn1, Tn2, A, 1)`` at the mean of
+the two temperatures, ``INTRP2(x, y, A, 1)`` in a ``$TABLE`` of two variables
+on a full grid -- becomes a call of linear tables of the model
+(``model.tmm.parameters.table_names()``), which takes the end value outside the
+data, so the formula follows the temperatures. Another order, and the other
+intrinsic functions, leave the entity without its formula, with an error.
 
 A line whose first non-blank character is ``$`` holds a keyword, as in
 ESATAN-TMS. A model may hold several ``$CONSTANTS`` and ``$ARRAYS`` blocks: each

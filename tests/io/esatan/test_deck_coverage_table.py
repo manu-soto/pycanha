@@ -281,9 +281,12 @@ EXAMPLES: dict[str, Example] = {
             _gl(tm, 1, 2) == pytest.approx(1.0) and tm.tmm.nodes.get_C(2) == pytest.approx(6.0)
         ),
     ),
-    "interpolation and other intrinsic functions": Example(
+    "INTRP1, NODFN1, CNDFN1, INTRP2 of order 1": Example(
         _CX_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = INTRP1(T1, CX, 1);\n",
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.2),
+    ),
+    "interpolation of another order, other intrinsic functions": Example(
+        _CX_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = INTRP1(T1, CX, 0);\n"
     ),
     "GL, GR": Example(
         _PYCANHA_STEFAN + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = 1.5;\nGR(1, 2) = 0.25;\n",

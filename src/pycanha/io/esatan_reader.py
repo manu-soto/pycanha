@@ -16,7 +16,7 @@ import pycanha_core as pcc
 
 from pycanha import log
 from pycanha.io.esatan import arrays as deck_arrays
-from pycanha.io.esatan import control, fortran, initial
+from pycanha.io.esatan import control, fortran, initial, interpolation
 from pycanha.io.esatan.acd import AcdData, AcdError, acd_path, read_acd
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
@@ -205,6 +205,8 @@ _POSITIONAL_NODE_ATTRS: Final[tuple[str, ...]] = (
 )
 _GL_RE = re.compile(r"\bGL\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 _GR_RE = re.compile(r"\bGR\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
+# A numeric literal without an exponent: single precision, or an integer.
+_SINGLE_LITERAL_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)")
 # A one-way conductor: from the first node (upstream) to the second.
 _GF_RE = re.compile(r"\bGF\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 # A signed numeric literal, a D exponent allowed.
@@ -431,6 +433,11 @@ class ESATANReader:
         self._conductor_parts: dict[tuple[str, int, int], list[float | None]] = {}
         # How many of a pair's conductors come from the analysis case definition file.
         self._acd_parts: dict[tuple[str, int, int], int] = {}
+        # Tables of the model made from an array for interpolation calls: array
+        # name -> the table's name, or the (values, hat) tables of a $TABLE of
+        # two variables.
+        self._linear_tables: dict[str, str] = {}
+        self._bilinear_tables: dict[str, list[tuple[str, str]]] = {}
         # Node entities given by a data-block expression: (entity, node).
         self._formula_targets: set[tuple[str, int]] = set()
         # Whether a straight-line $INITIAL was applied to the model.
@@ -2698,13 +2705,11 @@ class ESATANReader:
 
         * parameter-only expressions (``k1*7.0+5.3``) -> kind ``PARAMETERS``
         * expressions referencing model entities (``3.0*C25``) -> kind ``ENTITIES``
-        * expressions with ESATAN intrinsics (``CNDFN1(...)``) are rejected
-          with ``ValueError``; for now they are logged as warnings and left
-          without a formula.
-
-        # TODO: translate the still-unsupported intrinsic expressions
-        # (``CNDFN1``/``NODFN1``/``INTRP1``/...) to a Python ``GeneralFormula``
-        # backend (later moved to C++).
+        * the interpolation calls ``INTRP1``, ``NODFN1``, ``CNDFN1`` and
+          ``INTRP2`` of order 1 are first made calls of the model's tables
+          (:mod:`pycanha.io.esatan.interpolation`);
+        * other ESATAN intrinsics are rejected with ``ValueError``: an error
+          record, and the entity is left without a formula.
         """
         self._flush_couplings()
         if not self._pending_formulas:
@@ -2725,9 +2730,15 @@ class ESATANReader:
                 )
                 continue
             try:
-                formula = formulas.create_formula(
-                    entity, self._inline_node_attributes(pending.expr)
+                expr = self._interpolations_in(pending.expr)
+            except interpolation.InterpolationError as exc:
+                self._diagnostics.error(
+                    "DECK_FORMULA_NOT_BUILT",
+                    f"{pending.label} = {pending.expr!r}: no formula attached ({exc})",
                 )
+                continue
+            try:
+                formula = formulas.create_formula(entity, self._inline_node_attributes(expr))
             except (ValueError, RuntimeError) as exc:
                 # An ESATAN intrinsic, most often. TODO: GeneralFormula backend.
                 self._diagnostics.error(
@@ -2779,8 +2790,158 @@ class ESATANReader:
 
         return _NODE_ATTR_REF_RE.sub(value, _INACTIVE_ENTITY_REF_RE.sub(inactive, expr))
 
+    # ------------------------------------------------- interpolation calls
+
+    def _interpolations_in(self, expr: str) -> str:
+        """``expr`` with its interpolation calls made calls of the model's tables.
+
+        See :mod:`pycanha.io.esatan.interpolation`; raises its
+        ``InterpolationError`` for a call that cannot be made one.
+        """
+        if not interpolation.has_calls(expr):
+            return expr
+        return interpolation.rewrite_calls(expr, self._table_call)
+
+    def _table_call(self, call: interpolation.Call) -> str:
+        """The calls of tables that compute one interpolation call."""
+        *arguments, name, order = call.arguments
+        for argument in arguments:
+            if _SINGLE_LITERAL_RE.fullmatch(argument):
+                self._diagnostics.warning(
+                    "DECK_INTERPOLATION_ARGUMENT",
+                    f"{call.function}({', '.join(call.arguments)}): {argument} is a literal "
+                    "without an exponent, single precision (or an integer) where the function "
+                    "takes a double precision value, so ESATAN-TMS may not interpolate at "
+                    f"{argument}; read as {argument} (a D exponent makes both agree)",
+                )
+        if call.function == "INTRP2":
+            xs, ys, values = self._grid_of(name)
+            self._check_order(call, order, 2)
+            terms = [
+                f"{values_table}({arguments[0]}) * {hat_table}({arguments[1]})"
+                for values_table, hat_table in self._bilinear_tables_of(name, xs, ys, values)
+            ]
+            return "(" + " + ".join(terms) + ")"
+        x, y = self._pairs_of(name)
+        self._check_order(call, order, len(x) - 1)
+        table = self._linear_table_of(name, x, y)
+        if call.function == "CNDFN1":
+            # At the mean of the two temperatures.
+            return f"{table}((({arguments[0]}) + ({arguments[1]})) / 2.0)"
+        return f"{table}({arguments[0]})"
+
+    def _check_order(self, call: interpolation.Call, written: str, highest: int) -> None:
+        """Refuse an order of interpolation other than 1 (linear).
+
+        As ESATAN-TMS does, an order beyond the valid ones (0 to ``highest``)
+        is taken as the nearest valid one, with an info record.
+        """
+        try:
+            order = int(written)
+        except ValueError:
+            msg = f"{call.function}: the order {written!r} is not an integer number"
+            raise interpolation.InterpolationError(msg) from None
+        taken = min(max(order, 0), highest)
+        if taken != order:
+            self._diagnostics.info(
+                "DECK_INTERPOLATION_ORDER",
+                f"{call.function}(..., {order}): order {order} is out of range, taken as "
+                f"{taken}, the nearest valid one",
+            )
+        if taken != 1:
+            msg = f"{call.function}: interpolation of order {taken} is not read (order 1 only)"
+            raise interpolation.InterpolationError(msg)
+
+    def _pairs_of(self, name: str) -> tuple[np.ndarray, np.ndarray]:
+        """The x and y values of a $TABLE of one variable or a REAL array (2, n)."""
+        table = _named(self._tables, name)
+        if table is not None:
+            if len(table.variables) != 1:
+                msg = f"{name} is a $TABLE of {len(table.variables)} variables"
+                raise interpolation.InterpolationError(msg)
+            x, y = table.points[:, 0], table.points[:, 1]
+        else:
+            definition = _named(self._array_definitions, name)
+            if definition is None or definition.type == "CHARACTER" or definition.dims[:1] != (2,):
+                msg = f"{name} is neither a $TABLE of one variable nor a numeric array (2, n)"
+                raise interpolation.InterpolationError(msg)
+            rows = np.asarray(_named(self._arrays, name), dtype=np.float64)
+            rows = rows[~np.isnan(rows).any(axis=1)]
+            x, y = rows[:, 0], rows[:, 1]
+        if len(x) < 2 or bool(np.any(np.diff(x) <= 0.0)):
+            msg = f"{name}: two or more points with increasing x are needed"
+            raise interpolation.InterpolationError(msg)
+        return x, y
+
+    def _grid_of(self, name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The grid of a $TABLE of two variables (see ``interpolation.bilinear_grid``)."""
+        table = _named(self._tables, name)
+        if table is None or len(table.variables) != 2:
+            msg = f"{name} is not a $TABLE of two variables"
+            raise interpolation.InterpolationError(msg)
+        xs, ys, values = interpolation.bilinear_grid(table.points)
+        if len(xs) < 2 or len(ys) < 2:
+            msg = f"{name}: two or more values of each variable are needed"
+            raise interpolation.InterpolationError(msg)
+        return xs, ys, values
+
+    def _linear_table_of(self, name: str, x: np.ndarray, y: np.ndarray) -> str:
+        """The model's table of an array of one variable, added at its first call."""
+        table = self._linear_tables.get(name)
+        if table is None:
+            table = self._linear_tables[name] = self._add_table(name, x, y)
+        return table
+
+    def _bilinear_tables_of(
+        self, name: str, xs: np.ndarray, ys: np.ndarray, values: np.ndarray
+    ) -> list[tuple[str, str]]:
+        """The (values in x, hat in y) tables of a $TABLE of two variables, one per y."""
+        tables = self._bilinear_tables.get(name)
+        if tables is None:
+            tables = [
+                (
+                    self._add_table(f"{name}_G{j + 1}", xs, values[:, j]),
+                    self._add_table(f"{name}_W{j + 1}", ys, np.eye(len(ys))[j]),
+                )
+                for j in range(len(ys))
+            ]
+            self._bilinear_tables[name] = tables
+        return tables
+
+    def _add_table(self, base: str, x: np.ndarray, y: np.ndarray) -> str:
+        """Add a linear table, the end value outside its data, under a free name like ``base``."""
+        params = self._tmm.parameters
+        # Tables share the parameters' names, ignoring case.
+        taken = {str(n).upper() for n in params.data} | {
+            str(n).upper() for n in params.table_names()
+        }
+        name, suffix = base, 1
+        while name.upper() in taken:
+            suffix += 1
+            name = f"{base}_{suffix}"
+        table = pcc.tmm.LookupTable1D(
+            np.ascontiguousarray(x, dtype=np.float64),
+            np.ascontiguousarray(y, dtype=np.float64),
+            pcc.tmm.InterpolationMethod.LINEAR,
+            pcc.tmm.ExtrapolationMethod.CONSTANT,
+        )
+        try:
+            params.add_table(name, table)
+        except (ValueError, RuntimeError) as exc:
+            msg = f"table {name!r} not added ({exc})"
+            raise interpolation.InterpolationError(msg) from exc
+        return name
+
 
 # ---------------------------------------------------------- module helpers
+
+
+def _named[T](mapping: dict[str, T], name: str) -> T | None:
+    """``mapping[name]``, the name compared without case when it is not there as written."""
+    if name in mapping:
+        return mapping[name]
+    upper = name.upper()
+    return next((value for key, value in mapping.items() if key.upper() == upper), None)
 
 
 def _data_block_text(body: str) -> str:

@@ -1,0 +1,136 @@
+"""Interpolation calls of .d expressions become calls of the model's tables."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+import pycanha as pc
+from pycanha.io.esatan_reader import ESATANReader
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+TABS = 273.15
+_ARRAYS = (
+    "$ARRAYS\n$REAL\nCX(2, 2) = 0.0, 1.0, 100.0, 2.0;\n"
+    "KX(2, 2)[K, .] = 273.15, 1.0, 373.15, 2.0;\n"
+    "$TABLE\nHT(X)\n0.0, 10.0,\n100.0, 30.0;\n"
+    "H2(X, Y)\nY = 0.0, 10.0,\nX = 0.0, 1.0, 2.0,\nX = 100.0, 3.0, 6.0;\n"
+)
+_NODES = "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\nD2 = 'b', T = 40.0, C = 1.0;\n"
+
+
+def _read(tmp_path: Path, nodes: str, conductors: str) -> tuple[pc.ThermalModel, dict[str, int]]:
+    deck = tmp_path / "interp.d"
+    deck.write_text(
+        f"$MODEL INTERP\n{nodes}$CONDUCTORS\n{conductors}{_ARRAYS}$ENDMODEL INTERP\n",
+        encoding="utf-8",
+    )
+    tm = pc.ThermalModel("interp")
+    return tm, ESATANReader(tm).parse_analysis_file(deck).counts()
+
+
+def _gl(tm: pc.ThermalModel, n1: int, n2: int) -> float:
+    return float(tm.tmm.conductive_couplings.get_coupling_value(n1, n2))
+
+
+def _at(tm: pc.ThermalModel, **celsius: float) -> None:
+    """Set node temperatures (``t1=...``) in degC and evaluate the formulas again."""
+    for key, value in celsius.items():
+        tm.tmm.nodes.set_T(int(key[1:]), value + TABS)
+    tm.tmm.formulas.apply_formulas()
+
+
+def test_intrp1_follows_the_temperature(tmp_path: Path) -> None:
+    tm, counts = _read(tmp_path, _NODES, "GL(1, 2) = INTRP1(T1, CX, 1) * 0.5;\n")
+    assert _gl(tm, 1, 2) == pytest.approx(0.5 * 1.2)
+    _at(tm, t1=50.0)
+    assert _gl(tm, 1, 2) == pytest.approx(0.5 * 1.5)
+    # Outside the data, the nearest value.
+    _at(tm, t1=250.0)
+    assert _gl(tm, 1, 2) == pytest.approx(0.5 * 2.0)
+    _at(tm, t1=-30.0)
+    assert _gl(tm, 1, 2) == pytest.approx(0.5 * 1.0)
+    assert "DECK_FORMULA_NOT_BUILT" not in counts
+
+
+def test_a_kelvin_array_and_a_table_of_one_variable(tmp_path: Path) -> None:
+    tm, _counts = _read(
+        tmp_path, _NODES, "GL(1, 2) = INTRP1(T1, KX, 1);\nGR(1, 2) = INTRP1(T2, HT, 1);\n"
+    )
+    # KX is given in kelvin: 20 degC is a fifth of the way.
+    assert _gl(tm, 1, 2) == pytest.approx(1.2)
+    assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == pytest.approx(18.0)
+
+
+def test_nodfn1_capacitance_and_cndfn1_at_the_mean(tmp_path: Path) -> None:
+    nodes = (
+        "$NODES\nD1 = 'a', T = 20.0, C = NODFN1(T1, HT, 1) * 2.0;\nD2 = 'b', T = 40.0, C = 1.0;\n"
+    )
+    tm, _counts = _read(tmp_path, nodes, "GL(1, 2) = CNDFN1(T1, T2, CX, 1);\n")
+    assert tm.tmm.nodes.get_C(1) == pytest.approx(2.0 * 14.0)
+    assert _gl(tm, 1, 2) == pytest.approx(1.3)
+    _at(tm, t1=60.0, t2=80.0)
+    assert tm.tmm.nodes.get_C(1) == pytest.approx(2.0 * 22.0)
+    assert _gl(tm, 1, 2) == pytest.approx(1.7)
+
+
+def test_intrp2_is_bilinear_on_the_grid(tmp_path: Path) -> None:
+    tm, counts = _read(tmp_path, _NODES, "GL(1, 2) = INTRP2(T1, T2 - 35.0, H2, 1);\n")
+
+    def bilinear(x: float, y: float) -> float:
+        x, y = min(max(x, 0.0), 100.0), min(max(y, 0.0), 10.0)
+        low = 1.0 + (3.0 - 1.0) * x / 100.0
+        high = 2.0 + (6.0 - 2.0) * x / 100.0
+        return low + (high - low) * y / 10.0
+
+    # First argument on the first variable (X), the second on Y.
+    assert _gl(tm, 1, 2) == pytest.approx(bilinear(20.0, 5.0))
+    for t1, t2 in ((70.0, 42.5), (-10.0, 39.0), (120.0, 60.0), (55.0, 20.0)):
+        _at(tm, t1=t1, t2=t2)
+        assert _gl(tm, 1, 2) == pytest.approx(bilinear(t1, t2 - 35.0))
+    assert "DECK_FORMULA_NOT_BUILT" not in counts
+
+
+def test_a_literal_argument_without_exponent_is_flagged(tmp_path: Path) -> None:
+    tm, counts = _read(
+        tmp_path, _NODES, "GL(1, 2) = INTRP1(20.0, CX, 1);\nGR(1, 2) = INTRP1(20.0D0, CX, 1);\n"
+    )
+    assert counts["DECK_INTERPOLATION_ARGUMENT"] == 1
+    assert _gl(tm, 1, 2) == pytest.approx(1.2)
+    assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == pytest.approx(1.2)
+
+
+def test_an_order_out_of_range_is_taken_as_the_nearest(tmp_path: Path) -> None:
+    tm, counts = _read(tmp_path, _NODES, "GL(1, 2) = INTRP1(T1, CX, 3);\n")
+    assert counts["DECK_INTERPOLATION_ORDER"] == 1
+    assert _gl(tm, 1, 2) == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize(
+    "conductor",
+    [
+        "GL(1, 2) = INTRP1(T1, CX, 0);",
+        "GL(1, 2) = INTRP1(T1, NOPE, 1);",
+        "GL(1, 2) = INTRP1(T1, H2, 1);",
+        "GL(1, 2) = INTRP2(T1, T2, HT, 1);",
+        "GL(1, 2) = INTRP1(T1, CX);",
+    ],
+)
+def test_what_is_not_read_is_named(tmp_path: Path, conductor: str) -> None:
+    tm, counts = _read(tmp_path, _NODES, conductor + "\n")
+    assert counts["DECK_FORMULA_NOT_BUILT"] == 1
+    assert _gl(tm, 1, 2) == 0.0
+
+
+def test_one_table_for_every_call_of_an_array(tmp_path: Path) -> None:
+    tm, _counts = _read(
+        tmp_path,
+        _NODES,
+        "GL(1, 2) = INTRP1(T1, CX, 1);\nGR(1, 2) = INTRP1(T2, CX, 1) * 0.1;\n",
+    )
+    names = [name.upper() for name in tm.tmm.parameters.table_names()]
+    assert names.count("CX") == 1
+    assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == pytest.approx(0.14)
