@@ -109,15 +109,21 @@ def test_a_group_keeps_its_references(tmp_path: Path) -> None:
 
 
 def test_a_property_table_keeps_its_data(tmp_path: Path) -> None:
+    """A table over time is not read, so it stays a record with its data.
+
+    A table over the temperature is read and held for the bulks that take it
+    (test_erg_property_tables.py), so it is no record.
+    """
     _, report, deferred = read(
         tmp_path,
         "REAL K_data[4] = {100.0, 390.0, 300.0, 400.0};\n"
-        'PROPERTY A;\nA = DEFINE_PROPERTY(data = K_data, dependence = "TEMPERATURE");\n'
-        'PROPERTY B = DEFINE_PROPERTY(data = K_data, dependence = "TEMPERATURE");',
+        'PROPERTY A;\nA = DEFINE_PROPERTY(data = K_data, dependence = "TIME");\n'
+        'PROPERTY B = DEFINE_PROPERTY(data = K_data, dependence = "TIME");\n'
+        'PROPERTY C = DEFINE_PROPERTY(data = K_data, dependence = "TEMPERATURE");',
     )
     assert [p.name for p in deferred.property_tables] == ["A", "B"]
     assert deferred.property_tables[0].arguments["data"] == (100.0, 390.0, 300.0, 400.0)
-    assert deferred.property_tables[0].arguments["dependence"] == "TEMPERATURE"
+    assert deferred.property_tables[0].arguments["dependence"] == "TIME"
     assert "ERG_UNHANDLED_STATEMENT" not in report.codes()
 
 

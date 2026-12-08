@@ -61,11 +61,11 @@ def test_a_conductivity_table_is_taken_and_read_in_celsius(tmp_path: Path) -> No
     temperatures, values = model.gmm.temperature_tables["k_t"]
     assert temperatures == pytest.approx((233.15, 333.15))
     assert values == pytest.approx((100.0, 300.0))
-    assert not {"ERG_UNRESOLVED_VALUE", "ERG_UNKNOWN_BULK"} & diagnostics.codes()
-    # The table no bulk takes stays a record; the one taken is applied.
-    (unapplied,) = [d.message for d in diagnostics if d.code == "ERG_NOT_IMPLEMENTED"]
-    assert "c_t" in unapplied
-    assert "k_t" not in unapplied
+    # A table read is held; one no bulk takes has nothing to apply.
+    assert not {"ERG_UNRESOLVED_VALUE", "ERG_UNKNOWN_BULK", "ERG_NOT_IMPLEMENTED"} & (
+        diagnostics.codes()
+    )
+    assert set(model.gmm.temperature_tables) == {"k_t"}
     # At 10 degC the table gives 200: the link of two 0.2 x 0.1 cells of 2 mm.
     build_at(model, 10.0)
     gl = model.tmm.conductive_couplings.get_coupling_value(1, 2)

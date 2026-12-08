@@ -1725,21 +1725,15 @@ class _Builder:
                 continue
             setattr(material, attribute, table)
             holder[table] = self._language.tables[table]
-            # Taken by a bulk, the table is applied, no longer only a record.
-            self.deferred.property_tables = [
-                record for record in self.deferred.property_tables if record.name != table
-            ]
 
     def _property_table(self, name: str, call: ast.Call, line: int) -> None:
         """``DEFINE_PROPERTY(data, dependence = "TEMPERATURE")``: a table a bulk can take.
 
         The data are (temperature, value) pairs, row by row, the temperatures
-        in the model's unit (degrees Celsius), held here in kelvin.  The
-        definition stays a record until a bulk takes the table.
+        in the model's unit (degrees Celsius), held here in kelvin.  A table
+        read so is held for the bulks that take it (a use this reader cannot
+        apply is reported where it is); any other definition stays a record.
         """
-        self.deferred.add_call(
-            name, call.name, self._record_arguments(call), source=call.source, line=line
-        )
         args = self._arguments(call)
         data = args.raw("data")
         flat = _numbers(data) if isinstance(data, tuple) else []
@@ -1750,6 +1744,9 @@ class _Builder:
             or len(flat) % 2
             or any(later <= earlier for earlier, later in itertools.pairwise(temperatures))
         ):
+            self.deferred.add_call(
+                name, call.name, self._record_arguments(call), source=call.source, line=line
+            )
             return
         self._language.tables[name] = (tuple(t + _CELSIUS_TO_KELVIN for t in temperatures), values)
 
