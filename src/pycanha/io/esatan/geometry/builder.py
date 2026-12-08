@@ -896,11 +896,16 @@ class _Builder:
         elif function == "NON_GEOMETRIC_THERMAL_NODE":
             self._defer_construct(name, call, line)
             self._non_geometric_node(name, call, line)
-        elif function in UNSUPPORTED_CONSTRUCTS:
+        elif function in UNSUPPORTED_CONSTRUCTS or function.startswith("SOLID_"):
+            # A solid is meshed in volume, which has no representation here;
+            # read as a value it would vanish with only a note that it did.
+            reason = UNSUPPORTED_CONSTRUCTS.get(
+                function, "a solid is meshed in volume, which is not represented"
+            )
             self._skipped[name] = call.name
             self.diagnostics.unsupported(
                 "ERG_UNSUPPORTED_CONSTRUCT",
-                f"{call.name} ('{name}') was skipped: {UNSUPPORTED_CONSTRUCTS[function]}",
+                f"{call.name} ('{name}') was skipped: {reason}",
                 line=line,
             )
             self._defer_construct(name, call, line)
@@ -3022,6 +3027,15 @@ class _Builder:
     ) -> None:
         """ROTATE / TRANSLATE an object in place; *name* is the symbol assigned, if any."""
         target = call.args.get("object_name")
+        if isinstance(target, ast.Ref) and target.name in self._skipped:
+            # The object was refused where it was defined, and said so there.
+            self.diagnostics.info(
+                "ERG_SKIPPED_OPERAND",
+                f"{function} of '{target.name}', a {self._skipped[target.name]} that was "
+                "skipped, is not applied",
+                line=line,
+            )
+            return
         if not isinstance(target, ast.Ref) or target.name not in self.geometries:
             self.diagnostics.error(
                 "ERG_TRANSFORM_TARGET",

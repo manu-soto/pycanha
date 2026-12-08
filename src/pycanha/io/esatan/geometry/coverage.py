@@ -109,6 +109,12 @@ _INVENTORY: Mapping[str, _Entry] = {
     "SHELL_PIPE_BEND": _Entry("component", _PIPES),
     "SOLID_CYLINDER_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
     "SOLID_CONE_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
+    "SOLID_* (solid primitives)": _Entry(
+        "structure",
+        "a solid is meshed in volume, which is not represented: refused by name, and a sum or "
+        "a transformation that names it goes on without it",
+        status="unsupported",
+    ),
     "NON_GEOMETRIC_THERMAL_NODE": _Entry(
         "node",
         "kept beside the shapes and added by the conduction build; numbered automatically "
@@ -380,6 +386,7 @@ _PATTERNS: Mapping[str, str] = {
     # meant, so the box has to be found as the operand of one.
     "cut with a box": r"(?s)\b(\w+)\s*=\s*SHELL_(?:SCS_)?BOX\s*\(.*?-\s*\1\b",
     "ROTATE(clear = TRUE)": r"clear\s*=\s*TRUE",
+    "SOLID_* (solid primitives)": r"\bSOLID_(?!CYLINDER_PARAMS\b|CONE_PARAMS\b)\w+\s*\(",
     "moved copy (A = TRANSLATE / ROTATE of B)": (
         r"(?m)^\s*(\w+)\s*=\s*(?:TRANSLATE|ROTATE)\s*\(\s*object_name\s*=\s*(?!\1\b)\w"
     ),
