@@ -9,6 +9,10 @@ that each file sees what the earlier ones declared::
     hot = session.radiative_case("HOT")
     read_esatan_ere("cases.ere", session=session)
     run = session.analysis_case("HOT_RUN")
+
+or in one call, with the coverage of every file joined in one report::
+
+    case = load_case("model.erg", "cases.erk", "cases.ere", strict=True)
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from .analysis import AnalysisCaseSpec, CaseFile, CaseFiles, RecordedAction
 from .cavities import CavitySpec, FaceSelection, face_selection
 from .ere import read_esatan_ere
 from .erk import read_esatan_erk
+from .load import Case, CaseMissionError, CaseSelectionError, load_case
 from .session import CaseFileRead, ValueStore, WorkbenchSession, read_erg_session
 from .specs import (
     AccuracySpec,
@@ -32,9 +37,12 @@ __all__ = [
     "AnalysisCaseSpec",
     "AttributeValue",
     "CalculationRequest",
+    "Case",
     "CaseFile",
     "CaseFileRead",
     "CaseFiles",
+    "CaseMissionError",
+    "CaseSelectionError",
     "CavitySpec",
     "FaceSelection",
     "GeometrySelection",
@@ -44,6 +52,7 @@ __all__ = [
     "ValueStore",
     "WorkbenchSession",
     "face_selection",
+    "load_case",
     "read_erg_session",
     "read_esatan_ere",
     "read_esatan_erk",
