@@ -1,0 +1,260 @@
+"""What an analysis-case file defines, as frozen specifications.
+
+An analysis case is an object with attributes, as a radiative case is: its
+procedures set some of them over the defaults, later calls change only what
+they give, and one attribute can be set on its own (``ac.TITLE = "..."``).
+While a file is read each case is an :class:`AnalysisCaseState`, an attribute
+store with a version that every change moves on; the files it names are
+looked up when the read ends, and :meth:`AnalysisCaseState.spec` freezes it
+into an :class:`AnalysisCaseSpec`.
+
+What a file asks the source tool to *do* with a case -- run the analysis,
+write a template, copy a file -- is recorded as a :class:`RecordedAction`,
+never done.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+from ..lang.signatures import Reference
+from .specs import AttributeValue
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
+
+    from ..lang import ast
+    from ..lang.signatures import Bound
+
+__all__ = [
+    "ANALYSIS_DEFAULTS",
+    "CASE_TYPES",
+    "AnalysisCaseSpec",
+    "AnalysisCaseState",
+    "CaseFile",
+    "CaseFiles",
+    "RecordedAction",
+]
+
+#: The kinds of analysis case, in the spelling the language uses.
+CASE_TYPES = (
+    "No Radiative Case",
+    "Single Radiative Case",
+    "Chained Radiative Cases",
+    "Multiple Radiative Cases",
+    "Wavelength Dependent",
+)
+
+#: The defaults an analysis case starts from, by attribute key.  The case type
+#: has none: when it is not given it follows from the other attributes.
+ANALYSIS_DEFAULTS: Mapping[str, Bound] = MappingProxyType(
+    {
+        "TITLE": "",
+        "DESCRIPTION": "",
+        "SOLVER": "ESATAN",
+        "THERMAL_MODEL": "",
+        "INITIAL_CONDITION_TIME": 0.0,
+    }
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CaseFile:
+    """One file (or folder) an analysis case names, as written and as found."""
+
+    role: str
+    """What the case uses it for: ``template_file``, ``analysis_file``, ..."""
+    written: str
+    """The path as the case file writes it."""
+    path: Path | None
+    """Where it is, or where it would be; None when it cannot be placed."""
+    exists: bool
+    relocated: bool = False
+    """Found under another root than the one written (see the reader's *relocate_includes*)."""
+    source: str = ""
+    line: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class CaseFiles:
+    """The files of an analysis case, looked up when its file was read."""
+
+    working_directory: CaseFile | None
+    """None: not given, so the source tool's own folder for the case, which is not looked up."""
+    template: CaseFile | None
+    analysis: CaseFile | None
+    """The analysis file the source tool writes; it exists only once it has been generated."""
+    global_file: CaseFile | None = None
+    user_files: tuple[CaseFile, ...] = ()
+    link_libs: tuple[CaseFile, ...] = ()
+    fluid_property_lib: CaseFile | None = None
+    initial_condition: CaseFile | None = None
+    initial_condition_time: float = 0.0
+    deprecated: tuple[CaseFile, ...] = ()
+    """``elemuser_file``, ``usrlib_file``, ``usrnod_file``, when given."""
+
+    def missing_inputs(self) -> tuple[CaseFile, ...]:
+        """The files the case reads that are not found (the analysis file is an output)."""
+        inputs = [
+            self.template,
+            self.global_file,
+            *self.user_files,
+            *self.link_libs,
+            self.fluid_property_lib,
+            self.initial_condition,
+            *self.deprecated,
+        ]
+        return tuple(item for item in inputs if item is not None and not item.exists)
+
+
+@dataclass(frozen=True, kw_only=True)
+class RecordedAction:
+    """A procedure that asks the source tool to do something, recorded and not done."""
+
+    procedure: str
+    arguments: Mapping[str, Bound]
+    """By parameter name, as bound; the analysis case and status variable left out."""
+    analysis_case: str | None
+    version: int = 0
+    """The analysis case's attribute version when it was asked for."""
+    source: str = ""
+    line: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class AnalysisCaseSpec:
+    """An analysis case as its files left it."""
+
+    name: str
+    title: str
+    description: str
+    solver: str
+    case_type: str
+    """One of :data:`CASE_TYPES`."""
+    case_type_given: bool
+    """False when the type followed from the other attributes."""
+    radiative_cases: tuple[str, ...]
+    """The radiative case, or the radiative cases, whose results the case uses."""
+    cycles: tuple[int, ...]
+    end_point_results: tuple[bool, ...]
+    waveband_limits: tuple[float, ...]
+    thermal_model: str
+    files: CaseFiles
+    attributes: Mapping[str, AttributeValue]
+    """Every attribute, given or defaulted, by key (``TITLE``, ``TEMPLATE_FILE``)."""
+    actions: tuple[RecordedAction, ...]
+    source: str = ""
+    line: int = 0
+
+
+@dataclass
+class AnalysisCaseState:
+    """An analysis case while its files are read: an attribute store over the defaults."""
+
+    name: str
+    source: str = ""
+    line: int = 0
+    attributes: dict[str, AttributeValue] = field(default_factory=dict)
+    version: int = 0
+    """Moves on with every attribute set."""
+    actions: list[RecordedAction] = field(default_factory=list)
+    files: CaseFiles | None = None
+    """Set when a file that defines or changes the case has been read."""
+
+    def set(self, key: str, value: Bound, *, expr: ast.Expr | None, source: str, line: int) -> None:
+        """Set one attribute, as given in the file."""
+        self.attributes[key] = AttributeValue(value=value, expr=expr, source=source, line=line)
+        self.version += 1
+
+    def get(self, key: str) -> AttributeValue | None:
+        """An attribute as given, else its default; None when it has neither."""
+        given = self.attributes.get(key)
+        if given is not None:
+            return given
+        default = ANALYSIS_DEFAULTS.get(key)
+        return None if default is None else AttributeValue(value=default, defaulted=True)
+
+    def value(self, key: str) -> Bound | None:
+        """The value of one attribute, given or defaulted; None when it has neither."""
+        found = self.get(key)
+        return None if found is None else found.value
+
+    def record(self, action: RecordedAction) -> None:
+        """Record what the file asks to be done with the case."""
+        self.actions.append(action)
+
+    def case_type(self) -> tuple[str, bool]:
+        """The case type, and whether it was given rather than worked out.
+
+        When it is not given it follows from what is: a waveband array makes a
+        wavelength-dependent case, cycles a chained one, a list of radiative
+        cases a multiple one, one radiative case a single one, none a case
+        without radiative results.
+        """
+        given = self.value("ANALYSIS_CASE_TYPE")
+        if isinstance(given, str):
+            return given, True
+        if self.get("RADIATIVE_CASES") is not None:
+            if self.get("WAVEBANDARRAY") is not None:
+                return "Wavelength Dependent", False
+            if self.get("CYCLES") is not None:
+                return "Chained Radiative Cases", False
+            return "Multiple Radiative Cases", False
+        if self.get("RADIATIVE_CASE") is not None:
+            return "Single Radiative Case", False
+        return "No Radiative Case", False
+
+    def radiative_case_names(self) -> tuple[str, ...]:
+        """The radiative cases the case's type uses, by name, in the order given."""
+        case_type, _ = self.case_type()
+        if case_type == "No Radiative Case":
+            return ()
+        if case_type == "Single Radiative Case":
+            single = self.value("RADIATIVE_CASE")
+            return (single.name,) if isinstance(single, Reference) else ()
+        listed = self.value("RADIATIVE_CASES")
+        items = listed if isinstance(listed, tuple) else ()
+        return tuple(item.name for item in items if isinstance(item, Reference))
+
+    def spec(self) -> AnalysisCaseSpec:
+        """The case frozen as it stands."""
+        keys = set(ANALYSIS_DEFAULTS) | set(self.attributes)
+        attributes = {key: found for key in sorted(keys) if (found := self.get(key)) is not None}
+        case_type, given = self.case_type()
+        files = self.files or CaseFiles(working_directory=None, template=None, analysis=None)
+        return AnalysisCaseSpec(
+            name=self.name,
+            title=str(self.value("TITLE")),
+            description=str(self.value("DESCRIPTION")),
+            solver=str(self.value("SOLVER")),
+            case_type=case_type,
+            case_type_given=given,
+            radiative_cases=self.radiative_case_names(),
+            cycles=_ints(self.value("CYCLES")),
+            end_point_results=_bools(self.value("END_POINT_RESULTS")),
+            waveband_limits=_floats(self.value("WAVEBANDARRAY")),
+            thermal_model=str(self.value("THERMAL_MODEL")),
+            files=files,
+            attributes=MappingProxyType(attributes),
+            actions=tuple(self.actions),
+            source=self.source,
+            line=self.line,
+        )
+
+
+def _ints(value: Bound | None) -> tuple[int, ...]:
+    items = value if isinstance(value, tuple) else ()
+    return tuple(item for item in items if isinstance(item, int) and not isinstance(item, bool))
+
+
+def _bools(value: Bound | None) -> tuple[bool, ...]:
+    items = value if isinstance(value, tuple) else ()
+    return tuple(item for item in items if isinstance(item, bool))
+
+
+def _floats(value: Bound | None) -> tuple[float, ...]:
+    items = value if isinstance(value, tuple) else ()
+    return tuple(float(item) for item in items if isinstance(item, float))

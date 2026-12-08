@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from ..geometry.deferred import Deferred
     from ..lang.evaluate import Value
+    from .analysis import AnalysisCaseSpec, AnalysisCaseState, RecordedAction
     from .cavities import CavitySpec
     from .specs import PropertySpec, RadiativeCaseSpec, RadiativeCaseState
 
@@ -223,6 +224,12 @@ class WorkbenchSession:
     opticals: dict[str, object] = field(default_factory=dict)
     """The geometry's optical materials, by name, as its faces hold them."""
 
+    analysis_cases: dict[str, AnalysisCaseState] = field(default_factory=dict)
+    """The analysis cases declared, by name, as their files left them."""
+
+    actions: list[RecordedAction] = field(default_factory=list)
+    """File operations the case files asked for (copy, delete), recorded and not done."""
+
     def select_property_environment(self, prop_env: str) -> tuple[str, ...]:
         """Give every optical the row of *prop_env*, or its default row; no second read.
 
@@ -245,6 +252,10 @@ class WorkbenchSession:
     def radiative_case(self, name: str) -> RadiativeCaseSpec:
         """The radiative case *name*, frozen; raises :class:`KeyError` when there is none."""
         return self.radiative_cases[name].spec()
+
+    def analysis_case(self, name: str) -> AnalysisCaseSpec:
+        """The analysis case *name*, frozen; raises :class:`KeyError` when there is none."""
+        return self.analysis_cases[name].spec()
 
     def kind_of(self, name: str) -> str | None:
         """The kind *name* was declared as; None when nothing declared it."""
