@@ -20,11 +20,13 @@ No intermediate array holds more than about 4 million numbers.
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from scipy.sparse import csr_matrix
 
 from .eclipse import cap_overlap_rad
 
@@ -32,7 +34,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from numpy.typing import NDArray
-    from scipy.sparse import csr_matrix
 
 #: Numbers in the largest intermediate array.
 _BLOCK = 1 << 22
@@ -272,12 +273,12 @@ def fold(
     """Infrared and albedo absorbed per position and node, ``(positions, nodes)`` each.
 
     ``ir_flux`` is the planet's emitted flux [W/m^2]; ``albedo_flux[k]`` the albedo times
-    the solar constant at position ``k``. A band whose map is ``None`` is not computed.
+    the solar constant at position ``k``. A band whose map is ``None`` is not computed;
+    each band has the rows of its own map.
     """
     n = centre.shape[0]
-    nodes = next(m.shape[0] for m in (infrared, solar) if m is not None)
-    q_ir = None if infrared is None else np.zeros((n, nodes))
-    q_alb = None if solar is None else np.zeros((n, nodes))
+    q_ir = None if infrared is None else np.zeros((n, infrared.shape[0]))
+    q_alb = None if solar is None else np.zeros((n, solar.shape[0]))
     lay = _layout(g)
     width = max(1, min(256, _BLOCK // g.n_bins))
     m_ir, m_sol = infrared, solar
@@ -313,12 +314,39 @@ def fold(
 
 type Fold = Callable[..., tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]]
 
+#: The largest index of the engine's 32-bit sparse indices.
+_ENGINE_INDEX = np.iinfo(np.int32).max
 
+
+def _engine_map(m: csr_matrix | None) -> csr_matrix | Literal[False] | None:
+    """A map as the engine reads it in place.
+
+    A csr_matrix of float64 values and 32-bit indices: the map itself when it is one,
+    else a copy; ``False`` when it is too large for 32-bit indices.
+    """
+    if m is None:
+        return None
+    if m.nnz > _ENGINE_INDEX or max(m.shape) > _ENGINE_INDEX:
+        return False
+    out = m if type(m) is csr_matrix else csr_matrix(m)
+    if out.dtype != np.float64:
+        out = out.astype(np.float64)
+    if out.indices.dtype != np.int32 or out.indptr.dtype != np.int32:
+        out = out.copy() if out is m else out
+        out.indices = out.indices.astype(np.int32)
+        out.indptr = out.indptr.astype(np.int32)
+    return out
+
+
+@functools.cache
 def engine_fold() -> Fold | None:
     """The radiative engine's compiled fold, with :func:`fold`'s arguments, or ``None``.
 
     ``fold_distant_sphere`` of pycanha-core does the same arithmetic in C++, on
-    all the cores; the result equals :func:`fold`'s to round-off.
+    all the cores; the result equals :func:`fold`'s to round-off. The engine reads
+    the maps in place and the loads are scaled in the engine's own result arrays,
+    so the fold needs no more memory than :func:`fold` beyond the engine's
+    column-major copy of the maps.
     """
     from pycanha import radiative  # noqa: PLC0415 - the engine is loaded on first use
 
@@ -338,6 +366,18 @@ def engine_fold() -> Fold | None:
         ir_flux: float,
         albedo_flux: NDArray[np.float64],
     ) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+        maps = [_engine_map(m) for m in (infrared, solar)]
+        if any(m is False for m in maps):
+            return fold(
+                g,
+                centre=centre,
+                sun_body=sun_body,
+                radius=radius,
+                infrared=infrared,
+                solar=solar,
+                ir_flux=ir_flux,
+                albedo_flux=albedo_flux,
+            )
         # positions that see the planet from the same body-frame place share a view
         _, first, group = np.unique(
             np.round(centre, 3), axis=0, return_index=True, return_inverse=True
@@ -353,11 +393,16 @@ def engine_fold() -> Fold | None:
             np.ascontiguousarray(centre[first[group.reshape(-1)]], dtype=np.float64),
             np.ascontiguousarray(sun_body, dtype=np.float64),
             float(radius),
-            infrared,
-            solar,
+            *maps,
         )
-        q_ir = None if infrared is None else ir_flux * np.array(result.emitted)
-        q_alb = None if solar is None else np.array(result.reflected) * albedo_flux[:, None]
+        # views of the engine's result, scaled in place: no copy of the loads
+        q_ir = q_alb = None
+        if infrared is not None:
+            q_ir = np.asarray(result.emitted)
+            q_ir *= ir_flux
+        if solar is not None:
+            q_alb = np.asarray(result.reflected)
+            q_alb *= albedo_flux[:, None]
         return q_ir, q_alb
 
     return run

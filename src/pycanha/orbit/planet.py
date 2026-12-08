@@ -752,6 +752,8 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
     The result is exact for a map whose response is uniform within each bin;
     otherwise the error is of the order of the response's variation across
     the bins the limb or the terminator crosses.
+
+    Raises ValueError when a position is not finite or not outside the planet.
     """
     if chunk < 1:
         msg = f"chunk must be at least 1, got {chunk}"
@@ -760,13 +762,16 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
     temperature, albedo = planet.ir_temperature, planet.albedo
     need_ir = maps.infrared is not None and not _is_zero(temperature)
     need_alb = maps.solar is not None and not _is_zero(albedo)
-    q_ir = np.zeros((len(timeline), maps.nodes.size)) if need_ir else None
-    q_alb = np.zeros((len(timeline), maps.nodes.size)) if need_alb else None
-    if q_ir is None and q_alb is None:
+    if not need_ir and not need_alb:
         return PlanetLoads(infrared=None, albedo=None)
     centre = timeline.planet_centre_body
+    if not np.all(np.isfinite(centre)) or np.any(np.linalg.norm(centre, axis=1) <= planet.radius):
+        msg = "every position must be finite and outside the planet"
+        raise ValueError(msg)
     sun_body = timeline.to_body(unit(timeline.sun_position))
     emitted = timeline.stefan_boltzmann * planet.ir_emissivity
+    q_ir: NDArray[np.float64] | None
+    q_alb: NDArray[np.float64] | None
     if not isinstance(temperature, SurfaceMap) and not isinstance(albedo, SurfaceMap):
         fold_here = engine_fold() or fold
         q_ir, q_alb = fold_here(
@@ -780,6 +785,8 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
             albedo_flux=float(albedo) * np.asarray(timeline.solar_constant),
         )
     else:
+        q_ir = np.zeros((len(timeline), maps.nodes.size)) if need_ir else None
+        q_alb = np.zeros((len(timeline), maps.nodes.size)) if need_alb else None
         _fold_by_view(timeline, maps, chunk, centre, sun_body, emitted, q_ir, q_alb)
     return PlanetLoads(
         infrared=None if q_ir is None else NodeLoads._own(timeline.time, maps.nodes, q_ir),

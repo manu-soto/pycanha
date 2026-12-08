@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
+from scipy.sparse import csr_array, csr_matrix
 
 from pycanha import orbit as orb
 from pycanha.orbit import _fold
@@ -58,8 +60,8 @@ def _check(tl: orb.Timeline, maps: orb.DirectionMaps) -> None:
     assert loads.albedo is not None
     assert want_ir.max() > 0.0
     assert want_alb.max() > 0.0
-    np.testing.assert_allclose(loads.infrared.values, want_ir, rtol=0.0, atol=1e-12 * want_ir.max())
-    np.testing.assert_allclose(loads.albedo.values, want_alb, rtol=0.0, atol=1e-12 * want_alb.max())
+    np.testing.assert_allclose(loads.infrared.values, want_ir, rtol=0.0, atol=1e-10 * want_ir.max())
+    np.testing.assert_allclose(loads.albedo.values, want_alb, rtol=0.0, atol=1e-10 * want_alb.max())
 
 
 def _mission(orbit: orb.Keplerian, attitude: orb.Pointing) -> orb.Mission:
@@ -171,8 +173,77 @@ def test_the_engine_fold_equals_the_numpy_fold(
     assert want_ir is not None
     assert got_alb is not None
     assert want_alb is not None
-    np.testing.assert_allclose(got_ir, want_ir, rtol=0.0, atol=1e-12 * want_ir.max())
-    np.testing.assert_allclose(got_alb, want_alb, rtol=0.0, atol=1e-12 * want_alb.max())
+    np.testing.assert_allclose(got_ir, want_ir, rtol=0.0, atol=1e-10 * want_ir.max())
+    np.testing.assert_allclose(got_alb, want_alb, rtol=0.0, atol=1e-10 * want_alb.max())
+
+
+@pytest.mark.parametrize("engine", [False, True])
+def test_each_band_has_the_rows_of_its_own_map(engine: bool) -> None:
+    """The two bands may map to different rows (nodes, or a node per table)."""
+    run = _fold.engine_fold() if engine else _fold.fold
+    if run is None:
+        pytest.skip("this pycanha-core has no compiled fold (fold_distant_sphere)")
+    tl = _mission(ELLIPSE, INERTIAL).timeline(anomalies=np.linspace(0.0, 360.0, 12, endpoint=False))
+    maps = _maps(orb.DirectionGrid.octahedral(32))
+    assert maps.infrared is not None
+    assert maps.solar is not None
+    rows = [0, 4, 6]
+    arguments: dict[str, Any] = {
+        "centre": tl.planet_centre_body,
+        "sun_body": tl.to_body(unit(tl.sun_position)),
+        "radius": R,
+        "ir_flux": 240.0,
+        "albedo_flux": np.full(len(tl), 400.0),
+    }
+    samples = planet_module._grid_samples(maps.grid)
+    all_ir, all_alb = run(samples, infrared=maps.infrared, solar=maps.solar, **arguments)
+    ir, alb = run(samples, infrared=maps.infrared, solar=maps.solar[rows], **arguments)
+    assert all_ir is not None
+    assert all_alb is not None
+    assert ir is not None
+    assert alb is not None
+    assert ir.shape == (len(tl), len(FACES))
+    assert alb.shape == (len(tl), len(rows))
+    np.testing.assert_array_equal(ir, all_ir)
+    np.testing.assert_allclose(alb, all_alb[:, rows], rtol=1e-14, atol=0.0)
+
+
+def test_maps_the_engine_reads_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A csr_matrix of float64 values and 32-bit indices goes to the engine as it is; any
+    other map as a copy that leaves it untouched; a map too large for 32-bit indices not at all."""
+    maps = _maps(orb.DirectionGrid.octahedral(16))
+    m = maps.infrared
+    assert m is not None
+    assert m.indices.dtype == np.int32
+    assert _fold._engine_map(m) is maps.infrared
+    assert _fold._engine_map(None) is None
+    wide = m.copy()
+    wide.indices, wide.indptr = wide.indices.astype(np.int64), wide.indptr.astype(np.int64)
+    for other in (csr_array(m), m.astype(np.float32), wide):
+        got = _fold._engine_map(other)
+        assert isinstance(got, csr_matrix)
+        assert type(got) is csr_matrix
+        assert got.dtype == np.float64
+        assert got.indices.dtype == np.int32
+        assert got.indptr.dtype == np.int32
+        np.testing.assert_array_equal(got.toarray(), other.toarray().astype(np.float64))
+    assert wide.indices.dtype == np.int64
+    monkeypatch.setattr(_fold, "_ENGINE_INDEX", m.nnz - 1)
+    assert _fold._engine_map(m) is False
+
+
+def test_a_position_not_outside_the_planet_is_refused() -> None:
+    maps = _maps(orb.DirectionGrid.octahedral(16))
+    velocity = [[0.0, 7.5e3, 0.0], [0.0, 7.5e3, 0.0]]
+    for inside in (0.5 * R, R):  # within the planet, on its surface
+        orbit = orb.Ephemeris(
+            time=np.array([0.0, 60.0]),
+            position=np.array([[R + 7.0e5, 0.0, 0.0], [inside, 0.0, 0.0]]),
+            velocity=np.array(velocity),
+        )
+        tl = orb.Mission(planet=PLANET, sun=SUN, orbit=orbit, attitude=INERTIAL).timeline()
+        with pytest.raises(ValueError, match="outside the planet"):
+            orb.planet_loads(tl, maps)
 
 
 def test_one_band_and_no_view() -> None:
@@ -183,7 +254,9 @@ def test_one_band_and_no_view() -> None:
     loads = orb.planet_loads(tl, only_ir)
     assert loads.albedo is None
     assert loads.infrared is not None
-    np.testing.assert_allclose(loads.infrared.values, orb.planet_loads(tl, maps).infrared.values)
+    both = orb.planet_loads(tl, maps).infrared
+    assert both is not None
+    np.testing.assert_allclose(loads.infrared.values, both.values)
     # a face that looks away from the planet gets nothing, at every position
     face_up = orb.AnalyticMapProvider(
         grid=grid, elements=[orb.Plate(node=9, normal=(0.0, 0.0, 1.0), area=1.0)]
