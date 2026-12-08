@@ -17,15 +17,16 @@ from typing import TYPE_CHECKING
 
 from pycanha.io.coverage import COLUMNS, Effect, Status
 from pycanha.io.esatan.cases import WorkbenchSession, read_esatan_ere, read_esatan_erk
-from pycanha.io.esatan.cases.ere import ANALYSIS_ATTRIBUTES, LATER_PROCEDURES, PROCEDURES
+from pycanha.io.esatan.cases.ere import ANALYSIS_ATTRIBUTES, PROCEDURES
 from pycanha.io.esatan.cases.ere_coverage import HAND_OPTIONS, ere_rows, ere_table
+from pycanha.io.esatan.cases.selections import CONDITION_PROCEDURES
 from pycanha.io.esatan.lang.signatures import CODES as BINDING_CODES
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 #: The reader's modules, and the language modules whose codes take its prefix.
-_READER_MODULES = ("executor.py", "ere.py")
+_READER_MODULES = ("executor.py", "ere.py", "selections.py")
 _PREFIXED_MODULES = ("interpreter.py",)
 
 #: Codes of the property handler the analysis-case reader shares with the
@@ -78,8 +79,8 @@ def test_every_attribute_and_named_procedure_has_a_row() -> None:
     for name in ANALYSIS_ATTRIBUTES:
         assert ("ere", f"attribute {name}") in table
         assert ("ere", f"read {name}") in table
-    for name in LATER_PROCEDURES:
-        assert table.row("ere", name).status is Status.REFUSED
+    for name in CONDITION_PROCEDURES:
+        assert table.row("ere", name).status is Status.RECORDED
 
 
 def test_every_code_the_reader_gives_has_a_row_and_no_row_names_another() -> None:
@@ -104,7 +105,7 @@ def test_a_construct_that_loses_something_states_its_consequence() -> None:
 
 _EVERY_CONSTRUCT = """BEGIN_MODEL M
 INTEGER err = 0, i = 0;
-REAL d[2, 2] = {0.0, 1.0, 10.0, 2.0}, v[2];
+REAL d[2, 2] = {0.0, 1.0, 10.0, 2.0}, v[2], q = 2.0;
 LOGICAL flag = TRUE;
 STRING name = "x";
 POINT up = [0.0, 0.0, 1.0];
@@ -121,6 +122,20 @@ DEFINE_ANALYSIS_CASE(analysis_case = A, title = "a", description = "b", solver =
     initial_condition_time = 10.0);
 A.TITLE = "c";
 name = A.TITLE;
+B = HEAT_LOAD_PER_FACE(reference = "S", value = p, scope = "in eclipse",
+    heater_control_method = "Thermostat", thermostat_ref = "S", on_temperature = 1.0,
+    off_temperature = 2.0, mode_steady_state = "Set-Point", error_code = err);
+B.VALUE = 12.0;
+O = DEFINE_CAPACITANCE_OVERRIDE(element_list = {"S", "T"}, distribution = "by factors",
+    factors = {0.5, 0.5}, value = 5.0);
+CAPACITANCE_OVERRIDE O2 = DEFINE_CAPACITANCE_OVERRIDE(element_list = {"S"},
+    distribution = "volume weighted", value = 5.0);
+SET_BOUNDARY_CONDITION(boundary_condition = B, applies = flag, analysis_case = A);
+SET_CAPACITANCE_OVERRIDE(analysis_case = A, capacitance_override = O, applies = TRUE);
+SET_HF_MULTIPLIER(analysis_case = A, reference = "S", hf_types = "S", value = 1.1);
+UNSET_HF_MULTIPLIERS(analysis_case = A);
+SET_REAL_PARAMETER_VALUE(analysis_case = A, variable = q, value = 3.0, dynamic = TRUE);
+UNSET_REAL_PARAMETER_VALUE(analysis_case = A, variable = "q");
 FOR (i = 1; i <= 2; i = i + 1)
     v[i] = 1.0;
 END_FOR

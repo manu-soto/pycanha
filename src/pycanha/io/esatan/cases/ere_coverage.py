@@ -26,10 +26,10 @@ from .ere import (
     ANALYSIS_ATTRIBUTES,
     FILE_PROCEDURES,
     HF_TYPES,
-    LATER_PROCEDURES,
     PROCEDURES,
     RUN_OPTIONS,
 )
+from .selections import CONDITION_PROCEDURES, HEAT_LOADS
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -50,6 +50,7 @@ HAND_OPTIONS: Mapping[str, tuple[str, ...]] = {
     "RUN_ANALYSIS(options)": RUN_OPTIONS,
     "GENERATE_ANALYSIS_FILE(hf_type)": HF_TYPES,
     "GENERATE_ANALYSIS_FILE(acd_file_contents)": ACD_CONTENTS,
+    "SET_HF_MULTIPLIER(hf_types)": HF_TYPES,
 }
 
 
@@ -242,7 +243,51 @@ _PROCEDURE_ROWS: dict[str, CoverageRow] = {
         )
         for name in FILE_PROCEDURES
     },
+    **{
+        name: _row(
+            "procedure",
+            name,
+            _RECORDED,
+            note="kept with its arguments for the cases that select it; applied when a "
+            "thermal model is built",
+        )
+        for name in CONDITION_PROCEDURES
+    },
 }
+
+#: Arguments of the definitions and selections that need a word.
+_SELECTION_NOTES: dict[str, CoverageRow] = {
+    row.construct: row
+    for row in (
+        *(
+            _row("argument", f"{name}(error_code)", note=_STATUS_NOTE)
+            for name in ("TEMPERATURE", "INITIAL_TEMPERATURE", *HEAT_LOADS)
+        ),
+        *(
+            _row("argument", f"{name}(thermostat_type)", note="deprecated; kept")
+            for name in HEAT_LOADS
+        ),
+        _row(
+            "argument",
+            "SET_BOUNDARY_CONDITION(radiative_case)",
+            _REFUSED,
+            "ERE_DIRECTED_EMISSION",
+            effect=_RESULTS,
+            consequence="directed emission is not read",
+        ),
+        _row(
+            "argument",
+            "SET_REAL_PARAMETER_VALUE(dynamic)",
+            note="recorded; whether the solution may change it is the solver's concern",
+        ),
+        _row(
+            "argument",
+            "SET_INTEGER_PARAMETER_VALUE(dynamic)",
+            note="recorded; whether the solution may change it is the solver's concern",
+        ),
+    )
+}
+_OVERRIDES.update(_SELECTION_NOTES)
 
 
 #: Rows written by hand: statements, attributes, refusals and diagnostics.
@@ -614,18 +659,81 @@ _STATEMENTS = (
         consequence="kept as a table; how the source tool writes a step-wise one is not "
         "established (a cyclic one is a table over its own period, as written)",
     ),
-    # -- procedures not read, and their failures
-    *(
-        _row(
-            "procedure",
-            name,
-            _REFUSED,
-            "ERE_PROCEDURE_NOT_READ",
-            effect=_RESULTS,
-            consequence=consequence,
-        )
-        for name, consequence in LATER_PROCEDURES.items()
+    # -- definitions a case selects, and the selections
+    _row(
+        "selection",
+        "BOUNDARY_CONDITION defined in its declaration",
+        note="as an assignment after the declaration",
     ),
+    _row(
+        "selection",
+        "CAPACITANCE_OVERRIDE defined in its declaration",
+        note="as an assignment after the declaration",
+    ),
+    _row("selection", "attribute VALUE of a condition", note="the definition's value replaced"),
+    _row(
+        "selection",
+        "definition not given to its kind",
+        _REFUSED,
+        "ERE_CONDITION_TARGET",
+        effect=_RESULTS,
+        consequence="the definition is not kept",
+    ),
+    _row(
+        "selection",
+        "thermostat without its arguments",
+        _REFUSED,
+        "ERE_THERMOSTAT_ARGUMENTS",
+        effect=_RESULTS,
+        consequence="the heat load is not kept",
+    ),
+    _row(
+        "selection",
+        "override by factors without one factor per element",
+        _REFUSED,
+        "ERE_OVERRIDE_FACTORS",
+        effect=_RESULTS,
+        consequence="the override is not kept",
+    ),
+    _row(
+        "selection",
+        "override factors unused or not adding up to one",
+        _APPROXIMATED,
+        "ERE_OVERRIDE_FACTORS_KEPT",
+        note="kept as given",
+    ),
+    _row(
+        "selection",
+        "selection without one case",
+        _REFUSED,
+        "ERE_SELECTION_TARGET",
+        effect=_RESULTS,
+        consequence="nothing is selected, or it is read for the analysis case",
+    ),
+    _row(
+        "selection",
+        "selected definition never defined",
+        _REFUSED,
+        "ERE_SELECTION_UNDEFINED",
+        effect=_RESULTS,
+        consequence="the case has nothing to apply",
+    ),
+    _row(
+        "selection",
+        "case value for a vector or a matrix",
+        _REFUSED,
+        "ERE_PARAMETER_VARIABLE",
+        effect=_RESULTS,
+        consequence="the variable keeps its model value in the case",
+    ),
+    _row(
+        "selection",
+        "case value taken back that was never given",
+        _REFUSED,
+        "ERE_PARAMETER_NOT_SET",
+        note="nothing changes",
+    ),
+    # -- procedures not read, and their failures
     _row(
         "procedure",
         "legacy thermal-model procedure",

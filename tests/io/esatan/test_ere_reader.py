@@ -302,7 +302,7 @@ def test_moved_files_are_found_under_the_case_file_when_asked(tmp_path: Path) ->
     assert "ERE_FILE_RELOCATED" in moved.diagnostics.codes()
 
 
-def test_the_procedures_read_later_are_named(tmp_path: Path) -> None:
+def test_legacy_and_fluid_procedures_are_named(tmp_path: Path) -> None:
     result = read(
         tmp_path,
         "ANALYSIS_CASE A;\nDEFINE_ANALYSIS_CASE(analysis_case = A, radiative_case = HOT);\n"
@@ -310,7 +310,6 @@ def test_the_procedures_read_later_are_named(tmp_path: Path) -> None:
         'RUN_ESATAN(x = 1);\nPRESSURE(reference = "p", value = 1.0);\n',
     )
     codes = [d.code for d in result.diagnostics.items]
-    assert "ERE_PROCEDURE_NOT_READ" in codes
     assert "ERE_LEGACY_PROCEDURE" in codes
     assert "ERE_FLUID_CONDITION" in codes
 

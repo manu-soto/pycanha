@@ -36,14 +36,20 @@ __all__ = [
     "ANALYSIS_DEFAULTS",
     "CASE_TYPES",
     "GENERATION_DEFAULTS",
+    "HF_TYPES",
+    "SELECTION_DEFAULTS",
     "AnalysisCaseSpec",
     "AnalysisCaseState",
     "CaseFile",
     "CaseFiles",
+    "ConditionRecord",
     "EnvironmentTable",
     "GenerationOptions",
     "GenerationRequest",
+    "HfMultiplier",
+    "ParameterValue",
     "RecordedAction",
+    "Selections",
 ]
 
 #: The kinds of analysis case, in the spelling the language uses.
@@ -98,6 +104,21 @@ GENERATION_DEFAULTS: Mapping[str, Bound] = MappingProxyType(
 
 #: ``TABS`` of a model whose temperatures are in degrees Celsius (the default).
 _CELSIUS_TABS = 273.15
+
+#: The heat-flux types, in the spelling the language uses.
+HF_TYPES = ("S,A,P", "S+A+P", "S+A,P", "S+A", "S", "A", "P", "E")
+
+#: The kinds of definition an analysis case selects, and whether each applies
+#: to a case that says nothing about it: boundary conditions and capacitance
+#: overrides only when selected, contact zones and user conductors unless excluded.
+SELECTION_DEFAULTS: Mapping[str, bool] = MappingProxyType(
+    {
+        "BOUNDARY_CONDITION": False,
+        "CAPACITANCE_OVERRIDE": False,
+        "CONTACT_ZONE": True,
+        "CONDUCTOR": True,
+    }
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -238,6 +259,83 @@ class GenerationOptions:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ConditionRecord:
+    """A definition an analysis case may select: a boundary condition, an override, ...
+
+    Kept with its arguments as bound; not applied here.
+    """
+
+    name: str
+    kind: str
+    """``BOUNDARY_CONDITION``, ``CAPACITANCE_OVERRIDE``, ``CONTACT_ZONE`` or ``CONDUCTOR``."""
+    function: str
+    """The procedure that defined it (``TEMPERATURE``, ``DEFINE_CAPACITANCE_OVERRIDE``, ...)."""
+    arguments: Mapping[str, Bound]
+    origin: str
+    """``geometry`` when the geometry file defined it, ``case`` when a case file did."""
+    source: str = ""
+    line: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class HfMultiplier:
+    """``SET_HF_MULTIPLIER``: a factor on some heat-flux types over a reference."""
+
+    reference: str
+    hf_types: str
+    value: float
+    source: str = ""
+    line: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class ParameterValue:
+    """``SET_REAL_PARAMETER_VALUE`` / ``SET_INTEGER_PARAMETER_VALUE``: a variable's case value."""
+
+    variable: str
+    kind: str
+    """``REAL`` or ``INTEGER``."""
+    value: float | int
+    dynamic: bool = False
+    """The solution may change it (user logic, a parameter case)."""
+    source: str = ""
+    line: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class Selections:
+    """What an analysis case takes of the definitions the model holds.
+
+    Boundary conditions and capacitance overrides apply only when the case
+    selects them; contact zones and user conductors apply unless it excludes
+    them (:data:`SELECTION_DEFAULTS`).
+    """
+
+    boundary_conditions: tuple[str, ...] = ()
+    """Selected, in the order they were selected."""
+    capacitance_overrides: tuple[str, ...] = ()
+    contact_zones_excluded: tuple[str, ...] = ()
+    user_conductors_excluded: tuple[str, ...] = ()
+    hf_multipliers: tuple[HfMultiplier, ...] = ()
+    parameter_values: Mapping[str, ParameterValue] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+    def applies(self, kind: str, name: str) -> bool:
+        """Whether the definition *name* of *kind* applies to the case."""
+        if kind == "BOUNDARY_CONDITION":
+            return name in self.boundary_conditions
+        if kind == "CAPACITANCE_OVERRIDE":
+            return name in self.capacitance_overrides
+        if kind == "CONTACT_ZONE":
+            return name not in self.contact_zones_excluded
+        if kind == "CONDUCTOR":
+            return name not in self.user_conductors_excluded
+        msg = f"{kind} is not a kind an analysis case selects"
+        raise ValueError(msg)
+
+
+@dataclass(frozen=True, kw_only=True)
 class AnalysisCaseSpec:
     """An analysis case as its files left it."""
 
@@ -258,6 +356,7 @@ class AnalysisCaseSpec:
     files: CaseFiles
     generation: GenerationOptions | None
     """None when no ``GENERATE_ANALYSIS_FILE`` named the case."""
+    selections: Selections
     attributes: Mapping[str, AttributeValue]
     """Every attribute, given or defaulted, by key (``TITLE``, ``GENERATE.REF_MF``)."""
     actions: tuple[RecordedAction, ...]
@@ -290,6 +389,49 @@ class AnalysisCaseState:
     """The model the case belongs to (its title defaults to ``<model>_<case>``)."""
     highest_node: int | None = None
     """The highest node number of the model's geometry, when it was read."""
+    selected: dict[str, dict[str, bool]] = field(default_factory=dict)
+    """By kind, the definitions the case said something about: name -> applies."""
+    hf_multipliers: list[HfMultiplier] = field(default_factory=list)
+    parameters: dict[str, ParameterValue] = field(default_factory=dict)
+
+    def select(self, kind: str, name: str, *, applies: bool) -> None:
+        """Apply the definition *name* of *kind* to the case, or remove it."""
+        chosen = self.selected.setdefault(kind, {})
+        chosen.pop(name, None)
+        chosen[name] = applies
+        self.version += 1
+
+    def add_multiplier(self, multiplier: HfMultiplier | None) -> None:
+        """Add a heat-flux multiplier; None clears them all."""
+        if multiplier is None:
+            self.hf_multipliers.clear()
+        else:
+            self.hf_multipliers.append(multiplier)
+        self.version += 1
+
+    def set_parameter(self, variable: str, value: ParameterValue | None) -> None:
+        """Give a variable its case value; None takes it back to the model's."""
+        if value is None:
+            self.parameters.pop(variable, None)
+        else:
+            self.parameters[variable] = value
+        self.version += 1
+
+    def selections(self) -> Selections:
+        """The case's selections as they stand."""
+
+        def chosen(kind: str, *, applies: bool) -> tuple[str, ...]:
+            names = self.selected.get(kind, {})
+            return tuple(name for name, value in names.items() if value is applies)
+
+        return Selections(
+            boundary_conditions=chosen("BOUNDARY_CONDITION", applies=True),
+            capacitance_overrides=chosen("CAPACITANCE_OVERRIDE", applies=True),
+            contact_zones_excluded=chosen("CONTACT_ZONE", applies=False),
+            user_conductors_excluded=chosen("CONDUCTOR", applies=False),
+            hf_multipliers=tuple(self.hf_multipliers),
+            parameter_values=MappingProxyType(dict(self.parameters)),
+        )
 
     def set(self, key: str, value: Bound, *, expr: ast.Expr | None, source: str, line: int) -> None:
         """Set one attribute, as given in the file."""
@@ -471,6 +613,7 @@ class AnalysisCaseState:
             thermal_model=str(self.value("THERMAL_MODEL")),
             files=files,
             generation=self.generation_options(),
+            selections=self.selections(),
             attributes=MappingProxyType(attributes),
             actions=tuple(self.actions),
             source=self.source,

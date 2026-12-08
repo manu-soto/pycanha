@@ -25,6 +25,7 @@ from ..lang.diagnostics import DiagnosticCollector
 from ..lang.evaluate import EvaluationError, evaluate
 from ..lang.parser import INCLUDE_SUFFIXES, parse_file
 from ..lang.signatures import Matrix, matrix_from
+from .analysis import ConditionRecord
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -229,6 +230,34 @@ class WorkbenchSession:
 
     actions: list[RecordedAction] = field(default_factory=list)
     """File operations the case files asked for (copy, delete), recorded and not done."""
+
+    conditions: dict[str, ConditionRecord] = field(default_factory=dict)
+    """Boundary conditions and capacitance overrides a case file defined, by name."""
+
+    def condition(self, name: str) -> ConditionRecord | None:
+        """The definition *name* holds, from a case file or from the geometry; None if none."""
+        found = self.conditions.get(name)
+        if found is not None or self.deferred is None:
+            return found
+        kinds = (
+            ("BOUNDARY_CONDITION", self.deferred.boundary_conditions),
+            ("CAPACITANCE_OVERRIDE", self.deferred.capacitance_overrides),
+            ("CONTACT_ZONE", self.deferred.contact_zones),
+            ("CONDUCTOR", self.deferred.user_conductors),
+        )
+        for kind, records in kinds:
+            for record in reversed(records):
+                if record.name == name:
+                    return ConditionRecord(
+                        name=name,
+                        kind=kind,
+                        function=record.function.upper(),
+                        arguments=record.arguments,
+                        origin="geometry",
+                        source=record.source,
+                        line=record.line,
+                    )
+        return None
 
     def select_property_environment(self, prop_env: str) -> tuple[str, ...]:
         """Give every optical the row of *prop_env*, or its default row; no second read.

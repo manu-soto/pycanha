@@ -35,6 +35,7 @@ from ..lang.parser import INCLUDE_SUFFIXES, parse_file
 from ..lang.signatures import ArgType, Binding, Param, Reference, Signature, bind
 from .analysis import (
     CASE_TYPES,
+    HF_TYPES,
     AnalysisCaseState,
     EnvironmentTable,
     GenerationRequest,
@@ -43,6 +44,7 @@ from .analysis import (
 from .erk import PROCEDURES as ERK_PROCEDURES
 from .executor import CaseExecutor, Procedure, ReportedError, tally_structure
 from .files import FileLocator, case_files, written_paths
+from .selections import CONDITION_PROCEDURES, SELECTION_PROCEDURES, option_from_list
 from .session import CaseFileRead, WorkbenchSession
 from .template import CELSIUS_TABS, template_tabs
 
@@ -60,7 +62,6 @@ __all__ = [
     "ANALYSIS_ATTRIBUTES",
     "FILE_PROCEDURES",
     "HF_TYPES",
-    "LATER_PROCEDURES",
     "LEGACY_PROCEDURES",
     "PROCEDURES",
     "RESULT_TYPES",
@@ -183,10 +184,6 @@ CALCULATE_CONDUCTORS = Signature("CALCULATE_CONDUCTORS", ())
 #: Results an analysis file may hold.
 RESULT_TYPES = ("HF", "TRANS_HF", "REF", "TRANS_REF", "VF", "GL")
 
-#: The heat-flux types, in the spelling the language uses; matched without
-#: regard to case or spaces.
-HF_TYPES = ("S,A,P", "S+A+P", "S+A,P", "S+A", "S", "A", "P", "E")
-
 #: What an ACD file may hold besides the property arrays.
 ACD_CONTENTS = ("RadiativeResults", "Conductors", "Nodes", "Full")
 
@@ -248,20 +245,10 @@ ANALYSIS_ATTRIBUTES: Mapping[str, str] = {
     "USRNOD_FILE": "usrnod_file",
 }
 
-#: Procedures of an analysis-case file that are named but not read yet, with
-#: what is missing without them.
-LATER_PROCEDURES: Mapping[str, str] = {
-    "SET_BOUNDARY_CONDITION": "the boundary condition is not tied to the case",
-    "SET_CAPACITANCE_OVERRIDE": "the capacitance override is not tied to the case",
-    "SET_CONTACT_ZONE": "the contact zone keeps its default inclusion",
-    "SET_USER_DEFINED_CONDUCTOR": "the conductor keeps its default inclusion",
-    "SET_HF_MULTIPLIER": "the case's heat fluxes are not scaled",
-    "UNSET_HF_MULTIPLIERS": "the case's heat-flux multipliers are not cleared",
-    "SET_REAL_PARAMETER_VALUE": "the variable keeps its model value in the case",
-    "SET_INTEGER_PARAMETER_VALUE": "the variable keeps its model value in the case",
-    "UNSET_REAL_PARAMETER_VALUE": "the case's value of the variable is not cleared",
-    "UNSET_INTEGER_PARAMETER_VALUE": "the case's value of the variable is not cleared",
-}
+#: The editable attribute of a boundary condition or an override, set on its own.
+_CONDITION_VALUE = Signature(
+    "VALUE", (Param(name="value", type=ArgType.REAL_OR_PROPERTY, required=True),)
+)
 
 #: Procedures of the legacy thermal-model interface and of outputs made
 #: without an analysis case, which this reader does not read.
@@ -304,37 +291,34 @@ class _EreExecutor(CaseExecutor):
         }
     )
 
-    def __init__(
-        self,
-        session: WorkbenchSession,
-        diagnostics: DiagnosticCollector,
-        tally: CoverageTally,
-        *,
-        prefix: str,
-        procedures: Mapping[str, Procedure],
-    ) -> None:
-        super().__init__(session, diagnostics, tally, prefix=prefix, procedures=procedures)
-        self.touched: dict[str, None] = {}
-        """The analysis cases this read defined or changed, in order."""
-
     def declare_object(self, statement: ast.Declaration) -> None:
         name = statement.name
-        if statement.kind.upper() == "ANALYSIS_CASE":
+        kind = statement.kind.upper()
+        if kind == "ANALYSIS_CASE":
             self.session.analysis_cases[name] = AnalysisCaseState(
                 name, source=statement.source, line=statement.line, model=self.session.model_name
             )
-            self.touched[name] = None
-        if statement.init is not None:
-            self.unsupported(
-                "DECLARATION_VALUE",
-                f"{statement.kind} {name} is given a value in its declaration, which is not read",
-                statement.line,
-            )
+        init = statement.init
+        if init is None:
+            return
+        if (
+            kind in ("BOUNDARY_CONDITION", "CAPACITANCE_OVERRIDE")
+            and isinstance(init, ast.Call)
+            and init.name.upper() in CONDITION_PROCEDURES
+        ):
+            self.met(f"{kind} defined in its declaration", statement.line)
+            self.call(init, name)
+            return
+        self.unsupported(
+            "DECLARATION_VALUE",
+            f"{statement.kind} {name} is given a value in its declaration, which is not read",
+            statement.line,
+        )
 
     def delete_object(self, name: str) -> None:
         self.session.analysis_cases.pop(name, None)
         self.session.properties.pop(name, None)
-        self.touched.pop(name, None)
+        self.session.conditions.pop(name, None)
 
     # -- attributes ------------------------------------------------------------
 
@@ -344,6 +328,9 @@ class _EreExecutor(CaseExecutor):
         state = self.session.analysis_cases.get(target.name)
         attribute = ".".join(target.path[1:]).upper()
         param = ANALYSIS_ATTRIBUTES.get(attribute)
+        if state is None and attribute == "VALUE" and not target.subscript:
+            self._write_condition_value(statement)
+            return
         if state is None or param is None or target.subscript:
             super().write_attribute(statement)
             return
@@ -360,6 +347,27 @@ class _EreExecutor(CaseExecutor):
         binding = bind(DEFINE_ANALYSIS_CASE, call, self, self.diagnostics, prefix=self.prefix)
         if binding.complete:
             _define_analysis_case(self, binding, call, None)
+
+    def _write_condition_value(self, statement: ast.Assignment) -> None:
+        """``bc.VALUE = ...``: the one attribute of a condition that may be set on its own."""
+        target = statement.target
+        line = statement.line
+        record = self.session.condition(target.name)
+        if record is None:
+            super().write_attribute(statement)
+            return
+        self.met("attribute VALUE of a condition", line)
+        call = ast.Call("VALUE", {"value": statement.value}, line=line, source=statement.source)
+        binding = bind(_CONDITION_VALUE, call, self, self.diagnostics, prefix=self.prefix)
+        value = binding.get("value")
+        if value is None:
+            return
+        self.session.conditions[target.name] = replace(
+            record,
+            arguments={**record.arguments, "value": value},
+            source=statement.source,
+            line=line,
+        )
 
     def read_attribute(self, ref: ast.Ref, line: int) -> Value:
         state = self.session.analysis_cases.get(ref.name)
@@ -395,14 +403,7 @@ class _EreExecutor(CaseExecutor):
 
     def unknown_procedure(self, call: ast.Call) -> None:
         name = call.name.upper()
-        if name in LATER_PROCEDURES:
-            self.met(name, call.line)
-            self.unsupported(
-                "PROCEDURE_NOT_READ",
-                f"{call.name} is not read; {LATER_PROCEDURES[name]}",
-                call.line,
-            )
-        elif name in LEGACY_PROCEDURES:
+        if name in LEGACY_PROCEDURES:
             self.met("legacy thermal-model procedure", call.line)
             self.unsupported(
                 "LEGACY_PROCEDURE",
@@ -434,11 +435,6 @@ def _case(executor: CaseExecutor, binding: Binding) -> AnalysisCaseState | None:
     return executor.session.analysis_cases.get(named.name)
 
 
-def _touch(executor: CaseExecutor, name: str) -> None:
-    if isinstance(executor, _EreExecutor):
-        executor.touched[name] = None
-
-
 # -- procedure handlers -----------------------------------------------------------
 
 
@@ -461,7 +457,6 @@ def _define_analysis_case(
         if name in ("analysis_case", "error_code"):
             continue
         state.set(name.upper(), argument.value, expr=argument.expr, source=call.source, line=line)
-    _touch(executor, state.name)
     if binding.get("solver") == "SINDA-G":
         executor.unsupported(
             "SOLVER",
@@ -599,7 +594,7 @@ def _generate_analysis_file(
     if state is None:
         return
     line = call.line
-    _option_list(executor, binding, "hf_type", HF_TYPES, line)
+    option_from_list(executor, binding, "hf_type", HF_TYPES, line)
     _acd_contents(executor, binding, line)
     for name in ("ref_deviation", "hf_deviation"):
         deviation = binding.get(name)
@@ -618,7 +613,6 @@ def _generate_analysis_file(
             source=call.source,
             line=line,
         )
-    _touch(executor, state.name)
     state.enclosure = _single_enclosure(executor, state)
     if state.value("GENERATE.REF_AVERAGED") is False:
         deviation = state.value("GENERATE.REF_DEVIATION")
@@ -640,29 +634,6 @@ def _generate_analysis_file(
     state.generations.append(
         GenerationRequest(version=state.version, writes_file=writes, source=call.source, line=line)
     )
-
-
-def _option_list(
-    executor: CaseExecutor, binding: Binding, name: str, options: tuple[str, ...], line: int
-) -> None:
-    """Match a STRING option without regard to case or spaces, as its canonical spelling."""
-    argument = binding.arguments.get(name)
-    if argument is None or not isinstance(argument.value, str):
-        return
-    key = "".join(argument.value.split()).upper()
-    chosen = next((option for option in options if option.upper() == key), None)
-    if chosen is None:
-        executor.error(
-            "OPTION_VALUE",
-            f'{binding.signature.name}: {name} = "{argument.value}" is not one of '
-            + ", ".join(f'"{option}"' for option in options)
-            + "; the argument was not read",
-            line,
-        )
-        del binding.arguments[name]
-        return
-    executor.met(f'{binding.signature.name}({name}="{chosen}")', line)
-    binding.arguments[name] = replace(argument, value=chosen)
 
 
 def _acd_contents(executor: CaseExecutor, binding: Binding, line: int) -> None:
@@ -759,6 +730,8 @@ PROCEDURES: Mapping[str, Procedure] = {
     "DELETE_FILE": Procedure(DELETE_FILE, _file_action),
     "EXPORT_FE_TEMPERATURES": Procedure(EXPORT_FE_TEMPERATURES, _not_applicable),
     "CALCULATE_CONDUCTORS": Procedure(CALCULATE_CONDUCTORS, _not_applicable),
+    **CONDITION_PROCEDURES,
+    **SELECTION_PROCEDURES,
 }
 
 #: The procedures that are recorded, not done, and what is lost by that.
@@ -807,21 +780,48 @@ def read_esatan_ere(
     executor = _EreExecutor(session, collector, tally, prefix="ERE", procedures=PROCEDURES)
     _check_header(parsed, session, executor)
     tally_structure(parsed.statements, executor)
+    # The states themselves are held, not their ids: a case deleted and declared
+    # again is a new state, whose id may be the old one's.
+    before = {name: (state, state.version) for name, state in session.analysis_cases.items()}
     Interpreter(executor, collector, prefix="ERE").run(parsed.statements)
     collector.current_source = None
-    _find_files(executor, path, relocate=relocate_includes)
+    changed = [
+        state
+        for name, state in session.analysis_cases.items()
+        if name not in before or before[name][0] is not state or before[name][1] != state.version
+    ]
+    _find_files(executor, changed, path, relocate=relocate_includes)
+    for state in changed:
+        _check_selections(executor, state)
     session.files.append(str(path))
     collector.report()
     return CaseFileRead(session, collector, tally)
 
 
-def _find_files(executor: _EreExecutor, path: str | Path, *, relocate: bool) -> None:
+def _check_selections(executor: _EreExecutor, state: AnalysisCaseState) -> None:
+    """Every definition a case selects has been defined, in a case file or in the geometry."""
+    for kind, names in state.selected.items():
+        for name, applies in names.items():
+            if not applies and kind in ("BOUNDARY_CONDITION", "CAPACITANCE_OVERRIDE"):
+                continue
+            if executor.session.condition(name) is None:
+                executor.diagnostics.error(
+                    "ERE_SELECTION_UNDEFINED",
+                    f"analysis case {state.name} selects {kind} '{name}', which is declared "
+                    "but has no definition in any file read; the case has nothing to apply",
+                    line=state.line,
+                    source=state.source or None,
+                )
+
+
+def _find_files(
+    executor: _EreExecutor,
+    states: list[AnalysisCaseState],
+    path: str | Path,
+    *,
+    relocate: bool,
+) -> None:
     """Look for the files of every analysis case the read defined or changed."""
-    states = [
-        executor.session.analysis_cases[name]
-        for name in executor.touched
-        if name in executor.session.analysis_cases
-    ]
     written = [raw for state in states for raw in written_paths(state)]
     locator = FileLocator(path, relocate=relocate, written=written)
     if locator.pair is not None:
