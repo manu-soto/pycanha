@@ -45,8 +45,14 @@ __all__ = ["CaseProductsError", "deck_rows", "esatan_products"]
 #: Relative tolerance of a value compared with the analysis file's.
 _TOLERANCE = 1e-9
 
-#: The orbit times are written with six decimals (s).
-_TIME_TOLERANCE = 2e-3
+#: The orbit times of the positions on the case's grid (s): written with six
+#: decimals, and computed alike.
+_TIME_TOLERANCE = 1e-4
+
+#: The orbit times of the positions the source tool adds at eclipse events (s):
+#: it places an event from an angle it finds only to a few ten-thousandths of a
+#: degree, milliseconds in time.
+_EVENT_TOLERANCE = 0.02
 
 #: The period is written with seven significant digits.
 _PERIOD_TOLERANCE = 1e-6
@@ -181,18 +187,30 @@ def _check_orbit(
         return
     try:
         mission, positions = radiative.mission.to_mission("esatan")
-        times = positions.timeline(mission).time
+        timeline = positions.timeline(mission)
     except (MissionNotReadError, ValueError) as exc:
         unchecked(f"the orbit times are not checked: the mission is not built ({exc})")
         return
-    ours = [float(t - times[0]) for t in times]
+    ours = [float(t - timeline.time[0]) for t in timeline.time]
     theirs = [float(t) for t in found.ravel().tolist()]
     if len(ours) != len(theirs):
         differ("the number of orbit positions (ORBTIM)", len(ours), len(theirs))
         return
-    worst = max((abs(a - b) for a, b in zip(ours, theirs, strict=True)), default=0.0)
-    if worst > _TIME_TOLERANCE:
-        differ("the orbit times (ORBTIM, largest difference in s)", 0.0, worst)
+    near = _near_events(timeline, positions.eclipse_offset)
+    for at_events, limit, where in (
+        (False, _TIME_TOLERANCE, "grid"),
+        (True, _EVENT_TOLERANCE, "event"),
+    ):
+        worst = max(
+            (abs(a - b) for a, b, n in zip(ours, theirs, near, strict=True) if n is at_events),
+            default=0.0,
+        )
+        if worst > limit:
+            differ(
+                f"the orbit times at {where} positions (ORBTIM, largest difference in s)",
+                0.0,
+                worst,
+            )
     try:
         period = float(thermal_model.parameters.get_parameter("PERIOD"))
     except (KeyError, RuntimeError, AttributeError, ValueError):
@@ -200,6 +218,27 @@ def _check_orbit(
     span = ours[-1] if ours else 0.0
     if not math.isclose(period, span, rel_tol=_PERIOD_TOLERANCE):
         differ("the period (PERIOD, s)", span, period)
+
+
+def _near_events(timeline: Any, offset: float | None) -> list[bool]:
+    """Which positions sit at an eclipse event: within the eclipse offset of one (degrees).
+
+    Without eclipse points (no offset) or without anomalies (an ephemeris) none do.
+    """
+    anomalies = [float(value) for value in timeline.anomaly]
+    events = [float(event.anomaly) for event in timeline.events]
+    if offset is None or not events:
+        return [False] * len(anomalies)
+    window = abs(offset) + 1e-6
+    return [
+        not math.isnan(value) and any(_degrees_apart(value, event) <= window for event in events)
+        for value in anomalies
+    ]
+
+
+def _degrees_apart(first: float, second: float) -> float:
+    gap = abs(first - second) % 360.0
+    return min(gap, 360.0 - gap)
 
 
 def _check_table(
