@@ -5,12 +5,13 @@ radiative cases, the analysis cases -- onto one :class:`WorkbenchSession`, so
 that each file sees what the earlier ones declared::
 
     session, _ = read_erg_session("model.erg")
-    # the case readers fill session.radiative_cases
-    session.radiative_case("HOT")
+    read_esatan_erk("cases.erk", session=session)
+    hot = session.radiative_case("HOT")
 """
 
 from __future__ import annotations
 
+from .erk import read_esatan_erk
 from .session import CaseFileRead, ValueStore, WorkbenchSession, read_erg_session
 from .specs import (
     AccuracySpec,
@@ -32,4 +33,5 @@ __all__ = [
     "ValueStore",
     "WorkbenchSession",
     "read_erg_session",
+    "read_esatan_erk",
 ]
