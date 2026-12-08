@@ -310,6 +310,43 @@ time line over several orbits: outside it the end values are held, and the
 solver reports the queries out of its range after the solve. The solver's time
 is the mission clock of the time line.
 
+Absorptances that depend on temperature
+---------------------------------------
+
+A coating's solar absorptivity (sunlight, albedo) and infrared emissivity
+(planet infrared) may be tables of the node's temperature
+(``OpticalMaterial.absorptivity_solar_table``, ``emissivity_ir_table``;
+``infrared_table`` and ``solar_table`` on :class:`~pycanha.orbit.Plate`). A
+trace uses the numbers; the loads keep, per node and table, the share the
+tabled faces absorbed (:class:`~pycanha.orbit.TabledShares`), and the writer
+adds one table per share and a term per share to the formula:
+
+.. code-block:: text
+
+   QS12 = orbit_qs_12(time) + orbit_qs_12_1(time) * (alpha_paint(T12) - 0.3)
+
+``orbit_qs_12_1`` is the light arriving at the painted faces of node 12 (their
+share over the traced 0.3), so the load follows the temperature during the
+solve without tracing again. This is exact for the light the faces take
+straight from the Sun or the planet and through specular reflections. What it
+misses is the light other faces reflect diffusely more or less; it is bounded
+by :meth:`NodeLoads.rescaled <pycanha.orbit.NodeLoads.rescaled>`, which gives
+the loads at given temperatures and, per position, that bound:
+
+.. code-block:: python
+
+   checked = loads.solar.rescaled(temperatures, model)   # (positions, nodes) [K]
+   if (checked.bound / checked.values.sum(axis=1).clip(1e-300)).max() > 0.01:
+       ...  # trace again at the temperatures reached
+
+To trace again, build the scene from per-face rows
+(``radiative.materials_at_temperatures``: one row per face, so a later
+``update_materials`` keeps the face mapping), set it to the mean temperatures
+reached, and build a new :class:`~pycanha.orbit.SceneTracer` and
+:class:`~pycanha.orbit.Sunlight`: a tracer refuses to trace once its scene's
+tabled absorptances have changed. The rescaling then only carries the swing
+about those temperatures.
+
 Out of scope
 ------------
 

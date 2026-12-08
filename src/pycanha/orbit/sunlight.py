@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 
 from ._geometry import unit
-from .loads import NodeLoads, TabledColumns, TabledShares, traced_absorptance
+from .loads import NodeLoads, TabledColumns, TabledShares, _face_groups, _FaceGroups
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
@@ -72,7 +72,10 @@ class SceneTracer:
     ``materials().absorptivity_solar_tables``) are also summed per node and
     table into :attr:`tabled`, returned after the nodes, so that the loads
     can follow the temperature (:meth:`~pycanha.orbit.NodeLoads.rescaled`,
-    :meth:`~pycanha.orbit.OrbitalLoads.write`).
+    :meth:`~pycanha.orbit.OrbitalLoads.write`). Their traced values are
+    read here once: a call after ``update_materials`` changed them is
+    refused, since its shares would be scaled from the old values (trace
+    again with a new tracer and a new :class:`Sunlight`).
     """
 
     scene: RadiativeScene
@@ -84,6 +87,7 @@ class SceneTracer:
     _column: NDArray[np.intp] = field(init=False, repr=False)
     _tabled_faces: NDArray[np.intp] = field(init=False, repr=False)
     _tabled_column: NDArray[np.intp] = field(init=False, repr=False)
+    _groups: _FaceGroups = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         faces = np.array(self.face_nodes, dtype=np.int64).reshape(-1)
@@ -93,7 +97,9 @@ class SceneTracer:
             raise ValueError(msg)
         keep = faces >= 0
         nodes = np.unique(faces[keep])
-        tabled, tabled_faces, tabled_column = _tabled_groups(self.scene, faces)
+        read = getattr(self.scene, "materials", None)
+        groups = _face_groups(None if read is None else read(), faces, "solar")
+        tabled, tabled_faces, tabled_column = groups.columns, groups.faces, groups.column
         for name, value in (
             ("face_nodes", faces),
             ("nodes", nodes),
@@ -105,11 +111,19 @@ class SceneTracer:
             value.setflags(write=False)
             object.__setattr__(self, name, value)
         object.__setattr__(self, "tabled", tabled)
+        object.__setattr__(self, "_groups", groups)
 
     def __call__(self, direction: NDArray[np.float64], /) -> NDArray[np.float64]:
         """Power per node [W] at 1 W/m^2 from ``direction`` (body frame, towards the Sun)."""
         from pycanha import radiative  # noqa: PLC0415 - the GPU engine is loaded on first use
 
+        if self.tabled is not None and not self._groups.unchanged(self.scene.materials()):
+            msg = (
+                "the scene's tabled solar absorptivities changed since this tracer was built "
+                "(update_materials): its loads would be scaled from the old ones. Build a new "
+                "SceneTracer, and a new Sunlight, for the new absorptivities"
+            )
+            raise ValueError(msg)
         toward_craft = -np.asarray(direction, dtype=np.float64)
         accumulator = radiative.SolarAccumulator(self.scene)
         snapshot = radiative.SolarState(toward_craft, 1.0)
@@ -122,40 +136,6 @@ class SceneTracer:
             self._tabled_column, total[self._tabled_faces], minlength=len(self.tabled)
         )
         return np.concatenate([per_node, per_column]).astype(np.float64)
-
-
-def _tabled_groups(
-    scene: RadiativeScene, faces: NDArray[np.int64]
-) -> tuple[TabledColumns | None, NDArray[np.intp], NDArray[np.intp]]:
-    """The tabled columns of a scene's faces: node, solar absorptivity table and traced value."""
-    empty = np.zeros(0, dtype=np.intp)
-    read = getattr(scene, "materials", None)
-    materials = None if read is None else read()
-    names = list(getattr(materials, "absorptivity_solar_tables", ()))
-    if materials is None or not any(names):
-        return None, empty, empty
-    rows = np.asarray(materials.face_material, dtype=np.int64)
-    active = np.asarray(materials.face_active, dtype=bool)
-    alpha = np.asarray(materials.properties, dtype=np.float32)[:, 3]
-    keys: dict[tuple[int, str, float], int] = {}
-    chosen: list[int] = []
-    column: list[int] = []
-    for face in np.flatnonzero((faces >= 0) & (rows >= 0) & active).tolist():
-        table = names[rows[face]]
-        if not table:
-            continue
-        key = (int(faces[face]), table, traced_absorptance(float(alpha[rows[face]])))
-        chosen.append(face)
-        column.append(keys.setdefault(key, len(keys)))
-    if not keys:
-        return None, empty, empty
-    ordered = sorted(keys, key=keys.__getitem__)
-    columns = TabledColumns(
-        nodes=np.array([k[0] for k in ordered], dtype=np.int64),
-        tables=tuple(k[1] for k in ordered),
-        reference=np.array([k[2] for k in ordered], dtype=np.float64),
-    )
-    return columns, np.array(chosen, dtype=np.intp), np.array(column, dtype=np.intp)
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)

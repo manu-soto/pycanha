@@ -10,6 +10,7 @@ off by at most the bound for light other faces reflect diffusely.
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -257,7 +258,7 @@ def test_the_formulas_follow_the_node_temperature() -> None:
     formula = tm.tmm.formulas.find(pcc.parameters.Entity.qs(tm.tmm.network, 1))
     assert formula is not None
     expression = formula.expression.replace(" ", "")
-    assert "orbit_qs_1_1(time)*(alpha_paint(T1)/0.3-1)" in expression
+    assert "orbit_qs_1_1(time)*(alpha_paint(T1)-0.3)" in expression
     funcs = {"alpha_paint": alpha, "eps_paint": eps}
     for kind, given in loads.kinds().items():
         got = entries(tm, kind, tl.time, 330.0)
@@ -287,6 +288,107 @@ def test_a_constant_table_writes_the_same_loads_bit_for_bit() -> None:
         np.testing.assert_array_equal(
             entries(tm, kind, probe, 380.0), entries(plain, kind, probe, 380.0)
         )
+
+
+@needs_tables
+def test_a_constant_table_is_bit_for_bit_for_every_absorptance() -> None:
+    """Every 3-digit absorptance in (0, 1), each on its own node and constant table.
+
+    Written as a ratio, a / r - 1, about 15 % of these values give a last-bit
+    difference (the compiled division multiplies by 1 / r); the difference
+    a - r is exactly zero for all of them.
+    """
+    reference = np.round(np.arange(1, 1000) / 1000.0, 3)
+    nodes = np.arange(1, reference.size + 1)
+    x = np.linspace(0.0, 600.0, 7)
+    rng = np.random.default_rng(3)
+    values = rng.uniform(1.0, 400.0, (x.size, nodes.size))
+    values[-1] = values[0]
+    shares = values * rng.uniform(0.2, 1.0, nodes.size)
+    columns = orb.TabledColumns(
+        nodes=nodes, tables=tuple(f"a_{k}" for k in nodes), reference=reference
+    )
+    tabled = orb.NodeLoads(
+        time=x, nodes=nodes, values=values, tabled=orb.TabledShares(columns=columns, values=shares)
+    )
+    plain = orb.NodeLoads(time=x, nodes=nodes, values=values)
+
+    def model() -> pc.ThermalModel:
+        tm = pc.ThermalModel("sweep")
+        for number, r in zip(nodes.tolist(), reference.tolist(), strict=True):
+            tm.tmm.add_node(number)
+            tm.tmm.nodes.set_T(number, 333.0)
+            tm.tmm.parameters.add_table(
+                f"a_{number}", pcc.tmm.LookupTable1D(T_TABLE, np.array([r, r]))
+            )
+        return tm
+
+    with_tables, without = model(), model()
+    orb.OrbitalLoads(solar=tabled).write(with_tables)
+    orb.OrbitalLoads(solar=plain).write(without)
+    probe = np.concatenate([x, x[:-1] + 37.0])
+
+    def read(tm: pc.ThermalModel) -> NDArray[np.float64]:
+        tmm = tm.tmm
+        tmm.formulas.validate_for_execution()
+        tmm.formulas.compile_formulas()
+        tmm.formulas.lock_parameters_for_execution()
+        rows = []
+        try:
+            for t in probe:
+                tmm.time = float(t)
+                tmm.callback_solver_loop()
+                rows.append(tmm.nodes.get_values(pcc.tmm.NodeAttribute.QS, nodes))
+        finally:
+            tmm.formulas.unlock_parameters()
+        return np.array(rows)
+
+    np.testing.assert_array_equal(read(with_tables), read(without))
+
+
+class _MaterialsScene:
+    """A scene stand-in: two faces of node 1 painted with a tabled absorptivity."""
+
+    def __init__(self, alpha: float) -> None:
+        self.table = SimpleNamespace(
+            properties=np.array([[0.8, 0.0, 0.0, alpha, 0.0, 0.0]], dtype=np.float32),
+            face_material=np.array([0, 0], dtype=np.int32),
+            face_active=np.array([True, True]),
+            absorptivity_solar_tables=["alpha_paint"],
+        )
+
+    def num_faces(self) -> int:
+        return 2
+
+    def materials(self) -> SimpleNamespace:
+        return self.table
+
+
+def test_a_tracer_refuses_a_scene_whose_absorptivities_changed() -> None:
+    scene = _MaterialsScene(0.3)
+    tracer = orb.SceneTracer(scene=scene, settings=None, face_nodes=np.array([1, 1]))  # type: ignore[arg-type]
+    assert tracer.tabled is not None
+    assert tracer.tabled.reference.tolist() == [0.3]
+    scene.table.properties[0, 3] = 0.45  # what update_materials does for a re-reference
+    with pytest.raises(ValueError, match="new SceneTracer"):
+        tracer(np.array([0.0, 0.0, 1.0]))
+    fresh = orb.SceneTracer(scene=scene, settings=None, face_nodes=np.array([1, 1]))  # type: ignore[arg-type]
+    assert fresh.tabled is not None
+    assert fresh.tabled.reference.tolist() == [0.45]
+
+
+@needs_tables
+def test_rescaled_reads_the_tables_of_a_model() -> None:
+    tl = timeline()
+    loads = orb.planet_loads(tl, maps_of(plates(tables=True)))
+    assert loads.albedo is not None
+    tm = model_with_tables()
+    by_model = loads.albedo.rescaled(np.array([330.0, 250.0]), tm)
+    by_function = loads.albedo.rescaled(np.array([330.0, 250.0]), {"alpha_paint": alpha})
+    np.testing.assert_allclose(by_model.values, by_function.values, rtol=1e-12)
+    np.testing.assert_allclose(by_model.bound, by_function.bound, rtol=1e-12)
+    with pytest.raises(KeyError, match="alpha_paint"):
+        loads.albedo.rescaled(np.array([330.0, 250.0]), pc.ThermalModel("bare"))
 
 
 @needs_tables

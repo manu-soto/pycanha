@@ -17,15 +17,16 @@ of its range. Writing again replaces everything the last write produced.
 
 Loads whose faces have an absorptance that is a table of temperature
 (:class:`~pycanha.orbit.TabledShares`) follow the node's temperature: the
-share of the faces of each table gets a table of its own,
-``orbit_qs_<n>_<j>``, and the formula adds it times the change of the
-absorptance since the trace::
+light arriving at the faces of each table, their share divided by the
+traced absorptance, gets a table of its own, ``orbit_qs_<n>_<j>``, and the
+formula adds it times the change of the absorptance since the trace::
 
-    QS12 = orbit_qs_12(time) + orbit_qs_12_1(time) * (alpha_paint(T12) / 0.3 - 1)
+    QS12 = orbit_qs_12(time) + orbit_qs_12_1(time) * (alpha_paint(T12) - 0.3)
 
 which is exact for the light those faces take straight or by specular
-paths, and leaves the load bit-identical where the table gives the traced
-absorptance. What it misses is bounded by
+paths. Where the table gives the traced absorptance the change is exactly
+zero, so the load is bit-identical to the one written without tables,
+whatever the absorptance. What it misses is bounded by
 :meth:`~pycanha.orbit.NodeLoads.rescaled`.
 """
 
@@ -449,8 +450,9 @@ def _write(
             expression = f"{name}(time)"
             for t in terms.get(node, []):
                 share = table_name(kind, node, t.share)
-                if add(share, columns[t.column]):
-                    expression += f" + {share}(time) * ({t.table}(T{node}) / {t.reference!r} - 1)"
+                # the light arriving at these faces, so that the factor is a difference
+                if add(share, columns[t.column] / t.reference):
+                    expression += f" + {share}(time) * ({t.table}(T{node}) - {t.reference!r})"
             targets[kind].append((entity[kind](tmm.network, node), expression))
 
     stale = [name for name in old if name.lower() not in written]

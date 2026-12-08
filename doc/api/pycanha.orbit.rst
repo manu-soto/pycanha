@@ -79,6 +79,14 @@ Planet infrared and albedo
 .. autoclass:: NodeLoads
    :members:
 
+.. autoclass:: TabledColumns
+
+.. autoclass:: TabledShares
+
+.. autoclass:: RescaledLoads
+
+.. autoclass:: TabledMap
+
 .. autoclass:: DirectionGrid
    :members:
 

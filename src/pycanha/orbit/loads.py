@@ -11,13 +11,14 @@ load can follow the temperature without a new trace
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
 
     from numpy.typing import ArrayLike, NDArray
 
@@ -76,6 +77,81 @@ class TabledColumns:
 
     def __len__(self) -> int:
         return int(self.nodes.size)
+
+
+#: Per band: the material table's list of table names and the column of the absorptance.
+_BAND_TABLES = {"solar": ("absorptivity_solar_tables", 3), "infrared": ("emissivity_ir_tables", 0)}
+
+
+@dataclass(frozen=True, eq=False)
+class _FaceGroups:
+    """The faces of a scene whose absorptance in a band is a table, grouped into tabled columns."""
+
+    columns: TabledColumns | None
+    faces: NDArray[np.intp]  # the faces in a column
+    column: NDArray[np.intp]  # the column of each of them
+    rows: NDArray[np.intp]  # the material rows they use
+    traced: NDArray[np.float32]  # the absorptance of those rows the trace used
+    band: str = "solar"
+
+    def unchanged(self, materials: object) -> bool:
+        """Whether a material table still gives the traced absorptance to every tabled row."""
+        if self.columns is None:
+            return True
+        return bool(
+            np.array_equal(_absorptance_column(materials, self.rows, self.band), self.traced)
+        )
+
+
+def _absorptance_column(
+    materials: object, rows: NDArray[np.intp], band: str
+) -> NDArray[np.float32]:
+    column = _BAND_TABLES[band][1]
+    properties = np.asarray(materials.properties, dtype=np.float32)  # type: ignore[attr-defined]
+    return np.asarray(properties[rows, column], dtype=np.float32)
+
+
+def _face_groups(materials: object | None, faces: NDArray[np.int64], band: str) -> _FaceGroups:
+    """Group the faces with a tabled absorptance per (node, table, traced value).
+
+    ``materials`` is a radiative material table (or ``None``), ``faces`` the
+    node of each face (negative for none).
+    """
+    empty = np.zeros(0, dtype=np.intp)
+    nothing = _FaceGroups(None, empty, empty, empty, np.zeros(0, dtype=np.float32), band)
+    names = list(getattr(materials, _BAND_TABLES[band][0], ()) or ())
+    if materials is None or not any(names):
+        return nothing
+    rows = np.asarray(materials.face_material, dtype=np.int64)  # type: ignore[attr-defined]
+    active = np.asarray(materials.face_active, dtype=np.bool_)  # type: ignore[attr-defined]
+    absorptance = _absorptance_column(materials, np.arange(len(names), dtype=np.intp), band)
+    keys: dict[tuple[int, str, float], int] = {}
+    chosen: list[int] = []
+    column: list[int] = []
+    for face in np.flatnonzero((faces >= 0) & (rows >= 0) & active).tolist():
+        table = names[rows[face]]
+        if not table:
+            continue
+        key = (int(faces[face]), table, traced_absorptance(float(absorptance[rows[face]])))
+        chosen.append(face)
+        column.append(keys.setdefault(key, len(keys)))
+    if not keys:
+        return nothing
+    ordered = sorted(keys, key=keys.__getitem__)
+    columns = TabledColumns(
+        nodes=np.array([k[0] for k in ordered], dtype=np.int64),
+        tables=tuple(k[1] for k in ordered),
+        reference=np.array([k[2] for k in ordered], dtype=np.float64),
+    )
+    used = np.unique(rows[np.array(chosen)]).astype(np.intp)
+    return _FaceGroups(
+        columns,
+        np.array(chosen, dtype=np.intp),
+        np.array(column, dtype=np.intp),
+        used,
+        absorptance[used],
+        band,
+    )
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -180,20 +256,22 @@ class NodeLoads:
     def rescaled(
         self,
         temperature: ArrayLike,
-        absorptance: Mapping[str, Callable[[NDArray[np.float64]], ArrayLike]],
+        absorptance: Mapping[str, Callable[[NDArray[np.float64]], ArrayLike]] | object,
     ) -> RescaledLoads:
         """The loads at other temperatures, without a new trace, and the bound of the error.
 
         ``temperature`` [K] is (positions, nodes) in the order of
-        :attr:`nodes`, or (nodes,) for every position; ``absorptance`` maps
+        :attr:`nodes`, or (nodes,) for every position. ``absorptance`` is the
+        thermal model whose parameters hold the tables (a ``ThermalModel``, a
+        ``ThermalMathematicalModel`` or its ``Parameters``), or a mapping from
         each table name of :attr:`tabled` to a function that returns the
         absorptance at an array of temperatures. A tabled column adds
-        ``share * (a(T) / reference - 1)`` to its node: exact for the light
-        its faces take straight from the source or through specular and
+        ``share / reference * (a(T) - reference)`` to its node: exact for the
+        light its faces take straight from the source or through specular and
         transmitted paths. What it misses is the light other faces now
         reflect diffusely more or less; ``bound`` is, per position,
-        ``sum |a(T) / reference - 1| * share``, an upper bound of the summed
-        error over the nodes for any geometry. Trace again (with the
+        ``sum |a(T) - reference| * share / reference``, an upper bound of the
+        summed error over the nodes for any geometry. Trace again (with the
         absorptances at the temperatures reached) when it is too large.
         """
         values = np.array(self.values, dtype=np.float64)
@@ -207,18 +285,16 @@ class NodeLoads:
             msg = f"temperature must be (positions, nodes) = {values.shape} or ({self.nodes.size},)"
             raise ValueError(msg)
         columns = self.tabled.columns
-        index = np.searchsorted(self.nodes, columns.nodes, sorter=np.argsort(self.nodes))
-        index = np.argsort(self.nodes)[index]
+        functions = _absorptance_functions(absorptance, columns.tables)
+        order = np.argsort(self.nodes)
+        index = order[np.searchsorted(self.nodes, columns.nodes, sorter=order)]
         for k, table in enumerate(columns.tables):
-            if table not in absorptance:
-                msg = f"no absorptance function for the table {table!r}"
-                raise KeyError(msg)
             node = int(index[k])
-            a = np.asarray(absorptance[table](t[:, node]), dtype=np.float64)
-            factor = a / columns.reference[k] - 1.0
-            share = self.tabled.values[:, k]
-            values[:, node] += share * factor
-            bound += np.abs(factor * share)
+            a = np.asarray(functions[table](t[:, node]), dtype=np.float64)
+            incident = self.tabled.values[:, k] / columns.reference[k]
+            change = a - columns.reference[k]
+            values[:, node] += incident * change
+            bound += np.abs(incident * change)
         return RescaledLoads(values=values, bound=bound)
 
     def node(self, number: int) -> NDArray[np.float64]:
@@ -243,3 +319,24 @@ class NodeLoads:
         span = self.time[-1] - self.time[0]
         integral = np.trapezoid(self.values, self.time, axis=0)
         return np.asarray(integral / span, dtype=np.float64)
+
+
+def _absorptance_functions(
+    source: object, tables: tuple[str, ...]
+) -> dict[str, Callable[[NDArray[np.float64]], ArrayLike]]:
+    """One function of temperature per table: from a mapping, or from a thermal model's tables."""
+    if isinstance(source, Mapping):
+        missing = [t for t in tables if t not in source]
+        if missing:
+            msg = f"no absorptance function for the table {missing[0]!r}"
+            raise KeyError(msg)
+        return {t: source[t] for t in tables}
+    parameters = getattr(getattr(source, "tmm", source), "parameters", source)
+    functions: dict[str, Callable[[NDArray[np.float64]], ArrayLike]] = {}
+    for name in tables:
+        table = parameters.find_table(name)  # type: ignore[attr-defined]
+        if table is None:
+            msg = f"the model has no table {name!r}"
+            raise KeyError(msg)
+        functions[name] = np.vectorize(table.evaluate, otypes=[np.float64])
+    return functions
