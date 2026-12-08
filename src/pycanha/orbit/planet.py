@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from ._fold import GridSamples, fold
+from ._fold import GridSamples, engine_fold, fold
 from ._geometry import unit
 from .bodies import SurfaceMap
 from .eclipse import cap_overlap_rad
@@ -768,7 +768,8 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
     sun_body = timeline.to_body(unit(timeline.sun_position))
     emitted = timeline.stefan_boltzmann * planet.ir_emissivity
     if not isinstance(temperature, SurfaceMap) and not isinstance(albedo, SurfaceMap):
-        q_ir, q_alb = fold(
+        fold_here = engine_fold() or fold
+        q_ir, q_alb = fold_here(
             _grid_samples(maps.grid),
             centre=centre,
             sun_body=sun_body,

@@ -234,6 +234,10 @@ cosine at every point seen. The cost grows with the samples per cell
 per cell costs less and is less exact at the limb. Surface maps are read
 position by position.
 
+With a pycanha-core whose radiative engine has ``fold_distant_sphere``, that
+fold runs in the engine, compiled and on all the cores; the loads equal those
+of the numpy fold to round-off, and the numpy fold is used otherwise.
+
 Sunlight on the spacecraft
 --------------------------
 

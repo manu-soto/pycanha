@@ -22,13 +22,15 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .eclipse import cap_overlap_rad
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from numpy.typing import NDArray
     from scipy.sparse import csr_matrix
 
@@ -307,6 +309,58 @@ def fold(
         if cols is not None:
             cols.flush()
     return q_ir, q_alb
+
+
+type Fold = Callable[..., tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]]
+
+
+def engine_fold() -> Fold | None:
+    """The radiative engine's compiled fold, with :func:`fold`'s arguments, or ``None``.
+
+    ``fold_distant_sphere`` of pycanha-core does the same arithmetic in C++, on
+    all the cores; the result equals :func:`fold`'s to round-off.
+    """
+    from pycanha import radiative  # noqa: PLC0415 - the engine is loaded on first use
+
+    # untyped on purpose: the fold is newer than some engines' type stubs
+    engine: Any = radiative
+    if not hasattr(engine, "fold_distant_sphere"):
+        return None
+
+    def run(
+        g: GridSamples,
+        *,
+        centre: NDArray[np.float64],
+        sun_body: NDArray[np.float64],
+        radius: float,
+        infrared: csr_matrix | None,
+        solar: csr_matrix | None,
+        ir_flux: float,
+        albedo_flux: NDArray[np.float64],
+    ) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+        # positions that see the planet from the same body-frame place share a view
+        _, first, group = np.unique(
+            np.round(centre, 3), axis=0, return_index=True, return_inverse=True
+        )
+        samples = engine.DirectionSamples(
+            np.ascontiguousarray(g.directions, dtype=np.float64),
+            np.ascontiguousarray(g.share, dtype=np.float64),
+            np.ascontiguousarray(g.radius, dtype=np.float64),
+            np.ascontiguousarray(g.bins, dtype=np.int32),
+        )
+        result = engine.fold_distant_sphere(
+            samples,
+            np.ascontiguousarray(centre[first[group.reshape(-1)]], dtype=np.float64),
+            np.ascontiguousarray(sun_body, dtype=np.float64),
+            float(radius),
+            infrared,
+            solar,
+        )
+        q_ir = None if infrared is None else ir_flux * np.array(result.emitted)
+        q_alb = None if solar is None else np.array(result.reflected) * albedo_flux[:, None]
+        return q_ir, q_alb
+
+    return run
 
 
 def _few_albedo(

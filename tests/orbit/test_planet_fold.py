@@ -138,6 +138,43 @@ def test_blocks_of_positions(monkeypatch: pytest.MonkeyPatch) -> None:
     _check(tl, _maps(orb.DirectionGrid.octahedral(32)))
 
 
+@pytest.mark.parametrize(
+    ("orbit", "attitude", "positions"),
+    [(LOW, NADIR, 60), (ELLIPSE, INERTIAL, 40), (LOW, INERTIAL, 5)],
+)
+def test_the_engine_fold_equals_the_numpy_fold(
+    orbit: orb.Keplerian, attitude: orb.Pointing, positions: int
+) -> None:
+    """planet_loads uses the engine's compiled fold when it has one: the same loads to round-off."""
+    run = _fold.engine_fold()
+    if run is None:
+        pytest.skip("this pycanha-core has no compiled fold (fold_distant_sphere)")
+    tl = _mission(orbit, attitude).timeline(
+        anomalies=np.linspace(0.0, 360.0, positions, endpoint=False)
+    )
+    maps = _maps(orb.DirectionGrid.octahedral(64, samples=2))
+    assert maps.infrared is not None
+    assert maps.solar is not None
+    arguments = {
+        "centre": tl.planet_centre_body,
+        "sun_body": tl.to_body(unit(tl.sun_position)),
+        "radius": R,
+        "infrared": maps.infrared,
+        "solar": maps.solar,
+        "ir_flux": 240.0,
+        "albedo_flux": np.full(len(tl), 400.0),
+    }
+    samples = planet_module._grid_samples(maps.grid)
+    got_ir, got_alb = run(samples, **arguments)
+    want_ir, want_alb = _fold.fold(samples, **arguments)
+    assert got_ir is not None
+    assert want_ir is not None
+    assert got_alb is not None
+    assert want_alb is not None
+    np.testing.assert_allclose(got_ir, want_ir, rtol=0.0, atol=1e-12 * want_ir.max())
+    np.testing.assert_allclose(got_alb, want_alb, rtol=0.0, atol=1e-12 * want_alb.max())
+
+
 def test_one_band_and_no_view() -> None:
     grid = orb.DirectionGrid.octahedral(32)
     maps = _maps(grid)
