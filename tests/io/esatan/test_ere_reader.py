@@ -306,7 +306,7 @@ def test_the_procedures_read_later_are_named(tmp_path: Path) -> None:
     result = read(
         tmp_path,
         "ANALYSIS_CASE A;\nDEFINE_ANALYSIS_CASE(analysis_case = A, radiative_case = HOT);\n"
-        'GENERATE_ANALYSIS_FILE(analysis_case = A, results = "GL");\n'
+        "UNSET_HF_MULTIPLIERS(analysis_case = A);\n"
         'RUN_ESATAN(x = 1);\nPRESSURE(reference = "p", value = 1.0);\n',
     )
     codes = [d.code for d in result.diagnostics.items]

@@ -10,7 +10,10 @@ into an :class:`AnalysisCaseSpec`.
 
 What a file asks the source tool to *do* with a case -- run the analysis,
 write a template, copy a file -- is recorded as a :class:`RecordedAction`,
-never done.
+never done.  ``GENERATE_ANALYSIS_FILE`` sets the case's generation options,
+which are attributes too (``GENERATE.REF_MF``), and records that the file was
+asked for; :class:`GenerationOptions` holds them with the environment
+temperature in kelvin.
 """
 
 from __future__ import annotations
@@ -32,10 +35,14 @@ if TYPE_CHECKING:
 __all__ = [
     "ANALYSIS_DEFAULTS",
     "CASE_TYPES",
+    "GENERATION_DEFAULTS",
     "AnalysisCaseSpec",
     "AnalysisCaseState",
     "CaseFile",
     "CaseFiles",
+    "EnvironmentTable",
+    "GenerationOptions",
+    "GenerationRequest",
     "RecordedAction",
 ]
 
@@ -59,6 +66,36 @@ ANALYSIS_DEFAULTS: Mapping[str, Bound] = MappingProxyType(
         "INITIAL_CONDITION_TIME": 0.0,
     }
 )
+
+#: The generation options a case starts from, by attribute key.  ``results``
+#: has none; the heat-flux type and the ACD contents depend on the case (see
+#: :meth:`AnalysisCaseState.generation_default`).
+GENERATION_DEFAULTS: Mapping[str, Bound] = MappingProxyType(
+    {
+        "GENERATE.TITLE": "",
+        "GENERATE.SEGMENTS": False,
+        "GENERATE.ACD_FILE": True,
+        "GENERATE.REF_AVERAGED": True,
+        "GENERATE.REF_CYCLIC": True,
+        "GENERATE.REF_MINIMUM": 0.0,
+        "GENERATE.REF_DEVIATION": 0.005,
+        "GENERATE.REF_MF": 1.0,
+        "GENERATE.HF_AVERAGED": True,
+        "GENERATE.HF_CYCLIC": True,
+        "GENERATE.HF_DEVIATION": 0.005,
+        "GENERATE.HF_MF": 1.0,
+        "GENERATE.VF_MINIMUM": 0.0,
+        "GENERATE.AREA_MF": 1.0,
+        "GENERATE.ENVIRONMENT_COORDINATES": (0.0, 0.0, 0.0),
+        "GENERATE.ENVIRONMENT": 99999,
+        "GENERATE.ENVIRONMENT_TEMPERATURE": -270.0,
+        "GENERATE.INACTIVE": 99998,
+        "GENERATE.DYSTOR": 0,
+    }
+)
+
+#: ``TABS`` of a model whose temperatures are in degrees Celsius (the default).
+_CELSIUS_TABS = 273.15
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -125,6 +162,80 @@ class RecordedAction:
 
 
 @dataclass(frozen=True, kw_only=True)
+class EnvironmentTable:
+    """An environment temperature that follows a time property, in kelvin."""
+
+    property: str
+    """The PROPERTY it comes from."""
+    times: tuple[float, ...]
+    """Seconds, as the property gives them."""
+    kelvin: tuple[float, ...]
+    interpolation: str = "linear"
+    period: float | None = None
+    """The period of a cyclic property; None for a property over time."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class GenerationRequest:
+    """One ``GENERATE_ANALYSIS_FILE`` call: the case's version, and whether it wrote a file."""
+
+    version: int
+    writes_file: bool
+    """False for ``save_only = TRUE``, which only stores the options."""
+    source: str = ""
+    line: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class GenerationOptions:
+    """What the analysis file of a case is to hold, as ``GENERATE_ANALYSIS_FILE`` set it.
+
+    Temperatures are in kelvin: the environment temperature is written into
+    the analysis file as the case gives it, in the template's unit, so its
+    kelvin value is the written one plus the template's ``TABS``
+    (:attr:`tabs`).
+    """
+
+    results: tuple[str, ...]
+    """``GL``, ``HF`` or ``TRANS_HF``, ``REF``, ``TRANS_REF`` or ``VF``; empty when not given."""
+    title: str
+    segments: bool
+    acd_file: bool
+    acd_file_contents: tuple[str, ...]
+    ref_averaged: bool
+    ref_cyclic: bool
+    ref_minimum: float
+    ref_deviation: float
+    ref_mf: float
+    hf_type: str
+    hf_averaged: bool
+    hf_cyclic: bool
+    hf_deviation: float
+    hf_mf: float
+    vf_minimum: float
+    area_mf: float
+    environment_node: int
+    environment_coordinates: tuple[float, float, float]
+    environment_temperature: float | EnvironmentTable | None
+    """Kelvin, or a table in kelvin; None when the property could not be read (reported)."""
+    environment_temperature_written: float | str
+    """The value in the template's unit, or the PROPERTY's name, as the case gives it."""
+    inactive_node: int
+    dystor: int
+    tabs: float
+    """The template's ``TABS`` the kelvin values were made with."""
+    tabs_given: bool
+    """False when the template does not set ``TABS`` (or was not found): the default 273.15."""
+    requests: tuple[GenerationRequest, ...]
+    """The calls that set these options, in order."""
+
+    @property
+    def writes_file(self) -> bool:
+        """Some call asked for the analysis file to be written."""
+        return any(request.writes_file for request in self.requests)
+
+
+@dataclass(frozen=True, kw_only=True)
 class AnalysisCaseSpec:
     """An analysis case as its files left it."""
 
@@ -143,8 +254,10 @@ class AnalysisCaseSpec:
     waveband_limits: tuple[float, ...]
     thermal_model: str
     files: CaseFiles
+    generation: GenerationOptions | None
+    """None when no ``GENERATE_ANALYSIS_FILE`` named the case."""
     attributes: Mapping[str, AttributeValue]
-    """Every attribute, given or defaulted, by key (``TITLE``, ``TEMPLATE_FILE``)."""
+    """Every attribute, given or defaulted, by key (``TITLE``, ``GENERATE.REF_MF``)."""
     actions: tuple[RecordedAction, ...]
     source: str = ""
     line: int = 0
@@ -163,6 +276,14 @@ class AnalysisCaseState:
     actions: list[RecordedAction] = field(default_factory=list)
     files: CaseFiles | None = None
     """Set when a file that defines or changes the case has been read."""
+    generations: list[GenerationRequest] = field(default_factory=list)
+    enclosure: bool = False
+    """The case's one radiative case is an enclosure case (its heat flux defaults to ``E``)."""
+    tabs: float = _CELSIUS_TABS
+    """The template's ``TABS``, once the template has been looked at."""
+    tabs_given: bool = False
+    environment_table: EnvironmentTable | None = None
+    """The environment temperature's table, once its property has been read."""
 
     def set(self, key: str, value: Bound, *, expr: ast.Expr | None, source: str, line: int) -> None:
         """Set one attribute, as given in the file."""
@@ -174,8 +295,21 @@ class AnalysisCaseState:
         given = self.attributes.get(key)
         if given is not None:
             return given
-        default = ANALYSIS_DEFAULTS.get(key)
+        default = self.default(key)
         return None if default is None else AttributeValue(value=default, defaulted=True)
+
+    def default(self, key: str) -> Bound | None:
+        """The default of *key* for this case; None when it has none."""
+        if key == "GENERATE.HF_TYPE":
+            if self.value("SOLVER") == "SINDA-G":
+                return "S+A+P"
+            return "E" if self.enclosure else "S,A,P"
+        if key == "GENERATE.ACD_FILE_CONTENTS":
+            none = self.case_type()[0] == "No Radiative Case"
+            return ("None",) if none else ("RadiativeResults",)
+        if key in ANALYSIS_DEFAULTS:
+            return ANALYSIS_DEFAULTS[key]
+        return GENERATION_DEFAULTS.get(key)
 
     def value(self, key: str) -> Bound | None:
         """The value of one attribute, given or defaulted; None when it has neither."""
@@ -219,9 +353,75 @@ class AnalysisCaseState:
         items = listed if isinstance(listed, tuple) else ()
         return tuple(item.name for item in items if isinstance(item, Reference))
 
+    def environment_written(self) -> float | str:
+        """The environment temperature as the case gives it: a value, or a PROPERTY's name."""
+        value = self.value("GENERATE.ENVIRONMENT_TEMPERATURE")
+        if isinstance(value, Reference):
+            return value.name
+        return float(value) if isinstance(value, int | float) else -270.0
+
+    def generation_options(self) -> GenerationOptions | None:
+        """The generation options as they stand; None when the case was never generated."""
+        if not self.generations:
+            return None
+
+        def flag(key: str) -> bool:
+            return bool(self.value(f"GENERATE.{key}"))
+
+        def real(key: str) -> float:
+            value = self.value(f"GENERATE.{key}")
+            return float(value) if isinstance(value, int | float) else 0.0
+
+        def whole(key: str) -> int:
+            value = self.value(f"GENERATE.{key}")
+            return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+        def listed(key: str) -> tuple[str, ...]:
+            value = self.value(f"GENERATE.{key}")
+            if isinstance(value, str):
+                return tuple(part.strip() for part in value.split(",") if part.strip())
+            items = value if isinstance(value, tuple) else ()
+            return tuple(item for item in items if isinstance(item, str))
+
+        written = self.environment_written()
+        temperature: float | EnvironmentTable | None = (
+            self.environment_table if isinstance(written, str) else written + self.tabs
+        )
+        point = _floats(self.value("GENERATE.ENVIRONMENT_COORDINATES")) or (0.0, 0.0, 0.0)
+        return GenerationOptions(
+            results=listed("RESULTS"),
+            title=str(self.value("GENERATE.TITLE")),
+            segments=flag("SEGMENTS"),
+            acd_file=flag("ACD_FILE"),
+            acd_file_contents=listed("ACD_FILE_CONTENTS"),
+            ref_averaged=flag("REF_AVERAGED") or real("REF_DEVIATION") > 0.0,
+            ref_cyclic=flag("REF_CYCLIC"),
+            ref_minimum=real("REF_MINIMUM"),
+            ref_deviation=real("REF_DEVIATION"),
+            ref_mf=real("REF_MF"),
+            hf_type=str(self.value("GENERATE.HF_TYPE")),
+            hf_averaged=flag("HF_AVERAGED"),
+            hf_cyclic=flag("HF_CYCLIC"),
+            hf_deviation=real("HF_DEVIATION"),
+            hf_mf=real("HF_MF"),
+            vf_minimum=real("VF_MINIMUM"),
+            area_mf=real("AREA_MF"),
+            environment_node=whole("ENVIRONMENT"),
+            environment_coordinates=(point[0], point[1], point[2]),
+            environment_temperature=temperature,
+            environment_temperature_written=written,
+            inactive_node=whole("INACTIVE"),
+            dystor=whole("DYSTOR"),
+            tabs=self.tabs,
+            tabs_given=self.tabs_given,
+            requests=tuple(self.generations),
+        )
+
     def spec(self) -> AnalysisCaseSpec:
         """The case frozen as it stands."""
         keys = set(ANALYSIS_DEFAULTS) | set(self.attributes)
+        if self.generations:
+            keys |= {*GENERATION_DEFAULTS, "GENERATE.HF_TYPE", "GENERATE.ACD_FILE_CONTENTS"}
         attributes = {key: found for key in sorted(keys) if (found := self.get(key)) is not None}
         case_type, given = self.case_type()
         files = self.files or CaseFiles(working_directory=None, template=None, analysis=None)
@@ -238,6 +438,7 @@ class AnalysisCaseState:
             waveband_limits=_floats(self.value("WAVEBANDARRAY")),
             thermal_model=str(self.value("THERMAL_MODEL")),
             files=files,
+            generation=self.generation_options(),
             attributes=MappingProxyType(attributes),
             actions=tuple(self.actions),
             source=self.source,

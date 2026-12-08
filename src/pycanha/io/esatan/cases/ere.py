@@ -33,11 +33,18 @@ from ..lang.diagnostics import DiagnosticCollector
 from ..lang.interpreter import Interpreter
 from ..lang.parser import INCLUDE_SUFFIXES, parse_file
 from ..lang.signatures import ArgType, Binding, Param, Reference, Signature, bind
-from .analysis import CASE_TYPES, AnalysisCaseState, RecordedAction
+from .analysis import (
+    CASE_TYPES,
+    AnalysisCaseState,
+    EnvironmentTable,
+    GenerationRequest,
+    RecordedAction,
+)
 from .erk import PROCEDURES as ERK_PROCEDURES
 from .executor import CaseExecutor, Procedure, ReportedError, tally_structure
 from .files import FileLocator, case_files, written_paths
 from .session import CaseFileRead, WorkbenchSession
+from .template import CELSIUS_TABS, template_tabs
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -49,11 +56,14 @@ if TYPE_CHECKING:
     from .analysis import CaseFile
 
 __all__ = [
+    "ACD_CONTENTS",
     "ANALYSIS_ATTRIBUTES",
     "FILE_PROCEDURES",
+    "HF_TYPES",
     "LATER_PROCEDURES",
     "LEGACY_PROCEDURES",
     "PROCEDURES",
+    "RESULT_TYPES",
     "RUN_OPTIONS",
     "read_esatan_ere",
 ]
@@ -170,6 +180,52 @@ EXPORT_FE_TEMPERATURES = Signature(
 
 CALCULATE_CONDUCTORS = Signature("CALCULATE_CONDUCTORS", ())
 
+#: Results an analysis file may hold.
+RESULT_TYPES = ("HF", "TRANS_HF", "REF", "TRANS_REF", "VF", "GL")
+
+#: The heat-flux types, in the spelling the language uses; matched without
+#: regard to case or spaces.
+HF_TYPES = ("S,A,P", "S+A+P", "S+A,P", "S+A", "S", "A", "P", "E")
+
+#: What an ACD file may hold besides the property arrays.
+ACD_CONTENTS = ("RadiativeResults", "Conductors", "Nodes", "Full")
+
+GENERATE_ANALYSIS_FILE = Signature(
+    "GENERATE_ANALYSIS_FILE",
+    (
+        _CASE,
+        Param(name="results", type=ArgType.STRING_LIST, choices=RESULT_TYPES),
+        Param(name="title", type=_STRING),
+        Param(name="segments", type=_LOGICAL),
+        Param(name="acd_file", type=_LOGICAL),
+        Param(name="acd_file_contents", type=ArgType.NAMES),
+        Param(name="ref_averaged", type=_LOGICAL),
+        Param(name="ref_cyclic", type=_LOGICAL),
+        Param(name="ref_minimum", type=_REAL, deprecated=True),
+        Param(name="ref_deviation", type=_REAL),
+        Param(name="ref_mf", type=_REAL),
+        Param(name="hf_type", type=_STRING),
+        Param(name="hf_averaged", type=_LOGICAL),
+        Param(name="hf_cyclic", type=_LOGICAL),
+        Param(name="hf_deviation", type=_REAL),
+        Param(name="hf_mf", type=_REAL, deprecated=True),
+        Param(name="vf_minimum", type=_REAL, deprecated=True),
+        Param(name="area_mf", type=_REAL),
+        Param(name="deep_space", type=_INTEGER, deprecated=True),
+        Param(name="environment_coordinates", type=ArgType.VECTOR),
+        Param(name="environment", type=_INTEGER),
+        Param(name="environment_temperature", type=ArgType.REAL_OR_PROPERTY),
+        Param(name="inactive", type=_INTEGER),
+        Param(name="dystor", type=_INTEGER),
+        Param(name="save_only", type=_LOGICAL),
+        _STATUS,
+    ),
+)
+
+#: Options of GENERATE_ANALYSIS_FILE that are the case's attributes (all but
+#: the case, the status variable and ``save_only``).
+_NOT_STORED = frozenset({"analysis_case", "error_code", "save_only", "deep_space"})
+
 #: Attributes of an analysis case that may be set or read on their own, and
 #: the argument of DEFINE_ANALYSIS_CASE each one is.
 ANALYSIS_ATTRIBUTES: Mapping[str, str] = {
@@ -195,7 +251,6 @@ ANALYSIS_ATTRIBUTES: Mapping[str, str] = {
 #: Procedures of an analysis-case file that are named but not read yet, with
 #: what is missing without them.
 LATER_PROCEDURES: Mapping[str, str] = {
-    "GENERATE_ANALYSIS_FILE": "the case has no options for its analysis file",
     "SET_BOUNDARY_CONDITION": "the boundary condition is not tied to the case",
     "SET_CAPACITANCE_OVERRIDE": "the capacitance override is not tied to the case",
     "SET_CONTACT_ZONE": "the contact zone keeps its default inclusion",
@@ -537,10 +592,171 @@ def _not_applicable(
     _record(executor, binding, call, target)
 
 
+def _generate_analysis_file(
+    executor: CaseExecutor, binding: Binding, call: ast.Call, _target: str | None
+) -> None:
+    state = _case(executor, binding)
+    if state is None:
+        return
+    line = call.line
+    _option_list(executor, binding, "hf_type", HF_TYPES, line)
+    _acd_contents(executor, binding, line)
+    for name in ("ref_deviation", "hf_deviation"):
+        deviation = binding.get(name)
+        if isinstance(deviation, float) and deviation < 0.0:
+            executor.error("VALUE_RANGE", f"{name} = {deviation} is negative; it is not read", line)
+            del binding.arguments[name]
+    _deep_space(executor, binding, line)
+    _check_results(executor, state, binding, line)
+    for name, argument in binding.arguments.items():
+        if name in _NOT_STORED:
+            continue
+        state.set(
+            f"GENERATE.{name.upper()}",
+            argument.value,
+            expr=argument.expr,
+            source=call.source,
+            line=line,
+        )
+    _touch(executor, state.name)
+    state.enclosure = _single_enclosure(executor, state)
+    if state.value("GENERATE.REF_AVERAGED") is False:
+        deviation = state.value("GENERATE.REF_DEVIATION")
+        if isinstance(deviation, float) and deviation > 0.0:
+            executor.warning(
+                "DEVIATION_AVERAGE",
+                f"ref_averaged = FALSE with ref_deviation {deviation} > 0: read as TRUE, as the "
+                "source tool documents for a positive deviation (not established by a run)",
+                line,
+            )
+    defaulted = [
+        key.lower()
+        for key in ("ENVIRONMENT", "INACTIVE")
+        if f"GENERATE.{key}" not in state.attributes
+    ]
+    if defaulted:
+        executor.met("default environment or inactive node", line)
+        executor.info(
+            "DEFAULT_NODE_NUMBER",
+            f"{' and '.join(defaulted)} not given: read as 99999 / 99998, which the source tool "
+            "moves above the model's own node numbers when they reach these",
+            line,
+        )
+    writes = binding.get("save_only") is not True
+    state.generations.append(
+        GenerationRequest(version=state.version, writes_file=writes, source=call.source, line=line)
+    )
+
+
+def _option_list(
+    executor: CaseExecutor, binding: Binding, name: str, options: tuple[str, ...], line: int
+) -> None:
+    """Match a STRING option without regard to case or spaces, as its canonical spelling."""
+    argument = binding.arguments.get(name)
+    if argument is None or not isinstance(argument.value, str):
+        return
+    key = "".join(argument.value.split()).upper()
+    chosen = next((option for option in options if option.upper() == key), None)
+    if chosen is None:
+        executor.error(
+            "OPTION_VALUE",
+            f'{binding.signature.name}: {name} = "{argument.value}" is not one of '
+            + ", ".join(f'"{option}"' for option in options)
+            + "; the argument was not read",
+            line,
+        )
+        del binding.arguments[name]
+        return
+    executor.met(f'{binding.signature.name}({name}="{chosen}")', line)
+    binding.arguments[name] = replace(argument, value=chosen)
+
+
+def _acd_contents(executor: CaseExecutor, binding: Binding, line: int) -> None:
+    """The ACD contents: one string listing them, or a list of strings; each one known."""
+    argument = binding.arguments.get("acd_file_contents")
+    if argument is None or not isinstance(argument.value, tuple):
+        return
+    parts = [
+        part.strip() for item in argument.value if isinstance(item, str) for part in item.split(",")
+    ]
+    chosen = []
+    for part in filter(None, parts):
+        match = next((option for option in ACD_CONTENTS if option.upper() == part.upper()), None)
+        if match is None:
+            executor.error(
+                "OPTION_VALUE",
+                f'GENERATE_ANALYSIS_FILE: acd_file_contents "{part}" is not one of '
+                + ", ".join(f'"{option}"' for option in ACD_CONTENTS)
+                + "; the argument was not read",
+                line,
+            )
+            del binding.arguments["acd_file_contents"]
+            return
+        executor.met(f'GENERATE_ANALYSIS_FILE(acd_file_contents="{match}")', line)
+        chosen.append(match)
+    binding.arguments["acd_file_contents"] = replace(argument, value=tuple(chosen))
+    if binding.get("acd_file") is False and chosen:
+        executor.warning(
+            "ACD_CONTENTS",
+            "acd_file_contents is given with acd_file = FALSE, where it must be empty; the "
+            "contents are kept and no ACD file is expected",
+            line,
+        )
+
+
+def _deep_space(executor: CaseExecutor, binding: Binding, line: int) -> None:
+    """The deprecated environment node number, read as ``environment`` when that is not given."""
+    argument = binding.arguments.get("deep_space")
+    if argument is None:
+        return
+    if "environment" in binding:
+        executor.info(
+            "DEEP_SPACE",
+            "deep_space is given with environment; environment is read, deep_space is not",
+            line,
+        )
+        return
+    binding.arguments["environment"] = replace(argument, spelled="deep_space")
+
+
+def _check_results(
+    executor: CaseExecutor, state: AnalysisCaseState, binding: Binding, line: int
+) -> None:
+    """Refuse a results list the source tool does not allow, before it is stored."""
+    results = binding.get("results")
+    if not isinstance(results, str):
+        return
+    chosen = set(results.split(", "))
+    why = ""
+    if len(chosen & {"HF", "TRANS_HF"}) > 1:
+        why = "it holds both HF and TRANS_HF"
+    elif len(chosen & {"REF", "TRANS_REF", "VF"}) > 1:
+        why = "it holds more than one of REF, TRANS_REF and VF"
+    elif "TRANS_HF" in chosen and _single_enclosure(executor, state):
+        why = "the case's radiative case is an enclosure, which has no transient heat fluxes"
+    if why:
+        executor.error(
+            "RESULTS",
+            f'results = "{results}" is not read: {why}; the case keeps the results it had',
+            line,
+        )
+        del binding.arguments["results"]
+
+
+def _single_enclosure(executor: CaseExecutor, state: AnalysisCaseState) -> bool:
+    """The case has one radiative case, and it is an enclosure case."""
+    names = state.radiative_case_names()
+    if len(names) != 1 or state.case_type()[0] != "Single Radiative Case":
+        return False
+    radiative = executor.session.radiative_cases.get(names[0])
+    return radiative is not None and radiative.spec().mission_type == "enclosure"
+
+
 #: The procedures this reader runs.
 PROCEDURES: Mapping[str, Procedure] = {
     "DEFINE_ANALYSIS_CASE": Procedure(DEFINE_ANALYSIS_CASE, _define_analysis_case),
     "DEFINE_PROPERTY": ERK_PROCEDURES["DEFINE_PROPERTY"],
+    "GENERATE_ANALYSIS_FILE": Procedure(GENERATE_ANALYSIS_FILE, _generate_analysis_file),
     "RUN_ANALYSIS": Procedure(RUN_ANALYSIS, _run_analysis),
     "GENERATE_TEMPLATE": Procedure(GENERATE_TEMPLATE, _record),
     "VALIDATE_TEMPLATE": Procedure(VALIDATE_TEMPLATE, _not_applicable),
@@ -647,6 +863,113 @@ def _find_files(executor: _EreExecutor, path: str | Path, *, relocate: bool) -> 
 
     for state in states:
         state.files = case_files(state, locator, missing=missing, relative=relative)
+        _check_generation(executor, state)
+
+
+def _check_generation(executor: _EreExecutor, state: AnalysisCaseState) -> None:
+    """The template's TABS, and the environment temperature in kelvin."""
+    if not state.generations:
+        return
+    last = state.generations[-1]
+
+    def report(severity: str, code: str, message: str) -> None:
+        add = getattr(executor.diagnostics, severity)
+        add(code, message, line=last.line, source=last.source or None)
+
+    template = state.files.template if state.files is not None else None
+    if template is not None and template.exists and template.path is not None:
+        tabs = template_tabs(template.path)
+        state.tabs, state.tabs_given = tabs.value, tabs.given
+        if tabs.unread and not tabs.given:
+            report(
+                "info",
+                "ERE_TABS_ASSUMED",
+                f"the template does not set TABS where it could be read (not found: "
+                f"{', '.join(tabs.unread)}); 273.15, degrees Celsius, is assumed",
+            )
+    written = state.environment_written()
+    if isinstance(written, str):
+        state.environment_table = _environment_table(executor.session, state, written, report)
+    if state.tabs != CELSIUS_TABS:
+        shown = written if isinstance(written, str) else f"{written}"
+        report(
+            "warning",
+            "ERE_ENVIRONMENT_UNCONVERTED",
+            f"the template sets TABS = {state.tabs}: the environment temperature {shown} is "
+            "written into the analysis file as given, not converted, as the source tool does, "
+            f"so it stands for {shown} in the template's unit (+ {state.tabs} for kelvin)",
+        )
+
+
+def _environment_table(
+    session: WorkbenchSession,
+    state: AnalysisCaseState,
+    name: str,
+    report: Callable[[str, str, str], None],
+) -> EnvironmentTable | None:
+    """The environment temperature's property as a table in kelvin; None, reported, if it fails."""
+    found = _property_table(session, name)
+    if found is None:
+        report(
+            "error",
+            "ERE_ENVIRONMENT_PROPERTY",
+            f"environment_temperature names the property '{name}', whose table was not read; "
+            "the case has no environment temperature",
+        )
+        return None
+    dependence, rows, interpolation, period = found
+    if dependence not in ("TIME", "TIME_CYCLIC"):
+        report(
+            "error",
+            "ERE_ENVIRONMENT_PROPERTY",
+            f"environment_temperature names the {dependence} property '{name}', where a time "
+            "property is needed; the case has no environment temperature",
+        )
+        return None
+    if dependence == "TIME_CYCLIC" or interpolation != "linear":
+        report(
+            "warning",
+            "ERE_ENVIRONMENT_TABLE_FORM",
+            f"the environment temperature follows the {dependence} property '{name}' "
+            f"({interpolation}): kept as a table, but how the source tool writes this kind is "
+            "not established (a time property is written as a linear interpolation in time)",
+        )
+    return EnvironmentTable(
+        property=name,
+        times=tuple(time for time, _ in rows),
+        kelvin=tuple(value + state.tabs for _, value in rows),
+        interpolation=interpolation,
+        period=period if dependence == "TIME_CYCLIC" else None,
+    )
+
+
+def _property_table(
+    session: WorkbenchSession, name: str
+) -> tuple[str, list[tuple[float, float]], str, float | None] | None:
+    """Dependence, rows, interpolation and period of the property *name*, from any file read."""
+    spec = session.properties.get(name)
+    if spec is not None:
+        rows = [(row[0], row[1]) for row in spec.data.rows() if len(row) == 2]
+        return spec.dependence, rows, spec.interpolation, spec.period
+    deferred = session.deferred
+    records = [] if deferred is None else [r for r in deferred.property_tables if r.name == name]
+    if not records:
+        return None
+    arguments = records[-1].arguments
+    data = arguments.get("data")
+    flat = (
+        [item for item in data if isinstance(item, int | float)] if isinstance(data, tuple) else []
+    )
+    if not flat or len(flat) % 2:
+        return None
+    rows = [(float(flat[i]), float(flat[i + 1])) for i in range(0, len(flat), 2)]
+    period = arguments.get("period")
+    return (
+        str(arguments.get("dependence", "")).upper(),
+        rows,
+        str(arguments.get("interpolation", "linear")),
+        float(period) if isinstance(period, int | float) else None,
+    )
 
 
 def _check_header(parsed: ast.ModelFile, session: WorkbenchSession, executor: CaseExecutor) -> None:

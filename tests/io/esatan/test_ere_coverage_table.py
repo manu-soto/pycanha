@@ -125,6 +125,9 @@ FOR (i = 1; i <= 2; i = i + 1)
     v[i] = 1.0;
 END_FOR
 IF (flag) THEN
+    GENERATE_ANALYSIS_FILE(analysis_case = A, results = "GL, REF", hf_type = "S,A,P",
+        environment = 9, inactive = 8, environment_temperature = p, acd_file_contents = "Nodes",
+        error_code = err);
     RUN_ANALYSIS(analysis_case = A, options = "PreProcess,Solve", error_code = err);
 END_IF
 DELETE err;
@@ -147,6 +150,11 @@ def test_a_file_using_every_construct_read_meets_none_without_a_row(tmp_path: Pa
     met = set(read.tally.counts)
     assert {'RUN_ANALYSIS(options="PreProcess,Solve")', "attribute TITLE", "read TITLE"} <= met
     assert {"FOR / WHILE / REPEAT", "IF / SWITCH", "CONDUCTOR declaration"} <= met
+    assert {
+        'GENERATE_ANALYSIS_FILE(hf_type="S,A,P")',
+        'GENERATE_ANALYSIS_FILE(acd_file_contents="Nodes")',
+        'GENERATE_ANALYSIS_FILE(results="REF")',
+    } <= met
     for construct in met:
         assert ere_table().row("ere", construct).status in (Status.EXACT, Status.RECORDED)
 

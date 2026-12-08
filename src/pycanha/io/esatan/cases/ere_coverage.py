@@ -22,8 +22,10 @@ from typing import TYPE_CHECKING
 from pycanha.io.coverage import CoverageRow, CoverageTable, Effect, Status
 
 from .ere import (
+    ACD_CONTENTS,
     ANALYSIS_ATTRIBUTES,
     FILE_PROCEDURES,
+    HF_TYPES,
     LATER_PROCEDURES,
     PROCEDURES,
     RUN_OPTIONS,
@@ -44,7 +46,11 @@ _OUTPUT = Effect.OUTPUT
 _NONE = Effect.NONE
 
 #: Options the reader matches itself, without regard to case or spaces, by argument.
-HAND_OPTIONS: Mapping[str, tuple[str, ...]] = {"RUN_ANALYSIS(options)": RUN_OPTIONS}
+HAND_OPTIONS: Mapping[str, tuple[str, ...]] = {
+    "RUN_ANALYSIS(options)": RUN_OPTIONS,
+    "GENERATE_ANALYSIS_FILE(hf_type)": HF_TYPES,
+    "GENERATE_ANALYSIS_FILE(acd_file_contents)": ACD_CONTENTS,
+}
 
 
 def _row(
@@ -135,6 +141,56 @@ _OVERRIDES: dict[str, CoverageRow] = {
         _row("argument", "COPY_FILE(error_code)", note=_STATUS_NOTE),
         _row("argument", "DELETE_FILE(error_code)", note=_STATUS_NOTE),
         _row("argument", "EXPORT_FE_TEMPERATURES(error_code)", note=_STATUS_NOTE),
+        _row("argument", "GENERATE_ANALYSIS_FILE(error_code)", note=_STATUS_NOTE),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(results)",
+            note="no default is established: not given, the case holds none",
+        ),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(acd_file)",
+            note="default TRUE: the analysis file then keeps part of the model in the ACD file",
+        ),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(hf_type)",
+            note='default "S,A,P"; "E" when the one radiative case is an enclosure; "S+A+P" '
+            "for SINDA-G",
+        ),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(ref_deviation)",
+            note="default 0.005 (the stored default of a run)",
+        ),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(hf_deviation)",
+            note="default 0.005 (the stored default of a run)",
+        ),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(environment_temperature)",
+            note="default -270.0, in the template's unit; kelvin = as written + the template's "
+            "TABS; a time PROPERTY becomes a table in kelvin",
+        ),
+        _row("argument", "GENERATE_ANALYSIS_FILE(ref_minimum)", note="deprecated; kept"),
+        _row("argument", "GENERATE_ANALYSIS_FILE(vf_minimum)", note="deprecated; kept"),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(hf_mf)",
+            note="deprecated; kept as the model-wide heat-flux multiplier it stands for",
+        ),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(deep_space)",
+            note="deprecated; read as environment when that is not given",
+        ),
+        _row(
+            "argument",
+            "GENERATE_ANALYSIS_FILE(save_only)",
+            note="stores the options without asking for the file",
+        ),
     )
 }
 
@@ -470,6 +526,76 @@ _STATEMENTS = (
         _APPROXIMATED,
         "ERE_RELATIVE_PATH",
         note="looked for in the working directory; the source tool asks for an absolute path",
+    ),
+    # -- generation options
+    _row(
+        "generation",
+        "results not allowed together",
+        _REFUSED,
+        "ERE_RESULTS",
+        effect=_RESULTS,
+        consequence="the case keeps the results it had",
+    ),
+    _row(
+        "generation",
+        "ref_averaged FALSE with a positive deviation",
+        _APPROXIMATED,
+        "ERE_DEVIATION_AVERAGE",
+        effect=_RESULTS,
+        consequence="read as TRUE, as the source tool documents; not established by a run",
+    ),
+    _row(
+        "generation",
+        "ACD contents with acd_file FALSE",
+        _APPROXIMATED,
+        "ERE_ACD_CONTENTS",
+        note="the contents are kept; no ACD file is expected",
+    ),
+    _row(
+        "generation",
+        "deep_space with environment",
+        _NA,
+        "ERE_DEEP_SPACE",
+        note="environment is read",
+    ),
+    _row(
+        "generation",
+        "default environment or inactive node",
+        _APPROXIMATED,
+        "ERE_DEFAULT_NODE_NUMBER",
+        note="99999 / 99998; the source tool moves them above the model's own numbers when "
+        "those reach them, which is checked when the thermal model is built",
+    ),
+    _row(
+        "generation",
+        "template TABS not found",
+        _APPROXIMATED,
+        "ERE_TABS_ASSUMED",
+        note="an include of the template's constants was not found; 273.15 assumed",
+    ),
+    _row(
+        "generation",
+        "environment under a template TABS other than 273.15",
+        _EXACT,
+        "ERE_ENVIRONMENT_UNCONVERTED",
+        note="written unconverted, as the source tool does; warned, since the case most likely "
+        "meant degrees Celsius",
+    ),
+    _row(
+        "generation",
+        "environment property without a time table",
+        _REFUSED,
+        "ERE_ENVIRONMENT_PROPERTY",
+        effect=_RESULTS,
+        consequence="the case has no environment temperature",
+    ),
+    _row(
+        "generation",
+        "environment property cyclic or step-wise",
+        _APPROXIMATED,
+        "ERE_ENVIRONMENT_TABLE_FORM",
+        effect=_RESULTS,
+        consequence="kept as a table; how the source tool writes it is not established",
     ),
     # -- procedures not read, and their failures
     *(
