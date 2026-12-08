@@ -9,7 +9,7 @@ say is checked against it, and every difference is reported:
 
 * the environment node, its temperature (in kelvin, through the template's and
   the file's ``TABS``) or the array of its time property, and the inactive node;
-* the file's ``TABS`` against the template's, its model name against the case's;
+* the file's ``TABS`` against the template's, its model name against the title;
 * whether an analysis case definition file is announced as ``acd_file`` asks;
 * radiative conductors present when the results ask for them;
 * the orbit period and positions, once the radiative case's mission is read.
@@ -146,8 +146,8 @@ def _check(
     if not _close(reader.tabs, generation.tabs):
         differ("TABS", generation.tabs, reader.tabs)
     model, announced = _model_line(path)
-    if model.upper() != analysis.name.upper():
-        differ("the model name ($MODEL)", analysis.name, model)
+    if model.upper() != generation.title.upper():
+        differ("the model name ($MODEL, the generation's title)", generation.title, model)
     if announced != generation.acd_file:
         differ("the analysis case definition file (ACDFILE)", generation.acd_file, announced)
     conductors = reader.block_texts.get("$CONDUCTORS", "")
@@ -231,7 +231,7 @@ def _labelled(labels: dict[int, str], label: str) -> object:
 def _model_line(path: Path) -> tuple[str, bool]:
     """The model name the file's ``$MODEL`` line gives, and whether it announces an ACD file.
 
-    The source tool names the model of an analysis file after its analysis case.
+    The source tool names the model of an analysis file by the generation's title.
     """
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:

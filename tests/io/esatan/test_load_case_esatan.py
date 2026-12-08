@@ -23,7 +23,7 @@ ANALYSIS_CASE RUN;
 DEFINE_ANALYSIS_CASE(analysis_case = RUN, radiative_case = R, working_directory = "{work}",
     analysis_file = "RUN.d", template_file = "{work}/RUN.tpl");
 GENERATE_ANALYSIS_FILE(analysis_case = RUN, results = "GL, REF", environment = 900,
-    environment_temperature = {env}, inactive = 901, acd_file = FALSE);
+    environment_temperature = {env}, inactive = 901, acd_file = FALSE, title = "RUN");
 END_MODEL
 """
 
