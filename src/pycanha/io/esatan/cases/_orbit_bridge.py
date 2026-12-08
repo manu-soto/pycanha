@@ -56,8 +56,8 @@ def build(
     planet = orb.Planet(
         radius=radius,
         mu=_real(spec, "gc") * radius * radius,
-        albedo=_real(spec, "planet_albedo"),
-        ir_temperature=_real(spec, "planet_temperature"),
+        albedo=_surface(spec, "albedo", "planet_albedo"),
+        ir_temperature=_surface(spec, "temperature", "planet_temperature"),
         ir_emissivity=_real(spec, "planet_infra_red_emissivity"),
     )
     override = _real(spec, "solar_const_override")
@@ -96,6 +96,50 @@ def build(
         stefan_boltzmann=PARITY_STEFAN_BOLTZMANN if esatan else orb.STEFAN_BOLTZMANN,
     )
     return mission, positions
+
+
+#: The arguments of a planet matrix, by quantity: method, matrix, interpolation, offsets.
+_MAP_ARGUMENTS = {
+    "temperature": (
+        "planet_temperature_method",
+        "planet_temperature_distribution",
+        "planet_temperature_interpolate",
+        "planet_temp_offset_lat",
+        "planet_temp_offset_long",
+    ),
+    "albedo": (
+        "planet_albedo_method",
+        "planet_albedo_distribution",
+        "planet_albedo_interpolate",
+        "planet_albedo_offset_lat",
+        "planet_albedo_offset_long",
+    ),
+}
+
+
+def _surface(spec: MissionSpec, quantity: str, uniform: str) -> float | orb.SurfaceMap:
+    """The planet's temperature or albedo: a uniform value, or a latitude x longitude matrix.
+
+    The file's rows are latitudes from +90 down to -90 degrees and its columns longitudes in
+    equal steps ending at +180, on a frame tied to the Sun: the order of
+    :class:`pycanha.orbit.SurfaceMap`, so the matrix is taken as written.
+    """
+    method, matrix, interpolate, offset_lat, offset_long = _MAP_ARGUMENTS[quantity]
+    if str(spec.value(method)) != "MATRIX":
+        return _real(spec, uniform)
+    table = spec.value(matrix)
+    if table is None:
+        msg = f"{method} is MATRIX and {matrix} is not given"
+        raise ValueError(msg)
+    if not isinstance(table, Matrix):
+        msg = f"{matrix} is not a REAL matrix"
+        raise TypeError(msg)
+    return orb.SurfaceMap(
+        values=np.asarray(table.rows(), dtype=np.float64),
+        latitude_offset=_real(spec, offset_lat),
+        longitude_offset=_real(spec, offset_long),
+        interpolate=spec.value(interpolate) is True,
+    )
 
 
 def _keplerian(spec: MissionSpec, first: float, start: float) -> orb.Keplerian:

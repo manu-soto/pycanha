@@ -400,14 +400,8 @@ REFUSALS = (
     _Refusal(
         "PLANET_MAP",
         "planet_temperature_method",
-        _is("MATRIX", "CALCULATED"),
-        "the planet's temperature is read as uniform only",
-    ),
-    _Refusal(
-        "PLANET_MAP",
-        "planet_albedo_method",
-        _is("MATRIX"),
-        "the planet's albedo is read as uniform only",
+        _is("CALCULATED"),
+        "the planet's temperature is read as uniform or as a matrix only",
     ),
     _Refusal(
         "ROTATING_MAP",

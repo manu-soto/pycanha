@@ -170,7 +170,7 @@ def _recorded(argument: str, note: str) -> CoverageRow:
 
 _MOON = "used by a moon-centred mission or intrinsic positioning only, both refused"
 _SURFACE = "used by surface missions and orientation ephemerides only, both refused"
-_MAPS = "used with a MATRIX or CALCULATED planet only"
+_MAPS = "used by a CALCULATED planet only, which is refused"
 _SPIN = "used by a spinning craft only, which is refused"
 
 #: The mission's arguments and options that are not read exactly.
@@ -198,21 +198,9 @@ _MISSION_OVERRIDES = (
     ),
     _refused_option(
         "planet_temperature_method",
-        "MATRIX",
-        "ERK_PLANET_MAP",
-        "the planet's temperature is read as uniform only",
-    ),
-    _refused_option(
-        "planet_temperature_method",
         "CALCULATED",
         "ERK_PLANET_MAP",
-        "the planet's temperature is read as uniform only",
-    ),
-    _refused_option(
-        "planet_albedo_method",
-        "MATRIX",
-        "ERK_PLANET_MAP",
-        "the planet's albedo is read as uniform only",
+        "the planet's temperature is read as uniform or as a matrix only",
     ),
     _recorded("start_date", "a date: used by intrinsic positioning and rotating maps only"),
     _recorded("planet_name", "a name"),
@@ -247,16 +235,23 @@ _MISSION_OVERRIDES = (
     *(
         _recorded(name, _MAPS)
         for name in (
-            "planet_temperature_distribution",
-            "planet_temperature_interpolate",
-            "planet_temp_offset_lat",
-            "planet_temp_offset_long",
             "planet_num_lat_steps",
             "planet_num_long_steps",
             "planet_solar_absorptivity",
             "planet_minimum_temperatures",
-            "planet_albedo_distribution",
-            "planet_albedo_interpolate",
+        )
+    ),
+    *(
+        _row(
+            "argument",
+            f"DEFINE_MISSION({name})",
+            note="a longitude offset moves the map east by it; a latitude offset tilts the map so "
+            "that its equator crosses the sunward meridian at that latitude, as the source "
+            "tool does",
+        )
+        for name in (
+            "planet_temp_offset_lat",
+            "planet_temp_offset_long",
             "planet_albedo_offset_lat",
             "planet_albedo_offset_long",
         )
