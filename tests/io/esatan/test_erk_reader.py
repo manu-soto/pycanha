@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from pycanha.io.coverage import CoverageReport, Effect
 from pycanha.io.esatan.cases import read_erg_session, read_esatan_erk
+from pycanha.io.esatan.cases.erk_coverage import erk_table
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.lang.signatures import Matrix
 
@@ -256,6 +258,7 @@ def test_trace_passes_follow_the_criticalities_present(tmp_path: Path) -> None:
 def test_what_is_not_read_is_named(tmp_path: Path, body: str, code: str) -> None:
     result = read(tmp_path, f"RADIATIVE_CASE A;\n{body}\n")
     assert code in result.diagnostics.codes()
+    assert not result.tally.unknown
 
 
 def test_a_header_asking_for_bound_values_is_named(tmp_path: Path) -> None:
@@ -320,6 +323,23 @@ def test_an_integer_for_a_real_refuses_the_whole_call(tmp_path: Path) -> None:
 def test_strict_raises_on_the_first_construct_not_read(tmp_path: Path) -> None:
     with pytest.raises(EsatanParseError, match="ERK_PROCEDURE_NOT_READ"):
         read(tmp_path, "RADIATIVE_CASE A;\nDEFINE_MISSION(radiative_case = A);\n", strict=True)
+
+
+def test_a_read_joins_a_coverage_report(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        "RADIATIVE_CASE A;\nDEFINE_ACCURACY(radiative_case = A, seed = 5);\n"
+        "DEFINE_MISSION(radiative_case = A);\n",
+    )
+    report = CoverageReport(erk_table(), name="A")
+    report.add(result.diagnostics, result.tally, file_kind="erk")
+    constructs = {entry.construct: entry for entry in report.entries}
+    assert constructs["DEFINE_ACCURACY(seed)"].count == 1
+    assert constructs["RADIATIVE_CASE declaration"].count == 1
+    assert constructs["DEFINE_MISSION"].codes == ("ERK_PROCEDURE_NOT_READ",)
+    assert [entry.construct for entry in report.serious()] == ["DEFINE_MISSION"]
+    assert report.serious()[0].effect is Effect.RESULTS
+    assert report.headline().endswith("1 refused")
 
 
 def test_an_albedo_flux_needs_its_planet_flux(tmp_path: Path) -> None:

@@ -20,7 +20,8 @@ Read here: radiative-case and property declarations, ``DEFINE_RADIATIVE_CASE``,
 attributes, values and control flow.  The mission, cavities and the
 attributes and functions an orbit answers (the number of positions, the
 eclipse test) are named and refused, as is everything else the file holds
-that this reader does not read.
+that this reader does not read; the coverage table
+(:mod:`.erk_coverage`) lists each construct with what is done with it.
 """
 
 from __future__ import annotations
@@ -645,8 +646,11 @@ def read_esatan_erk(
     the cases use what it declares.  With *strict*, the first construct this
     reader refuses, or reads wrongly, raises; otherwise every one is reported
     and the read goes on.  The tally counts every construct met against
-    *table* (an empty one when None), for the coverage report.
+    *table* (the reader's own coverage table when None), for the coverage
+    report.
     """
+    from .erk_coverage import erk_table  # noqa: PLC0415 -- the table imports this module
+
     if session is None:
         session = WorkbenchSession()
     collector = DiagnosticCollector(
@@ -655,7 +659,7 @@ def read_esatan_erk(
         operation="Read ESATAN radiative cases",
         on_diagnostic=on_diagnostic,
     )
-    tally = CoverageTally(table if table is not None else CoverageTable(()), "erk")
+    tally = CoverageTally(table if table is not None else erk_table(), "erk")
 
     def relocated(old: str, new: Path) -> None:
         collector.info("ERK_INCLUDE_RELOCATED", f"includes under '{old}' are read from '{new}'")
