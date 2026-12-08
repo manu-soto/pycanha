@@ -228,11 +228,12 @@ def test_file_operations_are_recorded_not_done(tmp_path: Path) -> None:
     assert "ERE_FILE_ACTION_NOT_DONE" in result.diagnostics.codes()
 
 
-def test_files_are_found_where_they_say_or_next_to_the_case_file(tmp_path: Path) -> None:
+def test_relative_files_are_found_in_the_working_directory_only(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir()
     (work / "case.tpl").write_text("$MODEL M\n", encoding="utf-8")
-    (tmp_path / "global.dat").write_text("", encoding="utf-8")
+    (work / "global.dat").write_text("", encoding="utf-8")
+    (tmp_path / "missing.inc").write_text("", encoding="utf-8")
     result = read(
         tmp_path,
         "ANALYSIS_CASE A;\n"
@@ -247,7 +248,7 @@ def test_files_are_found_where_they_say_or_next_to_the_case_file(tmp_path: Path)
     assert files.template is not None
     assert files.template.path == work / "case.tpl"
     assert files.global_file is not None
-    assert files.global_file.path == tmp_path / "global.dat"
+    assert files.global_file.path == work / "global.dat"
     assert files.analysis is not None
     assert files.analysis.path == work / "A.d"
     assert not files.analysis.exists
@@ -260,13 +261,18 @@ def test_files_are_found_where_they_say_or_next_to_the_case_file(tmp_path: Path)
 
 
 def test_a_case_without_a_working_directory_leaves_it_to_the_source_tool(tmp_path: Path) -> None:
+    (tmp_path / "next.tpl").write_text("$MODEL M\n", encoding="utf-8")
     result = read(
         tmp_path,
-        "ANALYSIS_CASE A;\nDEFINE_ANALYSIS_CASE(analysis_case = A, radiative_case = HOT);\n",
+        "ANALYSIS_CASE A;\nDEFINE_ANALYSIS_CASE(analysis_case = A, radiative_case = HOT, "
+        'template_file = "next.tpl");\n',
     )
     files = result.session.analysis_case("A").files
     assert files.working_directory is None
-    assert files.template is None
+    assert files.template is not None
+    assert (files.template.path, files.template.exists) == (None, False)
+    (missing,) = [d for d in result.diagnostics.items if d.code == "ERE_FILE_NOT_FOUND"]
+    assert "own working folder" in missing.message
 
 
 def test_moved_files_are_found_under_the_case_file_when_asked(tmp_path: Path) -> None:

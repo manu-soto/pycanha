@@ -626,7 +626,11 @@ def _find_files(executor: _EreExecutor, path: str | Path, *, relocate: bool) -> 
         executor.diagnostics.warning(
             "ERE_FILE_NOT_FOUND",
             f"{item.role} '{item.written}' is not found"
-            + (f" (looked for at '{item.path}')" if item.path is not None else "")
+            + (
+                f" (looked for at '{item.path}')"
+                if item.path is not None
+                else " (a relative path in the source tool's own working folder, not looked up)"
+            )
             + "; what reads it later has nothing",
             line=item.line,
             source=item.source or None,

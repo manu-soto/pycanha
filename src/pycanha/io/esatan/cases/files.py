@@ -9,9 +9,12 @@ the model was made on.  The rules here:
   as the includes of a file are (:mod:`..includes`): the new root is the folder
   of the case file or one of its parents, and the pair is the one under which
   most of the paths the read names are found.
-* A relative path is looked for in the case's working directory, then next to
-  the case file.  Which folder the source tool takes a relative template from
-  is not established; the order is this module's.
+* A relative path is looked for in the case's working directory only, as the
+  source tool does (a template next to the case file and not in the working
+  directory is refused by it).  A case without a working directory works in
+  the source tool's own folder for it, which is not looked up: its relative
+  files have no place.  A relative working directory is taken from the case
+  file's folder (not established).
 * A file that is not found is placed where it would be, so the analysis file
   -- an output, which exists only once it has been generated -- has a path.
 """
@@ -57,7 +60,11 @@ class FileLocator:
             self._choose(written)
 
     def locate(self, raw: str, bases: Sequence[Path] = ()) -> tuple[Path | None, bool, bool]:
-        """Where *raw* is: its path, whether it exists, whether it was relocated."""
+        """Where *raw* is: its path, whether it exists, whether it was relocated.
+
+        A relative path is taken from the first of *bases*; without one it has
+        no place (None).
+        """
         text = raw.strip()
         if not text:
             return None, False, False
@@ -72,11 +79,10 @@ class FileLocator:
                 return path, False, False
             moved = new.joinpath(*parts[len(old) :])
             return moved, moved.exists(), True
-        candidates = [base.joinpath(*pure.parts) for base in (*bases, self.root.parent)]
-        for candidate in candidates:
-            if candidate.exists():
-                return candidate, True, False
-        return candidates[0], False, False
+        if not bases:
+            return None, False, False
+        candidate = bases[0].joinpath(*pure.parts)
+        return candidate, candidate.exists(), False
 
     def _choose(self, written: Iterable[str]) -> None:
         folders = [self.root.parent, *self.root.parent.parents]
@@ -135,7 +141,12 @@ def case_files(
 
     working = None
     if text("WORKING_DIRECTORY"):
-        working = found("WORKING_DIRECTORY", "working_directory", text("WORKING_DIRECTORY"))
+        working = found(
+            "WORKING_DIRECTORY",
+            "working_directory",
+            text("WORKING_DIRECTORY"),
+            (locator.root.parent,),
+        )
     bases = (working.path,) if working is not None and working.path is not None else ()
 
     singles: dict[str, CaseFile | None] = {}

@@ -122,8 +122,8 @@ _OVERRIDES: dict[str, CoverageRow] = {
         _row(
             "argument",
             "DEFINE_ANALYSIS_CASE(template_file)",
-            note="relative paths: the working directory first, then the case file's folder "
-            "(the source tool's order is not established)",
+            note="a relative path is taken from the working directory only, as the source "
+            "tool does",
         ),
         _row("argument", "DEFINE_ANALYSIS_CASE(initial_condition_time)", note="default 0.0"),
         _row("argument", "DEFINE_ANALYSIS_CASE(error_code)", note=_STATUS_NOTE),
