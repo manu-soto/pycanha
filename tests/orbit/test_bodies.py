@@ -72,14 +72,18 @@ def test_sun_checks() -> None:
 
 def test_surface_map_reading() -> None:
     m = orb.SurfaceMap(values=np.array([[0.0, 1.0, 2.0, 3.0], [10.0, 11.0, 12.0, 13.0]]))
-    # columns at longitudes -90, 0, 90, 180; rows at latitudes -90, +90
-    pts = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
-    np.testing.assert_allclose(m.evaluate(pts), [6.0, 7.0, 8.0, 11.0])
+    # columns at longitudes -90, 0, 90, 180; rows at latitudes +90 (first), -90
+    pts = np.array(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]]
+    )
+    np.testing.assert_allclose(m.evaluate(pts), [6.0, 7.0, 8.0, 1.0, 11.0])
     diag = np.array([[math.cos(math.radians(45.0)), -math.sin(math.radians(45.0)), 0.0]])
     np.testing.assert_allclose(m.evaluate(diag), [5.5])
     np.testing.assert_allclose(m.evaluate(pts[:1], power=2), [(1.0 + 121.0) / 2.0])
     nearest = orb.SurfaceMap(values=m.values, interpolate=False)
-    np.testing.assert_allclose(nearest.evaluate(np.array([[0.0, -math.sqrt(0.75), 0.5]])), [10.0])
+    # latitude 30 north, longitude -90: nearest to the first row
+    np.testing.assert_allclose(nearest.evaluate(np.array([[0.0, -math.sqrt(0.75), 0.5]])), [0.0])
+    np.testing.assert_allclose(nearest.evaluate(np.array([[0.0, -math.sqrt(0.75), -0.5]])), [10.0])
     with pytest.raises(ValueError, match="matrix"):
         orb.SurfaceMap(values=np.ones(4))
     assert not m.values.flags.writeable

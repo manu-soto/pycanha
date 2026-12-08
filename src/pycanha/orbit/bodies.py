@@ -44,7 +44,8 @@ SUN_TEMPERATURE = 5772.0
 class SurfaceMap:
     """A planet property on a latitude-longitude matrix tied to the Sun.
 
-    Rows are latitudes from -90 to +90 degrees in equal steps; columns are
+    Rows are latitudes in equal steps from +90 degrees in the first row down
+    to -90 in the last, as a map is drawn with north at the top; columns are
     longitudes in equal steps from ``-180 + 360 / n`` to +180 degrees (the
     -180 column would repeat +180). Latitude and longitude are measured on a
     frame fixed to the Sun: (0, 0) is the sub-solar point, the prime meridian
@@ -107,7 +108,7 @@ class SurfaceMap:
         v = self.values**power
         n_lat, n_lon = v.shape
         lat, lon = latitude, longitude
-        u = (lat + 90.0) / (180.0 / (n_lat - 1))
+        u = (90.0 - lat) / (180.0 / (n_lat - 1))  # row index: 0 at the north end
         w = ((lon + 180.0) / (360.0 / n_lon) - 1.0) % n_lon
         if not self.interpolate:
             i = np.clip(np.rint(u).astype(np.int64), 0, n_lat - 1)

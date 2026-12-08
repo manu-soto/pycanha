@@ -31,7 +31,8 @@ Planet and Sun
 A :class:`~pycanha.orbit.Planet` also carries what it radiates: an albedo and
 an infrared temperature (with an emissivity), each a constant or a
 :class:`~pycanha.orbit.SurfaceMap`, a latitude-longitude matrix tied to the
-Sun. Both default to zero.
+Sun whose first row is the north end (+90 degrees) and last row the south.
+Both default to zero.
 
 The :class:`~pycanha.orbit.Sun` gives the irradiance ``sigma T^4 (R / d)^2``
 from its temperature, radius and distance, or a fixed ``constant``. Its right

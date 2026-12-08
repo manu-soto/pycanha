@@ -257,6 +257,28 @@ def test_uniform_matrix_equals_uniform() -> None:
     np.testing.assert_allclose(mapped.albedo.values, flat.albedo.values, rtol=1e-12)
 
 
+def test_first_row_is_the_north() -> None:
+    """Over each pole of a polar orbit a nadir plate sees only the matrix row of that pole.
+
+    The visible cap (26 degrees about the pole) lies inside the 45 degrees that
+    each pole row of a three-row matrix covers when read from the nearest point.
+    """
+    north, equator, south = 250.0, 240.0, 210.0
+    rows = np.array([[north] * 4, [equator] * 4, [south] * 4])
+    planet = dataclasses.replace(
+        PLANET, albedo=0.0, ir_temperature=orb.SurfaceMap(values=rows, interpolate=False)
+    )
+    loads = orb.planet_loads(
+        timeline([90.0, 270.0], inclination=90.0, planet=planet),
+        plates(orb.Plate(node=1, normal=(0.0, 0.0, 1.0), area=1.0)),
+    )
+    assert loads.infrared is not None
+    q = loads.infrared.node(1)
+    view = (R / RADIUS) ** 2
+    assert q[0] == pytest.approx(SIGMA * north**4 * view, rel=1e-4)
+    assert q[1] == pytest.approx(SIGMA * south**4 * view, rel=1e-4)
+
+
 def test_day_and_night_hemispheres() -> None:
     """Nearest-point reading of a two-column map: the Sun's hemisphere hot, the other cold."""
     hot, cold = 300.0, 200.0
@@ -279,7 +301,7 @@ def test_day_and_night_hemispheres() -> None:
 
 def test_latitude_map_interpolates_flux_and_honours_the_offset() -> None:
     """T^4 linear in latitude is read exactly by bilinear interpolation; the offset tilts it."""
-    lats = np.linspace(-90.0, 90.0, 7)
+    lats = np.linspace(90.0, -90.0, 7)  # the rows, north first
     t4 = 4.0e9 + 2.0e7 * lats
     matrix = np.repeat((t4**0.25)[:, None], 6, axis=1)
     dec = 20.0
