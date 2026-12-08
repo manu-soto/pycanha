@@ -119,9 +119,17 @@ _INVENTORY: Mapping[str, _Entry] = {
     "SOLID_CONE_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
     "SOLID_* (solid primitives)": _Entry(
         "structure",
-        "a solid is meshed in volume, which is not represented: refused by name, and a sum or "
-        "a transformation that names it goes on without it",
+        "a solid other than the lumped forms below is meshed in volume, which is not "
+        "represented: refused by name, and a sum or a transformation that names it goes on "
+        "without it",
         status="unsupported",
+    ),
+    "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped": _Entry(
+        "structure",
+        "volume nodes and one surface shell per boundary cell face; a box's conductors are "
+        "built, a cylinder's only to its end faces (the others are reported); regular meshes "
+        "of ratio 1 only",
+        status="supported",
     ),
     "NON_GEOMETRIC_THERMAL_NODE": _Entry(
         "node",
@@ -402,6 +410,9 @@ _PATTERNS: Mapping[str, str] = {
     "cut with a box": r"(?s)\b(\w+)\s*=\s*SHELL_(?:SCS_)?BOX\s*\(.*?-\s*\1\b",
     "ROTATE(clear = TRUE)": r"clear\s*=\s*TRUE",
     "SOLID_* (solid primitives)": r"\bSOLID_(?!CYLINDER_PARAMS\b|CONE_PARAMS\b)\w+\s*\(",
+    "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped": (
+        r"\bSOLID_(?:RECTANGLE|CYLINDER)_POINTS\s*\("
+    ),
     "moved copy (A = TRANSLATE / ROTATE of B)": (
         r"(?m)^\s*(\w+)\s*=\s*(?:TRANSLATE|ROTATE)\s*\(\s*object_name\s*=\s*(?!\1\b)\w"
     ),

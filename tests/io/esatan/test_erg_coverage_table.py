@@ -132,6 +132,7 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
         "FOR / WHILE / REPEAT",
         "DELETE",
         "GEOMETRY vector",
+        "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped",
         *sensed,
     }
 

@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
     from .interfaces import EdgeInterface
     from .nongeometric import NonGeometricNode
+    from .solids import LumpedSolid
 
 
 def _item_node_numbers(item: pcc.gmm.GeometryItem) -> list[int]:
@@ -126,6 +127,16 @@ class GeometryModel(pcc.gmm.GeometryModel):
         """
         joints: list[EdgeInterface] = self.__dict__.setdefault("_edge_interfaces", [])
         return joints
+
+    @property
+    def lumped_solids(self) -> list[LumpedSolid]:
+        """The volume nodes of lumped solids, with the conductors of their nodes.
+
+        Their surface nodes are shells in the scene; the conduction build
+        (``build_tmm_from_gmm``) adds the volume nodes and the conductors.
+        """
+        solids: list[LumpedSolid] = self.__dict__.setdefault("_lumped_solids", [])
+        return solids
 
     @property
     def temperature_tables(self) -> dict[str, tuple[tuple[float, ...], tuple[float, ...]]]:

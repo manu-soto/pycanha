@@ -48,6 +48,7 @@ import numpy as np
 from pycanha.io.diagnostics import Diagnostic, DiagnosticCollector, Severity
 
 from .interfaces import add_edge_interface_conductors
+from .solids import add_lumped_solids
 
 if TYPE_CHECKING:
     from pycanha_core.conduction import (
@@ -77,6 +78,7 @@ __all__ = [
     "TmmBuildOptions",
     "TmmBuildReport",
     "add_edge_interface_conductors",
+    "add_lumped_solids",
     "add_non_geometric_nodes",
     "add_temperature_tables",
     "assign_node_areas",
@@ -95,6 +97,7 @@ __all__ = [
 # Builder types re-exported verbatim from the compiled pycanha_core.conduction module.
 _CORE_CONDUCTION_EXPORTS = frozenset(__all__) - {
     "add_edge_interface_conductors",
+    "add_lumped_solids",
     "add_non_geometric_nodes",
     "add_temperature_tables",
     "build_tmm_from_gmm",
@@ -117,6 +120,7 @@ def build_tmm_from_gmm(model: Any, options: TmmBuildOptions | None = None) -> Tm
     add_temperature_tables(model)
     report: TmmBuildReport = core.build_tmm_from_gmm(model, chosen)
     add_non_geometric_nodes(model, chosen.initial_temperature)
+    add_lumped_solids(model, chosen.initial_temperature)
     add_edge_interface_conductors(model)
     return report
 

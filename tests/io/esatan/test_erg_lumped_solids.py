@@ -1,0 +1,108 @@
+"""Lumped-parameter solids: volume nodes, surface nodes, and the conductors between them.
+
+A box gives one volume node per cell (the cell's capacity, no area), then one
+surface node per boundary cell face (its area, no capacity), joined by the
+bulk's conductivity times area over length.  A cylinder gives the same node set;
+of its conductors only the end faces' are built.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING
+
+import pytest
+
+import pycanha as pc
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+
+RHO, CP, K = 2000.0, 800.0, 150.0
+_COMMON = (
+    'analysis_type = "Lumped Parameter", bulk = B, meshType1 = "regular", ratio1 = 1.0, '
+    'meshType2 = "regular", ratio2 = 1.0, meshType3 = "regular", ratio3 = 1.0, ndeltaVolume = 1'
+)
+
+
+def build(tmp_path: Path, body: str) -> tuple[pc.ThermalModel, DiagnosticCollector]:
+    path = tmp_path / "model.erg"
+    path.write_text(
+        f"BEGIN_MODEL M\nBULK B;\nB = [{RHO}, {CP}, {K}];\n{body}\nM = S;\nEND_MODEL\n",
+        encoding="utf-8",
+    )
+    model = pc.ThermalModel("M")
+    diagnostics = model.gmm.io.read_esatan_erg(path, on_diagnostic=lambda _note: None)
+    model.build_tmm_from_gmm()
+    pc.conduction.assign_node_areas(model)
+    return model, diagnostics
+
+
+def box(counts: str = "nodes1 = 2, nodes2 = 2, nodes3 = 1") -> str:
+    return (
+        "GEOMETRY S;\nS = SOLID_RECTANGLE_POINTS(point1 = [1.0, 0.0, 0.0], "
+        "point2 = [1.4, 0.0, 0.0], point4 = [1.0, 0.2, 0.0], point5 = [1.0, 0.0, 0.1], "
+        f"{counts}, nbaseVolume = 500, {_COMMON});"
+    )
+
+
+def test_a_box_gives_volume_nodes_then_one_surface_node_per_boundary_face(
+    tmp_path: Path,
+) -> None:
+    model, diagnostics = build(tmp_path, box())
+    nodes = model.tmm.nodes
+    # Cells 0.2 x 0.1 x 0.1: four volume nodes, then 4 + 4 + 2 + 2 + 2 + 2 faces.
+    assert [n for n in range(500, 520) if nodes.is_node(n)] == list(range(500, 520))
+    assert not nodes.is_node(520)
+    for volume in range(500, 504):
+        assert nodes.get_C(volume) == pytest.approx(0.2 * 0.1 * 0.1 * RHO * CP)
+        assert nodes.get_a(volume) == 0.0
+    # The bottom faces first (0.2 x 0.1), the faces normal to direction 1 last (0.1 x 0.1).
+    assert nodes.get_a(504) == pytest.approx(0.02)
+    assert nodes.get_C(504) == 0.0
+    assert nodes.get_a(519) == pytest.approx(0.01)
+    assert "ERG_UNSUPPORTED_CONSTRUCT" not in diagnostics.codes()
+
+
+def test_a_box_conducts_over_area_and_length(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, box())
+    gl = model.tmm.conductive_couplings.get_coupling_value
+    # Neighbours along direction 1: 0.1 x 0.1 over 0.2; along direction 2: 0.2 x 0.1 over 0.1.
+    assert gl(500, 501) == pytest.approx(K * 0.01 / 0.2)
+    assert gl(500, 502) == pytest.approx(K * 0.02 / 0.1)
+    # To its bottom face: 0.2 x 0.1 over half of 0.1; to its direction-1 face: 0.1 x 0.1 over 0.1.
+    assert gl(500, 504) == pytest.approx(K * 0.02 / 0.05)
+    assert gl(500, 516) == pytest.approx(K * 0.01 / 0.1)
+
+
+def test_a_cylinder_gives_its_nodes_and_its_end_conductors(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        "GEOMETRY S;\nS = SOLID_CYLINDER_POINTS(point1 = [0.0, 0.0, 0.0], "
+        "point2 = [0.0, 0.0, 0.3], point3 = [0.1, 0.0, 0.0], nodes1 = 4, nodes2 = 1, "
+        f"nodes3 = 1, nbaseVolume = 700, {_COMMON});",
+    )
+    nodes = model.tmm.nodes
+    # Four sectors, then four curved faces, four base faces and four top faces.
+    assert [n for n in range(700, 720) if nodes.is_node(n)] == list(range(700, 716))
+    sector = math.pi * 0.1**2 / 4
+    assert nodes.get_C(700) == pytest.approx(sector * 0.3 * RHO * CP)
+    assert nodes.get_a(704) == pytest.approx(2 * math.pi * 0.1 * 0.3 / 4, rel=1e-9)
+    assert nodes.get_a(708) == pytest.approx(sector, rel=1e-9)
+    # A sector's end face conducts over its 12-gon area, over half the length.
+    span = math.pi / 2
+    faceted = 0.5 * 0.1**2 * span * math.sin(span / 12) / (span / 12)
+    gl = model.tmm.conductive_couplings.get_coupling_value
+    assert gl(700, 708) == pytest.approx(K * faceted / 0.15)
+    assert gl(700, 704) == 0.0
+    assert "ERG_SOLID_CONDUCTORS" in diagnostics.codes()
+
+
+def test_a_mesh_that_is_not_uniform_is_refused(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, box("nodes1 = 2, nodes2 = 2, nodes3 = 1").replace("ratio1 = 1.0", "ratio1 = 2.0")
+    )
+    assert not model.tmm.nodes.is_node(500)
+    assert "ERG_UNSUPPORTED_CONSTRUCT" in diagnostics.codes()

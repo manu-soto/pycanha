@@ -42,6 +42,7 @@ from pycanha.gmm.interfaces import EdgeInterface
 from pycanha.gmm.materials import Color, OpticalMaterial
 from pycanha.gmm.nongeometric import NonGeometricNode as ModelNode
 from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
+from pycanha.gmm.solids import LumpedSolid
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
@@ -89,6 +90,7 @@ from .mappings import (
     split_thickness,
 )
 from .palette import DEFAULT_COLOUR, colour_of
+from .solids import SurfacePatch, box_cells, cylinder_cells, cylinder_links_not_built
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -118,6 +120,9 @@ _FOLLOWED_KINDS = frozenset({"REAL", "POINT"})
 
 #: The shell attributes, as opposed to shape parameters, that follow a variable.
 _FOLLOWED_THICKNESS = frozenset({"thick", "thick1", "thick2"})
+
+#: Solids read as lumped volume and surface nodes (the other solids are refused).
+_LUMPED_SOLIDS = frozenset({"SOLID_RECTANGLE_POINTS", "SOLID_CYLINDER_POINTS"})
 
 #: A model's temperatures are in degrees Celsius; tables are held in kelvin.
 _CELSIUS_TO_KELVIN = 273.15
@@ -915,18 +920,7 @@ class _Builder:
             self._defer_construct(name, call, line)
             self._non_geometric_node(name, call, line)
         elif function in UNSUPPORTED_CONSTRUCTS or function.startswith("SOLID_"):
-            # A solid is meshed in volume, which has no representation here;
-            # read as a value it would vanish with only a note that it did.
-            reason = UNSUPPORTED_CONSTRUCTS.get(
-                function, "a solid is meshed in volume, which is not represented"
-            )
-            self._skipped[name] = call.name
-            self.diagnostics.unsupported(
-                "ERG_UNSUPPORTED_CONSTRUCT",
-                f"{call.name} ('{name}') was skipped: {reason}",
-                line=line,
-            )
-            self._defer_construct(name, call, line)
+            self._solid_or_refusal(name, call, line)
         elif function == "DEFINE_PROPERTY":
             self._property_table(name, call, line)
         elif function in DEFERRED_CALLS:
@@ -944,6 +938,109 @@ class _Builder:
             self._build_box(name, call, line)
         else:
             self._build_prism(name, call, line)
+
+    def _solid_or_refusal(self, name: str, call: ast.Call, line: int) -> None:
+        """A lumped solid this reader builds, or a construct it refuses by name."""
+        function = call.name.upper()
+        if function in _LUMPED_SOLIDS and self._lumped_solid(name, call, line):
+            return
+        # A solid is meshed in volume, which has no representation here; read
+        # as a value it would vanish with only a note that it did.
+        reason = UNSUPPORTED_CONSTRUCTS.get(
+            function, "a solid is meshed in volume, which is not represented"
+        )
+        self._skipped[name] = call.name
+        self.diagnostics.unsupported(
+            "ERG_UNSUPPORTED_CONSTRUCT",
+            f"{call.name} ('{name}') was skipped: {reason}",
+            line=line,
+        )
+        self._defer_construct(name, call, line)
+
+    def _lumped_solid(self, name: str, call: ast.Call, line: int) -> bool:
+        """A lumped-parameter box or cylinder: surface shells here, volume nodes in the model.
+
+        The surface nodes are one shell per boundary cell face, radiating from
+        side 1 only, with no thickness (so no capacity) and no conduction of
+        their own; they form a group under *name*, so the solid is summed and
+        moved like any shape.  The volume nodes and the conductors go to the
+        model's lumped solids.  A cylinder's conductors are not built until
+        their factors are known, and that is reported.  Returns False, building
+        nothing, for a form this does not read (refused as before).
+        """
+        holder: list[LumpedSolid] | None = getattr(self.model, "lumped_solids", None)
+        args = self._arguments(call)
+        counts = (args.integer("nodes1", 1), args.integer("nodes2", 1), args.integer("nodes3", 1))
+        uniform = all(
+            args.text(f"meshtype{d}", "regular").lower() == "regular"
+            and args.real(f"ratio{d}", 1.0) == 1.0
+            for d in (1, 2, 3)
+        )
+        bulk = self._lookup_bulk(call, args, "bulk", line) if "bulk" in call.args else None
+        if (
+            holder is None
+            or bulk is None
+            or not uniform
+            or min(counts) < 1
+            or "nbasevolume" not in args
+            or not args.text("analysis_type", "Lumped Parameter").lower().startswith("lumped")
+        ):
+            return False
+        base, step = args.integer("nbasevolume", 0), args.integer("ndeltavolume", 1)
+        try:
+            if call.name.upper() == "SOLID_RECTANGLE_POINTS":
+                corner = args.point("point1")
+                edges = tuple(args.point(f"point{p}") - corner for p in (2, 4, 5))
+                cells = box_cells(corner, (edges[0], edges[1], edges[2]), counts, base, step)
+            else:
+                cells = cylinder_cells(
+                    args.point("point1"),
+                    args.point("point2"),
+                    args.point("point3"),
+                    counts,
+                    base,
+                    step,
+                )
+        except EvaluationError:
+            return False
+        optical = self._lookup_optical(call, "optical", line) if "optical" in call.args else None
+        items = [self._solid_face(name, face, bulk, optical) for face in cells.faces]
+        self._register(name, GeometryGroup(self._core_name(name), items))
+        solid = LumpedSolid(name, bulk, cells.volume_nodes, cells.links)
+        if call.name.upper() == "SOLID_CYLINDER_POINTS":
+            self.diagnostics.unsupported(
+                "ERG_SOLID_CONDUCTORS",
+                f"some conductors of the solid cylinder '{name}' are not built, their factors "
+                f"not being known: {', '.join(cylinder_links_not_built(counts))}; its nodes "
+                "and the rest are",
+                line=line,
+            )
+        holder.append(solid)
+        return True
+
+    def _solid_face(
+        self,
+        name: str,
+        face: SurfacePatch,
+        bulk: pcc.gmm.BulkMaterial,
+        optical: OpticalMaterial | None,
+    ) -> GeometryItem:
+        """The shell of one surface node of a lumped solid."""
+        first, second, third = face.points
+        if face.kind == "rectangle":
+            primitive: Any = pcc.gmm.Rectangle(first, second, third)
+        elif face.kind == "cylinder":
+            primitive = pcc.gmm.Cylinder(first, second, third, face.radius, *face.angles)
+        else:
+            primitive = pcc.gmm.Disc(first, second, third, *face.radii, *face.angles)
+        mesh = ThermalMesh()
+        mesh.node1_start = mesh.node2_start = face.node_number
+        mesh.side1_material = mesh.side2_material = bulk
+        if optical is not None:
+            mesh.side1_optical = mesh.side2_optical = optical
+        mesh.radiative_active_side = pcc.gmm.ActiveSide.SIDE1
+        mesh.conductive_active_side = pcc.gmm.ActiveSide.NONE
+        return GeometryItem(self._core_name(f"{name}_s{face.node_number}"), primitive, mesh)
 
     def _defer_construct(self, name: str, call: ast.Call, line: int) -> None:
         """Keep a non-geometric node or a solid as a record."""
