@@ -373,9 +373,9 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "GF (one-way fluidic)",
         "$CONDUCTORS",
-        "dropped",
-        "DECK_GF_CONDUCTOR",
-        "no one-way coupling in the model",
+        "supported",
+        "",
+        "a one-way coupling from the first node to the second",
     ),
     Row(
         "GV (view factor), VFAC called",

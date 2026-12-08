@@ -304,7 +304,13 @@ EXAMPLES: dict[str, Example] = {
         _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = 1.0;\nGL(2, 1) = 0.5;\n",
         probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(1.5),
     ),
-    "GF (one-way fluidic)": Example(_TWO_NODES + "$CONDUCTORS\nGF(1, 2) = 1.0;\n"),
+    "GF (one-way fluidic)": Example(
+        _TWO_NODES + "$CONDUCTORS\nGF(1, 2) = 1.0;\n",
+        probe=lambda tm, _r: (
+            tm.tmm.one_way_couplings.get_coupling_value(1, 2) == pytest.approx(1.0)
+            and not tm.tmm.one_way_couplings.coupling_exists(2, 1)
+        ),
+    ),
     "GV (view factor), VFAC called": Example(
         _PYCANHA_STEFAN + "$NODES\nD1 = 'a', T = 20.0, C = 1.0, A = 2.0, EPS = 0.5;\n"
         "D2 = 'b', T = 30.0, C = 1.0, A = 2.0, EPS = 0.8;\n"

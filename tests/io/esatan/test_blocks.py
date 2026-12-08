@@ -259,13 +259,12 @@ class TestParseConductors:
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 1.5
         assert reader._tmm.radiative_couplings.get_coupling_value(1, 2) == 0.0
 
-    def test_unsupported_kind_skipped(
-        self, reader: ESATANReader, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_gf_is_a_one_way_coupling(self, reader: ESATANReader) -> None:
         self._setup_nodes(reader)
-        # GF is not in the supported set; nothing added.
         reader.parse_conductors("GF(1,2) = 1.5;\n")
-        # No GL/GR coupling added; default lookup returns 0.0.
+        # From node 1 to node 2 only; no GL/GR coupling added.
+        assert reader._tmm.one_way_couplings.get_coupling_value(1, 2) == 1.5
+        assert not reader._tmm.one_way_couplings.coupling_exists(2, 1)
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 0.0
 
     def test_param_formula_attached(self, reader: ESATANReader) -> None:

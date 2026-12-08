@@ -29,8 +29,8 @@ class TestConductorKinds:
     @pytest.mark.parametrize(
         ("definition", "code", "severity"),
         [
-            ("GF(1, 2) = 0.5;", "DECK_GF_CONDUCTOR", Severity.ERROR),
             ("GV(1, 2) = 0.2;", "DECK_GV_NO_VFAC", Severity.INFO),
+            ("GF(SUB:1, 2) = 0.5;", "DECK_CONDUCTOR_NOT_READ", Severity.ERROR),
             ("M(1, 2) = 0.01;", "DECK_FLUID_CONDUCTOR", Severity.ERROR),
             ("GP(1, 2) = 4.0;", "DECK_FLUID_CONDUCTOR", Severity.ERROR),
             ("GL(SUB:1, 2) = 0.5;", "DECK_CONDUCTOR_NOT_READ", Severity.ERROR),
@@ -59,8 +59,8 @@ class TestConductorKinds:
         assert "DECK_GV_NO_VFAC" not in diagnostics.codes()
 
     def test_each_conductor_is_counted(self, reader: ESATANReader) -> None:
-        reader.parse_conductors("GF(1, 2) = 0.1;\nGF(2, 3) = 0.1;\nGF(1, 3) = 0.1;\n")
-        assert reader.diagnostics.counts() == {"DECK_GF_CONDUCTOR": 3}
+        reader.parse_conductors("M(1, 2) = 0.1;\nGP(2, 3) = 0.1;\nM(1, 3) = 0.1;\n")
+        assert reader.diagnostics.counts() == {"DECK_FLUID_CONDUCTOR": 3}
 
     def test_a_kind_left_out_by_the_caller_is_info(self, reader: ESATANReader) -> None:
         reader.parse_conductors("GL(1, 2) = 1.0;\nGR(1, 2) = 0.5;\n", conductor_type="GL")

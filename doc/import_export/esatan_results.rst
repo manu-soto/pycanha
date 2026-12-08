@@ -230,8 +230,9 @@ warning. By default nothing of it is applied, as in earlier versions.
 
 Submodels raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
 
-A TMM holds diffusive and boundary thermal nodes and GL and GR conductors.
-One-way (``GF``) conductors, the fluid-loop links ``M`` and ``GP``, fluid nodes
+A TMM holds diffusive and boundary thermal nodes and GL, GR and one-way (``GF``)
+conductors; a ``GF(u, d)`` carries ``GF (T_u - T_d)`` into node ``d`` only, and
+parallel ones are added as for GL. The fluid-loop links ``M`` and ``GP``, fluid nodes
 (``F``, ``J``, ``K``, ``R``, ``H``) with the conductors that reach them, a node
 entity it has no place for and a definition it cannot read are dropped with an
 error diagnostic each. When an operations block calls ``VFAC``, the view factors

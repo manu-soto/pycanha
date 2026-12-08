@@ -205,6 +205,8 @@ _POSITIONAL_NODE_ATTRS: Final[tuple[str, ...]] = (
 )
 _GL_RE = re.compile(r"\bGL\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 _GR_RE = re.compile(r"\bGR\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
+# A one-way conductor: from the first node (upstream) to the second.
+_GF_RE = re.compile(r"\bGF\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 # A signed numeric literal, a D exponent allowed.
 _NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[EeDd][-+]?\d+)?"
 _NUMBER_RE = re.compile(_NUMBER)
@@ -297,7 +299,8 @@ class _PendingFormula:
     def entity(self, network: Any) -> Any:
         """Build the pycanha-core ``Entity`` this formula targets."""
         if self.node2 is not None:
-            factory = pcc.parameters.Entity.gl if self.kind == "GL" else pcc.parameters.Entity.gr
+            entity = pcc.parameters.Entity
+            factory = {"GL": entity.gl, "GR": entity.gr, "GF": entity.gf}[self.kind]
             return factory(network, self.node1, self.node2)
         factory = getattr(pcc.parameters.Entity, ESATAN_NODE_ATTRS[self.kind].lower())
         return factory(network, self.node1)
@@ -417,7 +420,11 @@ class ESATANReader:
         # View factors (GV) of a model whose operations call VFAC: node pair, expression.
         self._view_factors: list[tuple[int, int, str]] = []
         # Couplings set and not yet written into the model, per kind: pair -> value.
-        self._coupling_buffer: dict[str, dict[tuple[int, int], float]] = {"GL": {}, "GR": {}}
+        self._coupling_buffer: dict[str, dict[tuple[int, int], float]] = {
+            "GL": {},
+            "GR": {},
+            "GF": {},
+        }
         # The node numbers of the model while conductors are read.
         self._known_nodes: set[int] | None = None
         # The conductors of each pair, in order: the value, None for an expression.
@@ -1522,16 +1529,18 @@ class ESATANReader:
         self,
         text: str,
         subs: dict[str, str] | None = None,
-        conductor_type: str | Sequence[str] = ("GL", "GR"),
+        conductor_type: str | Sequence[str] = ("GL", "GR", "GF"),
     ) -> None:
         """Parse a ``$CONDUCTORS`` block.
 
         ``conductor_type`` filters which conductor kinds to ingest.  Pass a
-        single string (``"GL"``, ``"GR"``) or a sequence (``("GL", "GR")``).
-        A conductor it leaves out gets an info diagnostic.  One the model
-        cannot hold -- GF, GV, M, GP, one to a fluid node, a definition that
-        cannot be read -- gets an error (a GV is only info when no operations
-        block calls VFAC, as it then carries no heat in ESATAN-TMS either).
+        single string (``"GL"``, ``"GR"``, ``"GF"``) or a sequence
+        (``("GL", "GR")``).  A conductor it leaves out gets an info
+        diagnostic.  A GF is a one-way coupling, from its first node
+        (upstream) to its second (downstream).  One the model cannot hold --
+        M, GP, one to a fluid node, a definition that cannot be read -- gets an
+        error (a GV is turned into GR when an operations block calls VFAC, and
+        is only info otherwise, as it then carries no heat in ESATAN-TMS either).
         """
         if isinstance(conductor_type, str):
             wanted = {conductor_type.upper()}
@@ -2351,7 +2360,7 @@ class ESATANReader:
             kind, first, second, expr = literal.groups()
             n1, n2 = int(first), int(second)
         else:
-            match = _GL_RE.match(text) or _GR_RE.match(text)
+            match = _GL_RE.match(text) or _GR_RE.match(text) or _GF_RE.match(text)
             if match is None:
                 self._report_unread_conductor(text)
                 return
@@ -2412,15 +2421,11 @@ class ESATANReader:
         return bool(undefined)
 
     def _report_unread_conductor(self, text: str) -> None:
-        """Report a ``$CONDUCTORS`` definition that is not a GL or GR of two node numbers."""
+        """Report a ``$CONDUCTORS`` definition that is not a GL, GR or GF of two node numbers."""
         label = text.split("=", 1)[0].strip()[:40]
         other = _OTHER_COND_RE.match(text)
         kind = other.group(1).upper() if other is not None else ""
-        if kind == "GF":
-            self._diagnostics.error(
-                "DECK_GF_CONDUCTOR", f"{label}: one-way (fluidic) conductors are not supported"
-            )
-        elif kind == "GV" and self._vfac_called():
+        if kind == "GV" and self._vfac_called():
             view_factor = _GV_RE.match(text)
             if view_factor is None:
                 self._diagnostics.error(
@@ -2588,7 +2593,7 @@ class ESATANReader:
         folded at reading.  ``from_acd`` marks a conductor of the analysis
         case definition file.
         """
-        key = (kind, min(n1, n2), max(n1, n2))
+        key = (kind, *_pair(kind, n1, n2))
         idx = self._conductor_formula_idx.get(key)
         if idx is not None or key in self._conductor_sums:
             self._parallel_counts[key] = self._parallel_counts.get(key, 1) + 1
@@ -2644,7 +2649,7 @@ class ESATANReader:
         """Set the coupling of a pair; the model gets it at the next :meth:`_flush_couplings`."""
         if kind == "GR":
             self._radiative_read = True
-        self._coupling_buffer[kind][(n1, n2) if n1 < n2 else (n2, n1)] = value
+        self._coupling_buffer[kind][_pair(kind, n1, n2)] = value
 
     def _flush_couplings(self) -> None:
         """Write the couplings set since the last flush into the model, one call per kind.
@@ -2662,10 +2667,15 @@ class ESATANReader:
     def _add_coupling_arrays(
         self, kind: str, first: np.ndarray, second: np.ndarray, values: np.ndarray
     ) -> None:
-        """Set couplings of one kind in the model in one call; report what it refuses."""
-        couplings = (
-            self._tmm.conductive_couplings if kind == "GL" else self._tmm.radiative_couplings
-        )
+        """Set couplings of one kind in the model in one call; report what it refuses.
+
+        A GF goes from ``first`` (upstream) to ``second`` (downstream).
+        """
+        couplings: Any = {
+            "GL": self._tmm.conductive_couplings,
+            "GR": self._tmm.radiative_couplings,
+            "GF": self._tmm.one_way_couplings,
+        }[kind]
         report = couplings.add_couplings(
             np.ascontiguousarray(first, dtype=np.int64),
             np.ascontiguousarray(second, dtype=np.int64),
@@ -3018,6 +3028,13 @@ def _is_closed(text: str) -> bool:
         if "'" in text or '"' in text:
             return False
     return text.count("(") == text.count(")")
+
+
+def _pair(kind: str, n1: int, n2: int) -> tuple[int, int]:
+    """The node pair a conductor is kept under: as written for a one-way GF, sorted otherwise."""
+    if kind == "GF" or n1 <= n2:
+        return n1, n2
+    return n2, n1
 
 
 def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int], int]:
