@@ -14,7 +14,13 @@ if TYPE_CHECKING:
     ACCELERATE_ENABLED = pcc.ACCELERATE_ENABLED
     LogLevel = pcc.LogLevel
     MKL_ENABLED = pcc.MKL_ENABLED
+    application_threads = pcc.application_threads
+    physical_cores = pcc.physical_cores
     print_package_info = pcc.print_package_info
+    set_application_threads = pcc.set_application_threads
+    set_solver_threads = pcc.set_solver_threads
+    set_threads = pcc.set_threads
+    solver_threads = pcc.solver_threads
 
 try:
     __version__ = version("pycanha")
@@ -27,15 +33,21 @@ __all__ = [
     "LogLevel",
     "NodeType",
     "ThermalModel",
+    "application_threads",
     "conduction",
     "gmm",
     "io",
     "log",
     "orbit",
     "parameters",
+    "physical_cores",
     "plot",
     "print_package_info",
     "radiative",
+    "set_application_threads",
+    "set_solver_threads",
+    "set_threads",
+    "solver_threads",
     "solvers",
     "tmm",
 ]
@@ -72,11 +84,18 @@ def __getattr__(name: str) -> Any:
         globals()[name] = thermal_model
         return thermal_model
 
+    # From the core as they are: the process-wide thread counts among them.
     root_exports = {
         "ACCELERATE_ENABLED",
         "LogLevel",
         "MKL_ENABLED",
+        "application_threads",
+        "physical_cores",
         "print_package_info",
+        "set_application_threads",
+        "set_solver_threads",
+        "set_threads",
+        "solver_threads",
     }
 
     if name in root_exports:
