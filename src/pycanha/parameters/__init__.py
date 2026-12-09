@@ -6,46 +6,80 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .entity import Entity, EntityType
     from .formula import (
+        CallableFormula,
         DerivativeParameterRegistry,
         ExpressionFormula,
+        FailedFormula,
         Formula,
+        FormulaDependencies,
+        FormulaKind,
+        FormulaTemplate,
         GeneralFormula,
-        ParameterFormula,
-        ValueFormula,
+        GeneratedFormula,
+        GenerationReport,
+        Origin,
     )
     from .formulas import Formulas
-    from .parameters import Parameters
+    from .parameters import Parameters, Table, TableGeneration, TableRange
 
 __all__ = [
+    "CallableFormula",
     "DerivativeParameterRegistry",
     "Entity",
     "EntityType",
     "ExpressionFormula",
+    "FailedFormula",
     "Formula",
+    "FormulaDependencies",
+    "FormulaKind",
+    "FormulaTemplate",
     "Formulas",
     "GeneralFormula",
-    "ParameterFormula",
+    "GeneratedFormula",
+    "GenerationReport",
+    "Origin",
     "Parameters",
-    "ValueFormula",
+    "Table",
+    "TableGeneration",
+    "TableRange",
 ]
+
+
+# Formula types of pycanha-core 0.24 and what replaces them.
+_REMOVED = {
+    "ParameterFormula": "Formulas.add_formula(target, parameter_name)",
+    "ValueFormula": "Formulas.add_formula(target, value)",
+}
 
 
 def __getattr__(name: str) -> Any:
     # Re-export on demand so importing formulas does not immediately import tmm,
     # which would otherwise create a package initialization cycle.
     module_exports = {
+        "CallableFormula": (".formula", "CallableFormula"),
         "DerivativeParameterRegistry": (".formula", "DerivativeParameterRegistry"),
         "Entity": (".entity", "Entity"),
         "EntityType": (".entity", "EntityType"),
         "ExpressionFormula": (".formula", "ExpressionFormula"),
+        "FailedFormula": (".formula", "FailedFormula"),
         "Formula": (".formula", "Formula"),
+        "FormulaDependencies": (".formula", "FormulaDependencies"),
+        "FormulaKind": (".formula", "FormulaKind"),
+        "FormulaTemplate": (".formula", "FormulaTemplate"),
         "Formulas": (".formulas", "Formulas"),
         "GeneralFormula": (".formula", "GeneralFormula"),
-        "ParameterFormula": (".formula", "ParameterFormula"),
+        "GeneratedFormula": (".formula", "GeneratedFormula"),
+        "GenerationReport": (".formula", "GenerationReport"),
+        "Origin": (".formula", "Origin"),
         "Parameters": (".parameters", "Parameters"),
-        "ValueFormula": (".formula", "ValueFormula"),
+        "Table": (".parameters", "Table"),
+        "TableGeneration": (".parameters", "TableGeneration"),
+        "TableRange": (".parameters", "TableRange"),
     }
 
+    if name in _REMOVED:
+        msg = f"{name} was removed with pycanha-core 0.25: use {_REMOVED[name]}"
+        raise AttributeError(msg)
     if name not in module_exports:
         msg = f"module {__name__!r} has no attribute {name!r}"
         raise AttributeError(msg)

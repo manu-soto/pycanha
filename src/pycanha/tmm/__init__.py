@@ -20,10 +20,9 @@ if TYPE_CHECKING:
         LookupTableVec1D,
         NamedConstants,
         NodeAttribute,
+        OneWayCouplings,
         SparseTimeSeries,
         StructureVersions,
-        TemperatureVariable,
-        TimeVariable,
         read_tmd_transient,
     )
 
@@ -61,21 +60,20 @@ __all__ = [
     "NodeAttribute",
     "NodeType",
     "Nodes",
+    "OneWayCouplings",
     "RadiativeCouplings",
     "SparseTimeSeries",
     "StructureVersions",
-    "TemperatureVariable",
     "ThermalData",
     "ThermalMathematicalModel",
     "ThermalNetwork",
-    "TimeVariable",
     "read_tmd_transient",
 ]
 
 # Types re-exported verbatim from the compiled pycanha_core.tmm module
-# (time-dependent variables, lookup tables, interpolation enums, the
-# transient ESATAN reader, the bulk-call report and selectors, and the structure
-# versions).
+# (lookup tables, interpolation enums, the
+# transient ESATAN reader, the bulk-call report and selectors, the structure
+# versions and the one-way couplings, which the model creates itself).
 _CORE_TMM_EXPORTS = frozenset(
     {
         "BulkReport",
@@ -93,13 +91,19 @@ _CORE_TMM_EXPORTS = frozenset(
         "LookupTableVec1D",
         "NamedConstants",
         "NodeAttribute",
+        "OneWayCouplings",
         "SparseTimeSeries",
         "StructureVersions",
-        "TemperatureVariable",
-        "TimeVariable",
         "read_tmd_transient",
     }
 )
+
+
+# Types of pycanha-core 0.24 and what replaces them.
+_REMOVED = {
+    "TimeVariable": "a table of the parameters evaluated at time, parameters.table(name)",
+    "TemperatureVariable": "a table of the parameters, parameters.table(name)",
+}
 
 
 def __getattr__(name: str) -> Any:
@@ -124,6 +128,9 @@ def __getattr__(name: str) -> Any:
         globals()[name] = value
         return value
 
+    if name in _REMOVED:
+        msg = f"{name} was removed with pycanha-core 0.25: use {_REMOVED[name]}"
+        raise AttributeError(msg)
     if name not in module_exports:
         msg = f"module {__name__!r} has no attribute {name!r}"
         raise AttributeError(msg)
