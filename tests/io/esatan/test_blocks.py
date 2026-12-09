@@ -276,7 +276,7 @@ class TestParseConductors:
         # attached yet and the coupling holds its placeholder value.
         assert len(list(reader._tmm.formulas.formulas)) == 0
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 0.0
-        # Once applied, a ParameterFormula is attached and propagated.
+        # Once applied, a formula of the parameters is attached and propagated.
         reader._apply_pending_formulas()
         assert len(list(reader._tmm.formulas.formulas)) == 1
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(2.0)

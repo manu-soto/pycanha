@@ -64,6 +64,7 @@ def test_core_subpackage_symbols_reachable() -> None:
             "LINEAR",
             "NEAREST_LOWER",
             "NEAREST_UPPER",
+            "PERIODIC",
             "QA",
             "QE",
             "QI",
