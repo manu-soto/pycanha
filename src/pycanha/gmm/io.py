@@ -49,6 +49,7 @@ class GeometryIo:
         prop_env: str | None = None,
         relocate_includes: bool = False,
         number_automatically: bool = True,
+        parse_workers: int | None = None,
     ) -> DiagnosticCollector:
         """Load ESATAN geometry into this model, in place.
 
@@ -75,6 +76,9 @@ class GeometryIo:
         at.  The returned collector holds every such report, each with a stable
         code; passing ``strict=True`` instead raises on the first one that
         matters, and ``on_diagnostic`` receives them as they are produced.
+        ``parse_workers`` above 1 parses a large file on that many processes:
+        the same model, faster (the calling script needs an
+        ``if __name__ == "__main__":`` guard where processes are spawned).
         """
         return builder.read_erg_into(
             self._model,
@@ -84,6 +88,7 @@ class GeometryIo:
             prop_env=prop_env,
             relocate_includes=relocate_includes,
             number_automatically=number_automatically,
+            parse_workers=parse_workers,
         )
 
     def write_esatan_erg(

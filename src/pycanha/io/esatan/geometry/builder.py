@@ -3500,6 +3500,7 @@ def read_erg_into(
     prop_env: str | None = None,
     relocate_includes: bool = False,
     number_automatically: bool = True,
+    parse_workers: int | None = None,
 ) -> DiagnosticCollector:
     """Read ESATAN geometry from *path* into an existing model.
 
@@ -3515,7 +3516,8 @@ def read_erg_into(
     :mod:`pycanha.io.esatan.includes`.
 
     Returns the diagnostics produced, which is how a caller finds out what the
-    source expressed that the model does not.
+    source expressed that the model does not.  ``parse_workers`` above 1 parses
+    a large file on that many processes (the same result).
     """
     collector = DiagnosticCollector(
         source=str(path),
@@ -3533,7 +3535,7 @@ def read_erg_into(
     resolver = IncludeResolver(
         path, relocate=relocate_includes, suffixes=_INCLUDE_SUFFIXES, on_relocated=relocated
     )
-    parsed = parse_file(path, collector=collector, resolver=resolver)
+    parsed = parse_file(path, collector=collector, resolver=resolver, workers=parse_workers)
     if parsed.name and parsed.name != model.name:
         collector.info(
             "ERG_MODEL_NAME",
