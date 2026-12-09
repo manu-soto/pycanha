@@ -105,11 +105,107 @@ effort basis and never change the model.
    reader = ESATANReader(model)
    reader.parse_analysis_file("model.d")
 
-``$LOCALS``, ``$CONSTANTS``, ``$ARRAYS``, ``$NODES`` and ``$CONDUCTORS`` are
-processed in that fixed order, whatever order the file uses. Node and conductor
+``$LOCALS``, ``$CONSTANTS``, ``$ARRAYS``, ``$ALIAS``, ``$NODES`` and
+``$CONDUCTORS`` are processed in that fixed order, whatever order the file
+uses. Node and conductor
 values that are expressions instead of numbers become parameters and formulas,
-attached once the whole network exists. ``$ARRAYS`` are also registered as
-lookup tables on ``model.tmm.thermal_data.tables``.
+attached once the whole network exists.
+
+Every array of ``$ARRAYS`` -- of any rank, ``REAL``, ``INTEGER`` or
+``CHARACTER``, with ``/SIZE = n/`` or more values than its dimensions -- is kept
+on ``reader.arrays`` as a numpy array, ``NAME(i, j)`` being
+``arrays[NAME][j-1, i-1]``. The numeric two-dimensional ones of x, y rows are
+also registered as lookup tables on ``model.tmm.thermal_data.tables``. A
+``/DEFERRED/`` array, whose values are in the analysis case definition file,
+and a definition that cannot be read are reported as errors. ``$TABLE`` arrays
+of one or two independent variables are kept on ``reader.tables`` as the list
+of points they tabulate; one of three variables, or a row whose length does not
+match the list it follows, is an error. An element of a
+numeric array in an expression, ``KVEC(2)`` or ``CX(1, N)``, takes its value,
+the array as written; an element of an ``INTEGER`` array is an integer, so
+``IARR(3) / 2 * 1.0`` is 2.0 when ``IARR(3)`` is 5, as in ESATAN-TMS.
+
+A line whose first non-blank character is ``$`` holds a keyword, as in
+ESATAN-TMS. A model may hold several ``$CONSTANTS`` and ``$ARRAYS`` blocks: each
+is read, in order, from its own start; repeated operations blocks are joined.
+A second ``$LOCALS``, ``$NODES``, ``$CONDUCTORS`` or ``$EVENTS``, which
+ESATAN-TMS refuses, is an error (the last one is read, as before), and so is a
+keyword the reader does not know, whose text is skipped rather than read as part
+of another block. One-line ``FUNCTION`` definitions in a data block are reported
+and removed. In a data block only ``#`` starts a comment: ``C = 1.0`` in column
+1 is data, and a Fortran comment line (``C`` or ``!`` and a blank in column 1)
+is skipped with a warning. The title block is kept on ``reader.title``.
+
+The names of ``$ALIAS`` (``probe = D103;``) stand for their node numbers in the
+node pairs of conductors, ``GL(5, probe)``, and in entity references,
+``T:probe``, of ``$NODES`` and ``$CONDUCTORS``; character strings are left
+alone (``reader.aliases``).
+
+Temperatures are stored in kelvin. An analysis file writes them in the unit of
+its model -- degrees Celsius unless ``$CONSTANTS`` resets the control constant
+``TABS`` in a ``$CONTROL`` section -- and the reader stores the written value
+plus ``TABS`` (273.15 by default, ``reader.tabs``). Earlier versions stored the
+written value. A node or conductor expression that reads a node temperature,
+``QI5 = 0.1 * T7``, is given that temperature in the model's unit, so it keeps
+its meaning, and ``TABS`` and ``STEFAN`` are known in expressions with the
+defaults of ESATAN-TMS when the file does not set them. As in ESATAN-TMS, the
+temperature of a diffusion node given by an expression is an initial value,
+computed once, while that of a boundary node is a formula. An operations block
+that assigns ``TABS`` is reported: it is not applied.
+
+Unit designators are converted as ESATAN-TMS converts them, to degrees Celsius:
+on a literal (``72.5[K]``, ``-40.0[F]``, whose sign is part of the literal), on
+the x and y values of an array (``CX(2, 4)[K, .]``), and the ``TEMP = unit``
+option of ``$MODEL`` for the literal temperatures of ``$NODES``. The lookup
+table of such an array holds its temperatures in kelvin, like the nodes; the
+other arrays are registered as written. In a model that resets ``TABS``,
+ESATAN-TMS still converts a designator to degrees Celsius and reads the number
+in the model's unit (``300.0[K]`` is 26.85 K with ``TABS = 0``); the reader does
+the same, with a warning, and reports as an error a ``TABS`` reset that follows
+a designator, which ESATAN-TMS refuses.
+
+``$LOCALS`` are computed in order, each from literals and the locals defined
+before it, and take their declared type (``$INTEGER``, ``$REAL``,
+``$CHARACTER``), or the type of their value when they have none; their
+arithmetic is that of the data blocks, below. A reference
+in another block is replaced by the value, not by the text that defines it:
+with ``L = 1.0 + 2.0`` the value of ``2.0 * L`` is 6.0. Character strings are
+left alone, and an ``$INTEGER`` local can stand for a node number,
+``GL(N1, 2)``.
+
+Arithmetic follows ESATAN-TMS. An expression of literals only is computed in
+real arithmetic, as its preprocessor does (``7 / 2`` is 3.5). One that reads a
+constant follows Fortran 77: an ``$INTEGER`` constant is an integer and the
+division of two integers truncates, so with ``NI = 5`` the value of
+``NI / 2 * 1.0`` is 2.0. A constant's expression is computed so; in a node or
+conductor expression the integer parts that read an ``$INTEGER`` constant are
+folded into their value when the file is read (an info diagnostic,
+``DECK_INTEGER_FOLDED``), since the formulas of the model compute in doubles.
+An integer division of literals beside a name, ``K + 1 / 2``, is read the same
+way, as compiled (``K + 0``), in every block; no ESATAN-TMS run has settled it
+yet, and an info diagnostic (``DECK_LITERAL_INTEGER_DIVISION``) says so. A
+definition may run over several lines. The arithmetic lives in
+:mod:`pycanha.io.esatan.fortran`.
+
+The control constants of ``$CONTROL`` are kept on ``reader.control_constants``,
+and those with a counterpart in pycanha's solvers on ``reader.solver_settings``
+(``RELXCA``, ``NLOOP``, ``TIMEO``, ``TIMEND``, ``DTIMEI``, ``OUTINT``, ``TABS``
+and ``STEFAN``, the last two with the defaults of ESATAN-TMS when the file does
+not set them), for the caller to apply: none is applied to a solver. The others
+get a warning. ESATAN-TMS's Stefan-Boltzmann constant, the file's or its
+default 5.6686E-8, is not pycanha's: a model with radiative conductors gets a
+warning, and ``reader.solver_settings.stefan_scale()`` is the factor by which to
+multiply them to exchange as the file does.
+
+When the ``$MODEL`` line names ``ACDFILE``, the analysis case definition file
+beside the deck (``<MODEL>.acd``, an HDF5 file) is read for its static
+radiative results, as ESATAN-TMS combines them with the deck: its radiative
+conductors join those of ``$CONDUCTORS``, one of the same pair as a parallel
+conductor, and its solar, albedo and planet fluxes replace the ``QS``, ``QA``
+and ``QE`` of the nodes. ``reader.parse_acd(path)`` reads one on its own. A
+file that holds more -- time-dependent results, deferred arrays, submodels,
+another layout version -- is an error and nothing of it is used; a missing
+file is a warning.
 
 ``$EVENTS``, ``$SUBROUTINES``, ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1``,
 ``$VARIABLES2`` and ``$OUTPUTS`` are translated to Python.
@@ -119,7 +215,55 @@ lookup tables on ``model.tmm.thermal_data.tables``.
 
    reader.parse_analysis_file("model.d", emit_python_script=True)
 
-Submodels and supernodes raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
+``$INITIAL`` runs once, before the solution. ``parse_analysis_file(...,
+apply_initial=True)`` applies it to the model when it is straight-line --
+assignments to node entities, conductors and constants, ``CALL STATST`` and
+``GENMOR`` only -- with Fortran's arithmetic, a real literal without a ``D``
+exponent in single precision. It follows what ESATAN-TMS does: an entity whose
+data-block value is an expression keeps it, since the expression is evaluated
+again before the solution, while one given a literal takes the assignment;
+``GL(1, 2) = v`` sets the first conductor of a parallel pair and
+``GL(1, 2, 2) = v`` the second; a constant changed there reaches the formulas
+that read it. A block with anything else is not applied at all, with a
+warning. By default nothing of it is applied, as in earlier versions.
+
+Submodels raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
+
+A TMM holds diffusive and boundary thermal nodes and GL and GR conductors.
+One-way (``GF``) conductors, the fluid-loop links ``M`` and ``GP``, fluid nodes
+(``F``, ``J``, ``K``, ``R``, ``H``) with the conductors that reach them, a node
+entity it has no place for and a definition it cannot read are dropped with an
+error diagnostic each. When an operations block calls ``VFAC``, the view factors
+(``GV``) become radiative conductors as ``VFAC`` makes them: every surface a grey
+diffuse emitter and reflector of its node's ``A`` and ``EPS``, a view factor
+given one way giving the other by reciprocity, the reflections included
+(``GR(i, j) = A_i EPS_i B_ij`` with ``B = (I - F (1 - EPS))^-1 F EPS``). Without
+the call they are dropped with an info record, since they then carry no heat in
+ESATAN-TMS either. The incident fluxes ``QAI``, ``QEI`` and ``QSI``,
+which do not enter the heat balance, and undefined values (``U``) get a
+warning.
+
+Node labels are kept on ``reader.node_labels``, by node number.
+
+Inactive (``X``) nodes are kept aside, outside the network, as ESATAN-TMS leaves
+them out of its solution: ``reader.inactive_nodes`` holds them with their
+entities, ``reader.inactive_conductors`` the conductors that reach them. An
+expression that reads an entity of an inactive node takes its value.
+
+What the file expresses and the model does not hold is reported, never left
+out silently: one :class:`~pycanha.io.diagnostics.Diagnostic` per construct,
+with a stable code (``DECK_...``) and a severity -- ``error`` when the model
+built differs from the one ESATAN-TMS would solve. ``parse_analysis_file``
+returns them (they are also on ``reader.diagnostics``), writes them to a file
+beside the log and logs one line that sums them up, at the level of the worst.
+``ESATANReader(model, strict=True)`` raises on the first error instead:
+
+.. code-block:: python
+
+   diagnostics = reader.parse_analysis_file("model.d")
+   print(diagnostics.summary())
+   if "DECK_FORMULA_NOT_BUILT" in diagnostics.codes():
+       ...
 
 Every parsing method also accepts raw text, so one block can be reprocessed on
 its own:
@@ -127,8 +271,48 @@ its own:
 .. code-block:: python
 
    reader.parse_constants("$CONSTANTS\n$REAL\n  k = 0.5;\n")
+   reader.parse_nodes("D1 = 'a', T = 20.0; D2 = 'b', T = 30.0;")
    reader.parse_conductors("GL(1,2) = k * 2;", conductor_type="GL")
 
-Three accessors expose what the last parse produced: ``reader.locals``,
-``reader.arrays`` and ``reader.block_texts``, the last holding the raw text of
-every block found.
+The accessors named above expose what the last parse produced, with
+``reader.block_texts``, holding the raw text of every block found, and
+``reader.diagnostics``. A reader forgets what an earlier file left when it
+parses the next one.
+
+A node defined twice and a conductor to a node that is not defined, which
+ESATAN-TMS refuses, are errors (the first definition is kept, the conductor
+dropped); a constant defined again gets a warning and keeps its first value.
+
+
+Analysis-file construct coverage
+--------------------------------
+
+The table lists the constructs of an analysis file, what the reader does with
+each and the code of the diagnostic that reports it. It is generated from
+:mod:`pycanha.io.esatan.deck_coverage` when this page is built, and the test
+suite reads a small deck for every row to check that the reader does what the
+row says. The codes that have no construct of their own are described in
+``deck_coverage.OTHER_CODES``; the test suite checks that every code the reader
+can report is described in one place or the other.
+
+``supported``
+   Read with the meaning it has in ESATAN-TMS.
+
+``lossy``
+   Read, but part of it is dropped, and a diagnostic says so.
+
+``dropped``
+   Skipped with a diagnostic. The model loads without it.
+
+``unsupported``
+   Refused. The read stops with an error.
+
+``ignored``
+   Skipped, or read with another meaning, without a diagnostic. These rows are
+   known gaps.
+
+.. csv-table:: ESATAN-TMS analysis-file constructs
+   :file: esatan-deck-coverage.csv
+   :header-rows: 1
+   :widths: 26 12 11 18 33
+   :class: longtable
