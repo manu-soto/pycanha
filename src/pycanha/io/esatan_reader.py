@@ -1950,9 +1950,10 @@ class ESATANReader:
         A pair of one conductor added with others in one insertion keeps no
         list of its own: its one conductor is its sum.
         """
-        parts = self._conductor_parts.get(key)
+        parts: list[float | None] | None = self._conductor_parts.get(key)
         if parts is None and key in self._conductor_sums and key not in self._conductor_formula_idx:
-            parts = self._conductor_parts[key] = [self._conductor_sums[key]]
+            parts = [self._conductor_sums[key]]
+            self._conductor_parts[key] = parts
         return parts if parts is not None else []
 
     def _conductor_part(self, kind: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
@@ -3492,7 +3493,8 @@ def _apply_substitutions(text: str, subs: dict[str, str]) -> str:
     # matches first and is left as it is: one pass over the whole text.
     # The lookahead on the first characters lets the scan skip every other
     # position cheaply.
-    names = sorted(subs, key=len, reverse=True)
+    names = list(subs)
+    names.sort(key=len, reverse=True)
     first = re.escape("".join(sorted({name[0] for name in names} | {"'", '"'})))
     pattern = re.compile(
         f"(?=[{first}])(?:({STRING_RE.pattern})|"
