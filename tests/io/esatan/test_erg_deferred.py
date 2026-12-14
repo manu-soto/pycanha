@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pycanha_core as pcc
 import pytest
 
 from pycanha.gmm import GeometryModel
@@ -42,17 +43,21 @@ def test_a_model_with_nothing_deferred_reports_nothing(tmp_path: Path) -> None:
 
 
 def test_a_conductive_interface_is_kept(tmp_path: Path) -> None:
+    """A connection type other than FUSED is not applied, and stays a record.
+
+    A FUSED one between two shells is joined (test_erg_edge_interfaces.py).
+    """
     _, report, deferred = read(
         tmp_path,
         _PLATES + "CONDUCTIVE_INTERFACE CI1;\n"
         "DEFINE_CONDUCTIVE_INTERFACE(conductive_interface = CI1, primitiveA = P, "
         "primitiveB = Q, start_point = [1.0, 0.0, 0.0], end_point = [1.0, 1.0, 0.0], "
-        'connect_type = "FUSED");',
+        'connect_type = "CONTACT");',
     )
     (interface,) = deferred.conductive_interfaces
     assert (interface.name, interface.primitive_a, interface.primitive_b) == ("CI1", "P", "Q")
     assert interface.arguments["start_point"] == (1.0, 0.0, 0.0)
-    assert interface.arguments["connect_type"] == "FUSED"
+    assert interface.arguments["connect_type"] == "CONTACT"
     assert interface.line == 8
     assert interface.source.endswith("model.erg")
     assert "ERG_UNHANDLED_STATEMENT" not in report.codes()
@@ -108,15 +113,21 @@ def test_a_group_keeps_its_references(tmp_path: Path) -> None:
 
 
 def test_a_property_table_keeps_its_data(tmp_path: Path) -> None:
+    """A table over time is not read, so it stays a record with its data.
+
+    A table over the temperature is read and held for the bulks that take it
+    (test_erg_property_tables.py), so it is no record.
+    """
     _, report, deferred = read(
         tmp_path,
         "REAL K_data[4] = {100.0, 390.0, 300.0, 400.0};\n"
-        'PROPERTY A;\nA = DEFINE_PROPERTY(data = K_data, dependence = "TEMPERATURE");\n'
-        'PROPERTY B = DEFINE_PROPERTY(data = K_data, dependence = "TEMPERATURE");',
+        'PROPERTY A;\nA = DEFINE_PROPERTY(data = K_data, dependence = "TIME");\n'
+        'PROPERTY B = DEFINE_PROPERTY(data = K_data, dependence = "TIME");\n'
+        'PROPERTY C = DEFINE_PROPERTY(data = K_data, dependence = "TEMPERATURE");',
     )
     assert [p.name for p in deferred.property_tables] == ["A", "B"]
     assert deferred.property_tables[0].arguments["data"] == (100.0, 390.0, 300.0, 400.0)
-    assert deferred.property_tables[0].arguments["dependence"] == "TEMPERATURE"
+    assert deferred.property_tables[0].arguments["dependence"] == "TIME"
     assert "ERG_UNHANDLED_STATEMENT" not in report.codes()
 
 
@@ -157,6 +168,11 @@ def test_a_cut_that_keeps_the_inside_is_kept(tmp_path: Path) -> None:
         _PLATES + "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.2, hmin = -1.0, hmax = 1.0);\n"
         "GEOMETRY X;\nX = P - C;",
     )
+    if hasattr(pcc.gmm, "CutSense"):
+        # A core whose cut groups hold a sense makes the cut: nothing is kept aside.
+        assert not deferred.keep_inside_cuts
+        assert "ERG_CUTTER_SENSE" not in report.codes()
+        return
     (cut,) = deferred.keep_inside_cuts
     assert (cut.name, cut.cutter, cut.arguments["sense"]) == ("X", "C", 1)
     assert "ERG_CUTTER_SENSE" in report.codes()

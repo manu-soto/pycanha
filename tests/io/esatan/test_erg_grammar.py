@@ -36,6 +36,84 @@ def test_declaration_and_assignment() -> None:
     assert assignment.value.args["rmax"] == ast.Num(0.5, line=3, end_line=3, source="<string>")
 
 
+def test_one_declaration_may_name_several_symbols() -> None:
+    """``REAL a[3], b[2];`` declares both; each name keeps its own dimensions and value."""
+    parsed = parse(
+        "BEGIN_MODEL M\nREAL first[30], second[2];\nCONST INTEGER p, q = 4, r;\n"
+        "IF (TRUE) THEN\nPOINT u, v;\nEND_IF\nEND_MODEL\n"
+    )
+    first, second, p, q, r, block = parsed.statements
+    assert isinstance(first, ast.Declaration)
+    assert isinstance(second, ast.Declaration)
+    assert isinstance(p, ast.Declaration)
+    assert isinstance(q, ast.Declaration)
+    assert isinstance(r, ast.Declaration)
+    assert [(d.kind, d.name) for d in (first, second)] == [("REAL", "first"), ("REAL", "second")]
+    assert [d.dims[0] for d in (first, second)] == [
+        ast.Num(30, line=2, end_line=2, source="<string>"),
+        ast.Num(2, line=2, end_line=2, source="<string>"),
+    ]
+    assert [d.init for d in (p, r)] == [None, None]
+    assert q.init == ast.Num(4, line=3, end_line=3, source="<string>")
+    assert all(d.is_const and d.kind == "INTEGER" for d in (p, q, r))
+    assert (first.line, second.line) == (2, 2)
+    assert isinstance(block, ast.IfBlock)
+    assert [d.name for d in block.body if isinstance(d, ast.Declaration)] == ["u", "v"]
+
+
+def test_elements_and_environments_can_be_deleted() -> None:
+    (delete,) = parse(
+        "BEGIN_MODEL M\nDELETE grid[2, 1], paint[EOL], plain;\nEND_MODEL\n"
+    ).statements
+    assert isinstance(delete, ast.Delete)
+    assert delete.names == ("plain",)
+    assert [(name, len(subscript)) for name, subscript in delete.elements] == [
+        ("grid", 2),
+        ("paint", 1),
+    ]
+
+
+def test_an_attribute_of_an_array_element_is_a_target() -> None:
+    (assignment,) = parse("BEGIN_MODEL M\nplates[2].NODES1 = 3;\nEND_MODEL\n").statements
+    assert isinstance(assignment, ast.Assignment)
+    target = assignment.target
+    assert (target.path, len(target.subscript), target.element_path) == (
+        ("plates",),
+        1,
+        ("NODES1",),
+    )
+
+
+def test_a_user_defined_procedure_is_parsed_whole() -> None:
+    """Its parameters with their modes, and its body, RETURN being a call."""
+    parsed = parse(
+        "BEGIN_MODEL M\n"
+        "INTEGER smaller (left, right, out)\nIN INTEGER left;\nIN INTEGER right;\n"
+        "VAR INTEGER out;\nBEGIN_PROCEDURE\nINTEGER pick;\n"
+        "IF (left < right) THEN pick = left; ELSE pick = right; END_IF\n"
+        "out = pick;\nRETURN (pick);\nEND_PROCEDURE\n"
+        "VOID nothing ()\nBEGIN_PROCEDURE\nEND_PROCEDURE\n"
+        "REAL after = 1.0;\nEND_MODEL\n"
+    )
+    procedure, empty, after = parsed.statements
+    assert isinstance(procedure, ast.ProcedureDef)
+    assert (procedure.return_type, procedure.name) == ("INTEGER", "smaller")
+    assert procedure.parameters == (
+        ("IN", "INTEGER", "left"),
+        ("IN", "INTEGER", "right"),
+        ("VAR", "INTEGER", "out"),
+    )
+    assert [type(s).__name__ for s in procedure.body] == [
+        "Declaration",
+        "IfBlock",
+        "Assignment",
+        "CallStmt",
+    ]
+    assert isinstance(empty, ast.ProcedureDef)
+    assert (empty.name, empty.parameters, empty.body) == ("nothing", (), ())
+    assert isinstance(after, ast.Declaration)
+
+
 def test_attribute_names_are_case_insensitive() -> None:
     """The same attribute appears lower-cased in constructors and upper in overrides."""
     parsed = parse("BEGIN_MODEL M\nX = F(NBASE1 = 10, nbase2 = 20);\nEND_MODEL\n")

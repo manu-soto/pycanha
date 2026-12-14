@@ -22,8 +22,10 @@ from __future__ import annotations
 import pycanha_core as pcc
 
 from . import mesh, ops
+from .interfaces import EdgeInterface
 from .materials import BulkMaterial, Color, OpticalMaterial
 from .model import GeometryModel
+from .nongeometric import NonGeometricNode
 from .primitives import (
     Cone,
     Cube,
@@ -37,6 +39,7 @@ from .primitives import (
     TriangularPrism,
 )
 from .scene import CutSense, Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
+from .solids import LumpedSolid, VolumeNode
 from .thermalmesh import ActiveSide, ThermalMesh, active_side, active_sides, with_side
 from .transformations import CoordinateTransformation
 from .trimesh import TriMeshD, TriMeshF
@@ -71,6 +74,7 @@ __all__ = [
     "CutSense",
     "Cylinder",
     "Disc",
+    "EdgeInterface",
     "FacePairGeometry",
     "FacePairGeometryEvaluator",
     "Geometry",
@@ -78,7 +82,9 @@ __all__ = [
     "GeometryGroupCutted",
     "GeometryItem",
     "GeometryModel",
+    "LumpedSolid",
     "MeshOptions",
+    "NonGeometricNode",
     "OpticalMaterial",
     "Paraboloid",
     "Quadrilateral",
@@ -90,6 +96,7 @@ __all__ = [
     "Triangle",
     "TriangularPrism",
     "UvMesher",
+    "VolumeNode",
     "active_side",
     "active_sides",
     "face_pair_geometry",

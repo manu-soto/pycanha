@@ -28,6 +28,7 @@ model: MODEL_HEADER statement* _MODEL_END
           | include_stmt
           | define_stmt
           | delete_stmt
+          | procedure_def
           | if_block
           | for_block
           | while_block
@@ -36,12 +37,16 @@ model: MODEL_HEADER statement* _MODEL_END
 
 // TYPE name [dims] [= value];  -- covers `GEOMETRY DISC;`, `BULK Delrin;`,
 // `REAL v[3] = {...};` and `GROUP g = {...};` alike.  The type name is a plain
-// identifier so that an ESATAN type we have never seen still parses.
-declaration: CONST? NAME NAME dims? ("=" expr)? ";"
+// identifier so that an ESATAN type we have never seen still parses.  One
+// statement may declare several names of the type: `REAL a, b[4], c = 2.0;`.
+declaration: CONST? NAME declarator ("," declarator)* ";"
+declarator: NAME dims? ("=" expr)?
 dims: "[" expr ("," expr)* "]"
 
 assignment: lvalue "=" expr ";"
-lvalue: dotted_name subscript_suffix?
+lvalue: dotted_name subscript_suffix? element_attribute?
+// An attribute of one element of an array, `c[2].NODES1 = 3;`.
+element_attribute: ("." NAME)+
 // One bracketed suffix, two unrelated meanings: the thermal property
 // environment selector `Keplacoat [EOL] = [...];` and the array element write
 // `grid[1] = [...];`.  They are the same shape and a subscript may be a
@@ -55,7 +60,14 @@ call_stmt: NAME "(" arglist? ")" ";"
 // path relative to the folder of the last INCLUDE given by an absolute path.
 include_stmt: _INCLUDE USE_RELATIVE_PATH? STRING
 define_stmt: _DEFINE NAME STRING
-delete_stmt: _DELETE dotted_name ("," dotted_name)* ";"
+delete_stmt: _DELETE delete_item ("," delete_item)* ";"
+// An element (`s[2, 1]`) or a property environment (`opt[BOL]`) may be deleted.
+delete_item: dotted_name subscript_suffix?
+
+// A user-defined procedure: `RTYPE name (p, q) IN TYPE p; VAR TYPE q;
+// BEGIN_PROCEDURE ... END_PROCEDURE`.  Its RETURN (value); is an ordinary call.
+procedure_def: NAME NAME "(" [NAME ("," NAME)*] ")" parameter* _BEGIN_PROCEDURE statement* _END_PROCEDURE
+parameter: NAME NAME NAME ";"
 
 if_block: _IF "(" expr ")" _THEN statement* else_part? _END_IF
 else_part: _ELSE statement*
@@ -115,6 +127,8 @@ MODEL_HEADER.6: /BEGIN_MODEL[^\r\n]*/
 _MODEL_END.6: /END_MODEL(?![A-Za-z_0-9])/i
 
 CONST.5: /CONST(?![A-Za-z_0-9])/i
+_BEGIN_PROCEDURE.5: /BEGIN_PROCEDURE(?![A-Za-z_0-9])/i
+_END_PROCEDURE.5: /END_PROCEDURE(?![A-Za-z_0-9])/i
 _INCLUDE.5: /INCLUDE(?![A-Za-z_0-9])/i
 USE_RELATIVE_PATH.5: /use_relative_path(?![A-Za-z_0-9])/i
 _DEFINE.5: /DEFINE(?![A-Za-z_0-9])/i

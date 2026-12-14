@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from pycanha.gmm.nongeometric import NonGeometricNode
     from pycanha.io.diagnostics import Diagnostic
 
 
@@ -137,6 +138,7 @@ class _Writer:
             roots = [self._geometry(child, transform) for child in root.children]
         else:
             roots = [self._geometry(child, identity) for child in children]
+        roots.extend(self._nodes())
 
         lines = [f"BEGIN_MODEL {name} WORKBENCH_V1 ESARAD_GENERATED", ""]
         bodies = {
@@ -162,7 +164,7 @@ class _Writer:
 
     # -- naming ------------------------------------------------------------
 
-    def _name_of(self, geometry: Geometry) -> str:
+    def _name_of(self, geometry: Geometry | NonGeometricNode) -> str:
         """A unique ESATAN identifier for *geometry*.
 
         Names have to be unique in a file and syntactically legal, and a pycanha
@@ -273,6 +275,30 @@ class _Writer:
         self.primitives.extend(indent_arguments(f"{name} = {function}", attributes))
         self.primitives.append("")
         return name
+
+    def _nodes(self) -> list[str]:
+        """The model's nodes without geometry, as NON_GEOMETRIC_THERMAL_NODE.
+
+        The capacity is written as ``capacitance_override``, which ESATAN uses
+        when it is given alone, so the node reads back with the same capacity.
+        """
+        names: list[str] = []
+        for node in getattr(self.model, "non_geometric_nodes", ()):
+            name = self._name_of(node)
+            arguments: list[tuple[str, str]] = [
+                ("node_number", str(node.node_number)),
+                ("capacitance_override", format_real(node.capacity())),
+                ("origin", "[" + ", ".join(format_real(part) for part in node.position) + "]"),
+            ]
+            if node.label:
+                arguments.append(("label1", f'"{node.label}"'))
+            self.primitives.append(f"GEOMETRY {name};")
+            self.primitives.extend(
+                indent_arguments(f"{name} = NON_GEOMETRIC_THERMAL_NODE", arguments)
+            )
+            self.primitives.append("")
+            names.append(name)
+        return names
 
     def _attributes(self, item: pcc.gmm.GeometryItem) -> list[tuple[str, str]]:
         """The per-side attributes, in the order ESATAN writes them."""

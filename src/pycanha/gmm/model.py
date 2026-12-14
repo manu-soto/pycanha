@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from .interfaces import EdgeInterface
+    from .nongeometric import NonGeometricNode
+    from .solids import LumpedSolid
+
 
 def _item_node_numbers(item: pcc.gmm.GeometryItem) -> list[int]:
     """All tmm node numbers referenced by an item's ThermalMesh (both sides)."""
@@ -101,6 +105,52 @@ class GeometryModel(pcc.gmm.GeometryModel):
         self.default_mesh_options = pcc.gmm.MeshOptions(
             deviation_tolerance=DEFAULT_DEVIATION_TOLERANCE
         )
+
+    @property
+    def non_geometric_nodes(self) -> list[NonGeometricNode]:
+        """Thermal nodes with no geometry, held beside the scene tree.
+
+        The conduction build (``build_tmm_from_gmm``) adds each one to the
+        network with its capacity and position and no area.
+        """
+        # Kept in the instance dict and created on first use, so the list is
+        # there however the model was constructed.
+        nodes: list[NonGeometricNode] = self.__dict__.setdefault("_non_geometric_nodes", [])
+        return nodes
+
+    @property
+    def edge_interfaces(self) -> list[EdgeInterface]:
+        """Fused joints between shells along a shared edge.
+
+        The conduction build (``build_tmm_from_gmm``) adds one conductor per
+        pair of edge cells whose edge segments overlap.
+        """
+        joints: list[EdgeInterface] = self.__dict__.setdefault("_edge_interfaces", [])
+        return joints
+
+    @property
+    def lumped_solids(self) -> list[LumpedSolid]:
+        """The volume nodes of lumped solids, with the conductors of their nodes.
+
+        Their surface nodes are shells in the scene; the conduction build
+        (``build_tmm_from_gmm``) adds the volume nodes and the conductors.
+        """
+        solids: list[LumpedSolid] = self.__dict__.setdefault("_lumped_solids", [])
+        return solids
+
+    @property
+    def temperature_tables(self) -> dict[str, tuple[tuple[float, ...], tuple[float, ...]]]:
+        """Tables of a property against the temperature, by name, as (T [K], value).
+
+        A bulk material names one in ``conductivity_table`` or
+        ``specific_heat_table``; the conduction build (``build_tmm_from_gmm``)
+        gives each to the model's parameters, linear inside and held at its end
+        values outside, unless the parameters already hold a table of that name.
+        """
+        tables: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = self.__dict__.setdefault(
+            "_temperature_tables", {}
+        )
+        return tables
 
     # ── import / export ───────────────────────────────────────────────────
     @property

@@ -222,6 +222,11 @@ Report codes on writing
    dropped onto the normal, keeping the base, the height and the direction. The
    message states how far it leaned.
 
+``TAS_WRITE_NON_GEOMETRIC_NODE``
+   The model holds thermal nodes without geometry
+   (:attr:`pycanha.gmm.GeometryModel.non_geometric_nodes`), which this writer
+   does not write. They are named.
+
 The remaining codes are ``TAS_WRITE_RENAMED`` when two items share a name,
 ``TAS_WRITE_UNKNOWN_NODE`` for something in the model that is not a geometry,
 and ``TAS_WRITE_EMPTY_MODEL`` for a model with no geometry in it.

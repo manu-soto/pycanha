@@ -397,6 +397,31 @@ def test_node_numbers_land_on_the_same_faces_as_the_source(tmp_path: Path) -> No
     ]
 
 
+def test_variables_declared_together_are_each_read(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        "REAL width = 0.5, depth = 0.25;\nGEOMETRY R;\n"
+        "R = SHELL_SCS_RECTANGLE(xmax = width, ymax = depth, nbase1 = 1, nbase2 = 2);",
+    )
+    assert model.get_item("R").primitive.surface_area() == pytest.approx(0.125)
+    assert not diagnostics.codes()
+
+
+def test_a_user_procedure_and_an_element_attribute_are_reported_not_misread(
+    tmp_path: Path,
+) -> None:
+    """Valid language the reader does not apply: named, and the read goes on."""
+    model, diagnostics = build(
+        tmp_path,
+        "REAL twice (value)\nIN REAL value;\nBEGIN_PROCEDURE\nRETURN (2.0 * value);\n"
+        "END_PROCEDURE\nREAL sizes[2] = {1.0, 2.0};\nsizes[2].X = 3.0;\n"
+        "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = sizes[2], ymax = 1.0, nbase1 = 1);",
+    )
+    assert {"ERG_USER_PROCEDURE", "ERG_ELEMENT_ATTRIBUTE"} <= diagnostics.codes()
+    # The element itself is untouched.
+    assert model.get_item("R").primitive.surface_area() == pytest.approx(2.0)
+
+
 def test_a_zero_increment_puts_every_face_on_one_node(tmp_path: Path) -> None:
     """ndelta = 0 is the ESATAN idiom for one node over a whole surface."""
     model, _ = build(
@@ -408,15 +433,93 @@ def test_a_zero_increment_puts_every_face_on_one_node(tmp_path: Path) -> None:
     assert {mesh.node_of(i, j, 1) for i in range(2) for j in range(3)} == {500}
 
 
-def test_absent_node_base_leaves_the_surface_unnumbered(tmp_path: Path) -> None:
-    """Auto-numbering cannot be reconstructed, so no numbers are invented."""
+def _auto_plate(name: str, extra: str = "") -> str:
+    return (
+        f"GEOMETRY {name};\n{name} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0"
+        f"{', ' + extra if extra else ''});\n"
+    )
+
+
+def _numbers(model: GeometryModel, name: str, side: int) -> list[int]:
+    """The node numbers of one side of a surface meshed along direction 1 only."""
+    mesh = model.get_item(name).thermal_mesh
+    if getattr(mesh, f"node{side}_start") < 0:
+        return []
+    return [mesh.node_of(i, 0, side) for i in range(len(mesh.dir1_mesh) - 1)]
+
+
+def test_absent_node_base_is_numbered_in_the_order_of_the_model(tmp_path: Path) -> None:
+    """One number per face pair, from 1, in hierarchy order, past every stated number.
+
+    The model is assembled in another order than the shells are defined, so
+    the numbers follow the hierarchy and not the file.  A shell with neither
+    side numbered gets one set of numbers for both; a side left without an
+    ``nbase`` next to a numbered one gets its own; an inactive side none.
+    """
     model, diagnostics = build(
         tmp_path,
-        "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 0, side1 = "
-        '"Active");',
+        _auto_plate("E", 'side2 = "Inactive"')
+        + _auto_plate("C", "nodes1 = 3")
+        + _auto_plate("A")
+        + _auto_plate("B", "nodes1 = 2, nbase = 2")
+        + _auto_plate("D", "nbase1 = 20")
+        + "GEOMETRY M;\nM = A + B + C + D + E;",
     )
-    assert model.get_item("R").thermal_mesh.node1_start == -1
-    assert "ERG_NO_NODE_NUMBERS" in diagnostics.codes()
+    assert (_numbers(model, "A", 1), _numbers(model, "A", 2)) == ([1], [1])
+    assert _numbers(model, "B", 1) == [2, 3]
+    assert (_numbers(model, "C", 1), _numbers(model, "C", 2)) == ([4, 5, 6], [4, 5, 6])
+    assert (_numbers(model, "D", 1), _numbers(model, "D", 2)) == ([20], [7])
+    assert (_numbers(model, "E", 1), _numbers(model, "E", 2)) == ([8], [])
+    # Numbered as the source model numbers them, and said so.
+    assert diagnostics.codes() == {"ERG_AUTO_NODE_NUMBERS"}
+    (note,) = (d for d in diagnostics if d.code == "ERG_AUTO_NODE_NUMBERS")
+    assert "1 to 8" in note.message
+
+
+def test_automatic_numbers_after_an_item_left_out_are_reported(tmp_path: Path) -> None:
+    """ESATAN numbers a torus too, where it stands; the numbers after it are uncertain."""
+    _, diagnostics = build(
+        tmp_path,
+        _auto_plate("A")
+        + "GEOMETRY T;\nT = SHELL_TORUS(point1 = [0.0, 0.0, 0.0], point2 = [0.0, 0.0, 1.0], "
+        "point3 = [1.0, 0.0, 0.0], minor_radius = 0.1);\n"
+        + _auto_plate("B")
+        + "GEOMETRY M;\nM = A + T + B;",
+    )
+    assert {"ERG_AUTO_NODE_NUMBERS", "ERG_AUTO_NUMBERS_UNCERTAIN"} <= diagnostics.codes()
+
+
+def test_automatic_numbering_can_be_left_out(tmp_path: Path) -> None:
+    path = tmp_path / "model.erg"
+    path.write_text(f"BEGIN_MODEL M\n{_auto_plate('A')}\nEND_MODEL\n", encoding="utf-8")
+    model = GeometryModel("M")
+    diagnostics = model.io.read_esatan_erg(path, number_automatically=False)
+    assert model.get_item("A").thermal_mesh.node1_start == -1
+    assert diagnostics.codes() == {"ERG_NO_NODE_NUMBERS"}
+
+
+def test_a_zero_node_base_is_numbered_too(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, _auto_plate("R", "nbase1 = 0, nbase2 = 0"))
+    assert (_numbers(model, "R", 1), _numbers(model, "R", 2)) == ([1], [1])
+
+
+def test_automatic_numbers_are_one_run_past_a_stated_number(tmp_path: Path) -> None:
+    """A surface's numbers are never split around a number another surface states.
+
+    A one-face surface still takes the free number below the stated one; a
+    two-face surface that would straddle it starts after it.
+    """
+    model, _ = build(
+        tmp_path,
+        _auto_plate("A")
+        + _auto_plate("B", "nodes1 = 2")
+        + _auto_plate("S", "nbase = 3")
+        + _auto_plate("C")
+        + "GEOMETRY M;\nM = A + B + S + C;",
+    )
+    assert _numbers(model, "A", 1) == [1]
+    assert _numbers(model, "B", 1) == [4, 5]
+    assert _numbers(model, "C", 1) == [6]
 
 
 # -- structure -------------------------------------------------------------
@@ -487,7 +590,8 @@ def test_a_combination_and_a_cut_in_one_expression_cut_the_whole_combination(
     # Two 4 x 4 plates less one radius-0.5 hole, against the closed form.
     area = float(mesh_ops.compute_areas(cut.mesh).sum())
     assert area == pytest.approx(2 * 4.0 * 4.0 - math.pi * 0.5**2, rel=1e-3)
-    assert not diagnostics.codes()
+    # The plates are given no node numbers, so they are numbered automatically.
+    assert diagnostics.codes() == {"ERG_AUTO_NODE_NUMBERS"}
 
 
 def test_a_mixed_expression_is_split_by_operator_not_by_position(tmp_path: Path) -> None:
@@ -560,15 +664,20 @@ def test_a_chained_cut_nests_and_meshes(tmp_path: Path) -> None:
     assert "ERG_CUT_TARGET_NOT_ITEM" not in diagnostics.codes()
 
 
-def test_default_cutter_sense_is_reported_and_skipped(tmp_path: Path) -> None:
-    """sense = +1 keeps what the cutter encloses, which has no equivalent here."""
+def test_default_cutter_sense_keeps_the_inside_or_is_reported(tmp_path: Path) -> None:
+    """sense = +1 (the default) keeps what the cutter encloses.
+
+    A core whose cut groups hold a sense keeps it; one without has no
+    equivalent, and the cut is reported and skipped.
+    """
     _, diagnostics = build(
         tmp_path,
         "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
         "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmax = 1.0);\n"
         "GEOMETRY X;\nX = P - C;",
     )
-    assert "ERG_CUTTER_SENSE" in diagnostics.codes()
+    expected = not hasattr(pcc.gmm, "CutSense")
+    assert ("ERG_CUTTER_SENSE" in diagnostics.codes()) is expected
 
 
 def test_a_skipped_primitive_does_not_take_its_siblings_with_it(tmp_path: Path) -> None:
@@ -961,6 +1070,19 @@ def test_define_geometry_attributes_spells_its_attributes_without_a_side(
     assert list(mesh.side2_color.rgb) == list(pcc.gmm.Color.get_rgb_from_color_palette("RED"))
 
 
+def test_define_geometry_attributes_spells_the_mesh_its_own_way(tmp_path: Path) -> None:
+    """It writes ``mesh_type1`` / ``mesh_positions1`` where a shell writes ``meshType1``."""
+    model, diagnostics = build(
+        tmp_path,
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase = 1);\n"
+        "REAL cuts[2] = {0.25, 0.5};\n"
+        'DEFINE_GEOMETRY_ATTRIBUTES(geometry = P, mesh_type1 = "positions", '
+        "mesh_positions1 = cuts);",
+    )
+    assert list(model.get_item("P").thermal_mesh.dir1_mesh) == pytest.approx([0, 0.25, 0.5, 1])
+    assert not diagnostics.codes()
+
+
 def test_define_geometry_attributes_with_a_face_selection_is_skipped(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path,
@@ -1222,6 +1344,83 @@ def test_a_shell_assigned_again_before_joining_a_group(tmp_path: Path) -> None:
     members = {child.name: child for child in model.get_group("G").children}
     assert members["P1"].primitive.surface_area() == pytest.approx(0.8)
     assert "ERG_MEMBER_REDEFINED" not in diagnostics.codes()
+
+
+def test_a_group_given_a_second_sum_holds_the_last_one(tmp_path: Path) -> None:
+    """A name holds its last definition; what only the first sum held is in no group."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2", "P3", "P4")
+        + "GEOMETRY G;\nG = P1 + P2;\nG = P2 + P3;\nGEOMETRY M;\nM = G + P4;",
+    )
+    assert _built_items(model) == {"P2", "P3", "P4"}
+    assert {child.name for child in model.get_group("G").children} == {"P2", "P3"}
+    assert "ERG_REUSED_GEOMETRY" not in diagnostics.codes()
+    assert "ERG_GROUP_REDEFINED" in diagnostics.codes()
+
+
+def test_a_member_a_second_sum_gave_back_can_join_another(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2", "P3")
+        + "GEOMETRY G;\nG = P1 + P2;\nG = P2 + P3;\nGEOMETRY M;\nM = G + P1;",
+    )
+    assert _built_items(model) == {"P1", "P2", "P3"}
+    assert "ERG_REUSED_GEOMETRY" not in diagnostics.codes()
+
+
+def test_a_sum_that_names_its_own_group_adds_to_it_once(tmp_path: Path) -> None:
+    """``G = G + S`` extends G; S assigned again stays one member, as in a loop."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2", "S")
+        + "GEOMETRY G;\nG = P1 + P2;\nG = G + S;\n"
+        + _plate("S", 3.0, 3.5, 0.5, 30).replace("GEOMETRY S;\n", "")
+        + "G = G + S;\nGEOMETRY M;\nM = G;",
+    )
+    assert [child.name for child in model.get_group("G").children] == ["P1", "P2", "S"]
+    assert model.get_item("S").thermal_mesh.node1_start == 30
+    assert not {"ERG_REUSED_GEOMETRY", "ERG_SELF_SUM"} & diagnostics.codes()
+
+
+def test_an_operand_added_to_a_cut_is_cut_too(tmp_path: Path) -> None:
+    """``X = A - K; X = X + D`` is ``X = A + D - K``: one cut with both targets."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("A", "D")
+        + "GEOMETRY K;\nK = SHELL_BOX(point1 = [0.0, 0.0, -0.5], point2 = [0.5, 0.0, -0.5], "
+        "point3 = [0.0, 1.0, -0.5], point4 = [0.0, 0.0, 0.5], sense = -1);\n"
+        "GEOMETRY X;\nX = A - K;\nX = X + D;\nGEOMETRY M;\nM = X;",
+    )
+    cut = next(g for g in model.children_recursive() if g.name == "X")
+    assert isinstance(cut, GeometryGroupCutted)
+    assert [target.name for target in cut.targets] == ["A", "D"]
+    assert len(cut.cutters) == 1
+    assert "ERG_SELF_SUM" not in diagnostics.codes()
+
+
+def test_an_operand_added_to_a_moved_group_is_moved_with_it(tmp_path: Path) -> None:
+    """``G`` holds A, is moved, then ``G = G + D``: D joins G where G stands."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("A", "D")
+        + "GEOMETRY G;\nG = SINGLE_COMBINATION(geometry = A);\n"
+        + "G = TRANSLATE(object_name = G, z_dist = 2.0);\nG = G + D;\nGEOMETRY M;\nM = G;",
+    )
+    group = model.get_group("G")
+    assert [child.name for child in group.children] == ["A", "D"]
+    assert list(np.asarray(group.transform.translation)) == pytest.approx([0.0, 0.0, 2.0])
+    assert not diagnostics.codes() - {"ERG_AUTO_NODE_NUMBERS"}
+
+
+def test_adding_to_a_name_that_holds_a_single_shell_is_refused(tmp_path: Path) -> None:
+    """A sum can only be extended; a name holding one shell has no sum to extend."""
+    model, diagnostics = build(
+        tmp_path,
+        _plates("T", "S") + "GEOMETRY ALL;\nALL = T;\nALL = ALL + S;\nGEOMETRY M;\nM = ALL;",
+    )
+    assert _built_items(model) == {"T"}
+    assert "ERG_SELF_SUM" in diagnostics.codes()
 
 
 def test_renamed_objects_are_moved_by_their_new_name(tmp_path: Path) -> None:

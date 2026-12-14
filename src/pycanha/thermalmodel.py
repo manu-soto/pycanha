@@ -48,6 +48,17 @@ class ThermalModel(pcc.tmm.ThermalModel):
     def gmm(self) -> GeometryModel:
         return self._gmm
 
+    def build_tmm_from_gmm(
+        self, options: pcc.conduction.TmmBuildOptions | None = None
+    ) -> pcc.conduction.TmmBuildReport:
+        """Populate the tmm from the gmm, the nodes without geometry included.
+
+        See :func:`pycanha.conduction.build_tmm_from_gmm`.
+        """
+        build = import_module("pycanha.conduction").build_tmm_from_gmm
+        report: pcc.conduction.TmmBuildReport = build(self, options)
+        return report
+
     def explore(self) -> Any:
         """Open the interactive viewer on this model and block until it closes.
 

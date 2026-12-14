@@ -924,7 +924,6 @@ _PIPE_REASON = "pipes generate fluid nodes and convective links, which are not m
 UNSUPPORTED_PRIMITIVES: dict[str, str] = {
     "SHELL_TORUS": "there is no torus primitive",
     "SHELL_SCS_TORUS": "there is no torus primitive",
-    "SHELL_HALF_SPACE": "an infinite planar cutter has no equivalent",
     "SHELL_PIPE": _PIPE_REASON,
     "SHELL_SCS_PIPE": _PIPE_REASON,
     "SHELL_PIPE_BEND": _PIPE_REASON,
@@ -933,10 +932,6 @@ UNSUPPORTED_PRIMITIVES: dict[str, str] = {
 
 #: Non-primitive geometry constructs that are recognised but not built.
 UNSUPPORTED_CONSTRUCTS: dict[str, str] = {
-    "NON_GEOMETRIC_THERMAL_NODE": (
-        "a non-geometric node is a thermal node without geometry; the geometry reader has "
-        "nowhere to put it"
-    ),
     "NON_GEOMETRIC_FLUID_NODE": (
         "fluid nodes belong to a thermo-hydraulic model, which is not represented"
     ),

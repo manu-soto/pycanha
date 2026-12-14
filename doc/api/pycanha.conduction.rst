@@ -21,12 +21,18 @@ couplings.
    report = model.build_tmm_from_gmm()
    print(pc.conduction.summary(report))
 
-The builder is re-exported from :mod:`pycanha_core.conduction` unchanged:
+:func:`pycanha.conduction.build_tmm_from_gmm`, the same build as
+:meth:`pycanha.ThermalModel.build_tmm_from_gmm`, runs the core's build and then
+:func:`pycanha.conduction.add_non_geometric_nodes`, which adds the nodes the
+geometry model holds without a shape
+(:attr:`pycanha.gmm.GeometryModel.non_geometric_nodes`): a diffusive node each,
+with its capacity and position and no area.
+
+The rest of the builder is re-exported from :mod:`pycanha_core.conduction`
+unchanged:
 
 * :class:`~pycanha_core.conduction.TmmBuildOptions`, what to generate and the
   conductance below which a coupling is dropped
-* :func:`~pycanha_core.conduction.build_tmm_from_gmm`, the same build as
-  :meth:`pycanha.ThermalModel.build_tmm_from_gmm`
 * :func:`~pycanha_core.conduction.build_network_part`,
   :class:`~pycanha_core.conduction.NetworkPart` and
   :func:`~pycanha_core.conduction.commit_network_parts`, the two steps of that

@@ -19,7 +19,15 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import pycanha_core as pcc
+
 from .mappings import BOXES, PRIMITIVES, PRISMS, UNSUPPORTED_CONSTRUCTS, UNSUPPORTED_PRIMITIVES
+
+#: Whether the core's cut groups hold a sense per cutter (keep inside or outside).
+_CUTS_HOLD_A_SENSE = hasattr(pcc.gmm, "CutSense")
+
+#: Whether the core's bulk materials can name a table over the temperature.
+_BULKS_TAKE_TABLES = hasattr(pcc.gmm.BulkMaterial, "conductivity_table")
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -102,25 +110,57 @@ _INVENTORY: Mapping[str, _Entry] = {
         "height along the base normal, so the prism is a right one",
     ),
     "SHELL_TORUS": _Entry("primitive"),
-    "SHELL_HALF_SPACE": _Entry("primitive", "an infinite cutter; cannot be displayed"),
+    "SHELL_HALF_SPACE": _Entry(
+        "cutter", "the plane z = height; only ever a cutter, with no surface", status="supported"
+    ),
     "SHELL_PIPE": _Entry("component", _PIPES),
     "SHELL_PIPE_BEND": _Entry("component", _PIPES),
     "SOLID_CYLINDER_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
     "SOLID_CONE_PARAMS": _Entry("helper", "a parameter helper rather than a primitive"),
-    "NON_GEOMETRIC_THERMAL_NODE": _Entry("node", "a thermal node with no geometry"),
+    "SOLID_* (solid primitives)": _Entry(
+        "structure",
+        "a solid other than the lumped forms below is meshed in volume, which is not "
+        "represented: refused by name, and a sum or a transformation that names it goes on "
+        "without it",
+        status="unsupported",
+    ),
+    "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped": _Entry(
+        "structure",
+        "volume nodes and one surface shell per boundary cell face; a box's conductors are "
+        "built, a cylinder's only along its axis (the others are reported); regular meshes "
+        "of ratio 1 only",
+        status="supported",
+    ),
+    "NON_GEOMETRIC_THERMAL_NODE": _Entry(
+        "node",
+        "kept beside the shapes and added by the conduction build; numbered automatically "
+        "where it stands when it has no node_number",
+        status="supported",
+    ),
     "NON_GEOMETRIC_FLUID_NODE": _Entry("node", "a fluid node; no thermo-hydraulic model here"),
     # -- composition and placement
-    "combine (+)": _Entry("structure", status="supported"),
+    "combine (+)": _Entry(
+        "structure",
+        "a name holds its last sum; a sum that names its own target adds to it",
+        status="supported",
+    ),
     "cut (-), sense = -1": _Entry("structure", status="supported"),
     "cut (-), sense = +1": _Entry(
         "structure",
-        "keeps what a closed cutter encloses; a flat shell cuts with either sense",
-        status="unsupported",
+        "keeps what any closed cutter encloses on a core whose cuts hold a sense; without "
+        "one, a curved cutter's is refused, a box or a prism keeps it (next row), and a flat "
+        "shell cuts with either sense",
+        status="supported" if _CUTS_HOLD_A_SENSE else "unsupported",
+    ),
+    "cut (-), sense = +1, box or prism": _Entry(
+        "structure",
+        "keeps what the box or prism encloses, cut as the half spaces beyond its faces",
+        status="supported",
     ),
     "cut with a planar cutter": _Entry(
         "structure",
-        "SHELL_HALF_SPACE is not read; a flat shell cuts as the plane it lies in",
-        status="unsupported",
+        "a flat shell or a SHELL_HALF_SPACE cuts as its plane, with either sense",
+        status="supported",
     ),
     "cut with a box": _Entry(
         "structure", "re-read as a closed solid when it appears after a -", status="supported"
@@ -140,6 +180,18 @@ _INVENTORY: Mapping[str, _Entry] = {
         status="supported",
     ),
     "TRANSLATE": _Entry("transform", status="supported"),
+    "moved copy (A = TRANSLATE / ROTATE of B)": _Entry(
+        "transform", "the copy is not built and B is not moved; reported", status="unsupported"
+    ),
+    "ROTATE / TRANSLATE in a configuration": _Entry(
+        "transform", "not applied to the nominal placement; reported", status="unsupported"
+    ),
+    "GEOMETRY vector": _Entry(
+        "structure",
+        "each element is a geometry named c[k], as the source model labels it; a matrix of "
+        "geometries is refused",
+        status="supported",
+    ),
     "ASSEMBLE, static": _Entry("structure", "orientation NO_ORIENTATION", status="supported"),
     "ASSEMBLE, kinematic": _Entry(
         "structure", "imported in its initial pose; the motion is dropped", status="lossy"
@@ -149,10 +201,16 @@ _INVENTORY: Mapping[str, _Entry] = {
     'meshType "positions" + meshPositions': _Entry("mesh", status="supported"),
     "nbase / ndelta": _Entry("nodes", status="supported"),
     "nbase absent or zero": _Entry(
-        "nodes", "auto-numbering cannot be reconstructed", status="dropped"
+        "nodes",
+        "numbered as ESATAN does once the file is read: model order, one run per surface",
+        status="supported",
     ),
     "ndeltaY_X (per direction)": _Entry(
-        "nodes", "a single scalar step; the first value is used", status="lossy"
+        "nodes",
+        "a step per direction, a box's faces taking those of the directions they span; a "
+        "direction-2 step other than the consecutive one needs a mesh with per-direction steps, "
+        "and without one it is reported and the numbers continue after direction 1",
+        status="lossy",
     ),
     "face order within a surface": _Entry(
         "nodes", "direction 1 varies fastest, as STEP-TAS does", status="supported"
@@ -207,8 +265,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "REAL / INTEGER / CONST": _Entry("statement", status="supported"),
     "array declaration": _Entry(
         "statement",
-        "one-dimensional only; a multi-dimensional one is usable whole but cannot be indexed",
-        status="lossy",
+        "vectors and matrices; a matrix's initialiser fills it row by row (the last subscript "
+        "fastest), and the array stays usable whole",
+        status="supported",
     ),
     "array element assignment": _Entry(
         "statement",
@@ -226,22 +285,65 @@ _INVENTORY: Mapping[str, _Entry] = {
         "statement", "evaluated eagerly; trigonometry in degrees", status="supported"
     ),
     "dynamic re-binding": _Entry(
-        "statement", "values are frozen at first use, and it is reported", status="dropped"
+        "statement",
+        "a shell given a REAL or POINT by name as a shape parameter or a thickness follows its "
+        "later values; read in an expression, in another attribute or by a box or prism, the "
+        "value is frozen where it is read and a later change is reported",
+        status="lossy",
     ),
-    "INCLUDE": _Entry("statement", "spliced, keeping per-file line numbers", status="supported"),
+    "INCLUDE": _Entry(
+        "statement",
+        "spliced, keeping per-file line numbers; inside a construct, read with its branch",
+        status="supported",
+    ),
+    "IF / SWITCH": _Entry(
+        "statement",
+        "run as the source format runs them; a malformed one is refused",
+        status="supported",
+    ),
+    "FOR / WHILE / REPEAT": _Entry(
+        "statement", "run until the test ends them, up to an iteration limit", status="supported"
+    ),
+    "DELETE": _Entry(
+        "statement", "the name is free again; a geometry leaves the model", status="supported"
+    ),
+    "DELETE of one element or environment": _Entry(
+        "statement", "parsed and reported; the whole array or optical stays", status="unsupported"
+    ),
+    "attribute of an array element": _Entry(
+        "statement", "parsed and reported; the element is left as it was", status="unsupported"
+    ),
+    "user-defined procedure": _Entry(
+        "statement", "parsed and reported; it is not run, nor are calls to it", status="unsupported"
+    ),
     "DEFINE (substitution)": _Entry("statement", status="unsupported"),
     "DEFINE_GEOMETRY_ATTRIBUTES": _Entry(
         "statement",
-        "shell_surfaces selections; faces / solid_surfaces / volumes selections are skipped",
+        "shell_surfaces selections; a faces selection giving only an optical is applied to "
+        "those face sides on a core whose meshes hold one per face; other faces, "
+        "solid_surfaces and volumes selections are skipped",
         status="lossy",
     ),
     "SET_ATTRIBUTE_RECURSIVE": _Entry("statement", status="supported"),
-    "dotted attribute assignment": _Entry("statement", status="supported"),
+    "dotted attribute assignment": _Entry(
+        "statement",
+        "a shell's surface attributes; a bulk's, a point's, a coordinate's or an optical's fields",
+        status="supported",
+    ),
+    "shape parameter edited after definition": _Entry(
+        "statement",
+        "XMAX, POINT2 ...: the shell keeps its first shape; reported",
+        status="unsupported",
+    ),
     "REMOVE_FACE / RESTORE_FACES": _Entry(
         "statement", "the faces stay, so the surface keeps area", status="unsupported"
     ),
     "PROPERTY / DEFINE_PROPERTY": _Entry(
-        "statement", "kept as a record of the read, not applied", status="unsupported"
+        "statement",
+        "a table over the temperature (degC, held in K) that a bulk triple takes as its "
+        "conductivity or specific heat is applied as the material's table, linear inside and "
+        "held at its ends outside; any other use stays a record, reported as not applied",
+        status="supported" if _BULKS_TAKE_TABLES else "unsupported",
     ),
     "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
     "DEFINE_CONDUCTIVE_INTERFACE": _Entry(
@@ -259,6 +361,11 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": _Entry(
         "boundary condition", "kept as a record of the read, not applied", status="unsupported"
+    ),
+    "DEFINE_CAPACITANCE_OVERRIDE": _Entry(
+        "capacitance override",
+        "kept as a record of the read, for the analysis cases that select it; not applied",
+        status="unsupported",
     ),
     "CAVITY": _Entry("statement", status="unsupported"),
 }
@@ -302,6 +409,15 @@ _PATTERNS: Mapping[str, str] = {
     # meant, so the box has to be found as the operand of one.
     "cut with a box": r"(?s)\b(\w+)\s*=\s*SHELL_(?:SCS_)?BOX\s*\(.*?-\s*\1\b",
     "ROTATE(clear = TRUE)": r"clear\s*=\s*TRUE",
+    "SOLID_* (solid primitives)": r"\bSOLID_(?!CYLINDER_PARAMS\b|CONE_PARAMS\b)\w+\s*\(",
+    "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped": (
+        r"\bSOLID_(?:RECTANGLE|CYLINDER)_POINTS\s*\("
+    ),
+    "moved copy (A = TRANSLATE / ROTATE of B)": (
+        r"(?m)^\s*(\w+)\s*=\s*(?:TRANSLATE|ROTATE)\s*\(\s*object_name\s*=\s*(?!\1\b)\w"
+    ),
+    "ROTATE / TRANSLATE in a configuration": r"(?:TRANSLATE|ROTATE)\s*\([^;]*configuration\s*=",
+    "GEOMETRY vector": r"^\s*(?:GEOMETRY|SHELL)\s+\w+\s*\[",
     "ASSEMBLE, static": r'orientation\s*=\s*"NO_ORIENTATION"',
     "ASSEMBLE, kinematic": r'orientation\s*=\s*"ROTATE"',
     'meshType "regular" + nodes/ratio': r'meshType\d\s*=\s*"regular"',
@@ -344,7 +460,16 @@ _PATTERNS: Mapping[str, str] = {
     "array element read": r"=\s*\w+\s*\[[^]]+\]\s*[,;)]",
     "expressions and functions": r"=\s*(TAN|SQRT|SIN|COS)\s*\(",
     "dotted attribute assignment": r"^\w+\.\w+\s*=",
+    "shape parameter edited after definition": (
+        r"(?im)^\w+\.(?:point\d|[xyz]m(?:in|ax)|radius\w*|[hr]m(?:in|ax)|semi_ang|height)\s*="
+    ),
     "REMOVE_FACE / RESTORE_FACES": r"REMOVE_FACE\s*\(",
+    "IF / SWITCH": r"^\s*(IF|SWITCH)\s*\(",
+    "FOR / WHILE / REPEAT": r"^\s*(FOR\s*\(|WHILE\s*\(|REPEAT\b)",
+    "DELETE": r"^\s*DELETE\s+\w",
+    "DELETE of one element or environment": r"^\s*DELETE\s+[^;]*\[",
+    "attribute of an array element": r"^\s*\w+\s*\[[^]]*\]\s*\.\s*\w+\s*=",
+    "user-defined procedure": r"\bBEGIN_PROCEDURE\b",
     "TOTAL_AREA_HEAT_LOAD / TEMPERATURE / ...": (
         r"\b(TOTAL_AREA_HEAT_LOAD|TOTAL_VOLUME_HEAT_LOAD|HEAT_LOAD_PER_\w+|TEMPERATURE"
         r"|INITIAL_TEMPERATURE)\s*\("
