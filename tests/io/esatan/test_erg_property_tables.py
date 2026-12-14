@@ -17,7 +17,7 @@ import pycanha as pc
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+    from pycanha.io.diagnostics import DiagnosticCollector
 
 pytestmark = pytest.mark.skipif(
     not hasattr(pcc.gmm.BulkMaterial, "conductivity_table"),
@@ -55,7 +55,7 @@ def test_a_conductivity_table_is_taken_and_read_in_celsius(tmp_path: Path) -> No
     (material,) = {
         item.thermal_mesh.side1_material
         for item in model.gmm.children_recursive()
-        if item.name == "P"
+        if isinstance(item, pcc.gmm.GeometryItem) and item.name == "P"
     }
     assert material.conductivity_table == "k_t"
     temperatures, values = model.gmm.temperature_tables["k_t"]
@@ -97,6 +97,6 @@ def test_a_copy_keeps_the_table_until_a_number_replaces_it(tmp_path: Path) -> No
     materials = {
         item.thermal_mesh.side1_material.conductivity_table
         for item in model.gmm.children_recursive()
-        if item.name == "P"
+        if isinstance(item, pcc.gmm.GeometryItem) and item.name == "P"
     }
     assert materials == {"k_t"}

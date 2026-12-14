@@ -18,7 +18,7 @@ from pycanha.gmm import GeometryItem, GeometryModel
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+    from pycanha.io.diagnostics import DiagnosticCollector
 
 needs_row_steps = pytest.mark.skipif(
     not hasattr(pcc.gmm.ThermalMesh, "node1_dir2_step"),
@@ -40,7 +40,7 @@ def plate(steps: str, cells: tuple[int, int] = (3, 2)) -> str:
     )
 
 
-def numbers(item: GeometryItem, side: int = 1) -> list[list[int]]:
+def numbers(item: pcc.gmm.GeometryItem, side: int = 1) -> list[list[int]]:
     """Node numbers row by row: direction 1 along a row, direction 2 down the rows."""
     mesh = item.thermal_mesh
     cells1, cells2 = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1

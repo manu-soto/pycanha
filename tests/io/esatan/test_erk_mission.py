@@ -292,6 +292,7 @@ def test_only_a_cyclic_table_repeats(tmp_path: Path, dependence: str, expected: 
     )
     assert spec.mission is not None
     mission, _ = spec.mission.to_mission()
+    assert isinstance(mission.attitude, orb.LocalFrame)
     euler = mission.attitude.euler
     assert euler is not None
     assert euler.angles([4500.0])["phi"][0] == pytest.approx(expected)

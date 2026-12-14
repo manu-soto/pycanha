@@ -12,7 +12,7 @@ from pycanha.gmm import GeometryModel
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+    from pycanha.io.diagnostics import DiagnosticCollector
 
 
 def build(tmp_path: Path, body: str) -> tuple[GeometryModel, DiagnosticCollector]:

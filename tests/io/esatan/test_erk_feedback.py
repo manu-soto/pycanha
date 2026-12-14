@@ -67,7 +67,9 @@ def test_period_solar_constant_and_eclipse_anomalies(tmp_path: Path) -> None:
     assert values["s"] == pytest.approx(float(np.mean(timeline.solar_constant)), rel=1e-12)
     near = PARITY_STEFAN_BOLTZMANN * 5800.0**4 * (7.0e8 / (1.5e11 - 7.071e6)) ** 2
     far = PARITY_STEFAN_BOLTZMANN * 5800.0**4 * (7.0e8 / (1.5e11 + 7.071e6)) ** 2
-    assert far < values["s"] < near
+    solar = values["s"]
+    assert isinstance(solar, float)
+    assert far < solar < near
     # the Sun along +X, the orbit from +X: the shadow centred on 180 degrees
     entry, exit_ = values["e1"], values["e2"]
     assert isinstance(entry, float)

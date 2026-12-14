@@ -16,7 +16,7 @@ from pycanha.gmm import GeometryModel
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+    from pycanha.io.diagnostics import DiagnosticCollector
 
 pytestmark = pytest.mark.skipif(
     not hasattr(pcc.gmm.ThermalMesh, "set_face_optical"),

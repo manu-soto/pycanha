@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 
@@ -59,6 +59,20 @@ _ARRAY = "    $REAL\n      Env_envp(2, 2) =\n       0.0, -270.0,\n       600.0, 
 
 def quiet(_: object) -> None:
     return None
+
+
+class Changes(TypedDict, total=False):
+    """Keywords of :func:`load` that a test passes as one dict."""
+
+    env: str
+    deck_env: str
+    name: str
+    inactive: int
+    conductors: str
+    control: str
+    arrays: str
+    constants: str
+    radiative: str
 
 
 def load(
@@ -137,7 +151,7 @@ def test_the_thermal_model_is_the_analysis_file_and_agrees_with_the_case(tmp_pat
     ],
 )
 def test_every_difference_from_the_case_is_reported(
-    tmp_path: Path, changes: dict[str, object], what: str
+    tmp_path: Path, changes: Changes, what: str
 ) -> None:
     case = load(tmp_path, **changes)
     (found,) = differences(case)
@@ -183,7 +197,7 @@ _ECLIPSES = _ORBIT.replace(
 )
 
 
-def _orbit_deck(times: list[float], period: float, radiative: str = _ORBIT) -> dict[str, str]:
+def _orbit_deck(times: list[float], period: float, radiative: str = _ORBIT) -> Changes:
     values = ", ".join(f"{time:.6f}" for time in times)
     return {
         "arrays": f"    $REAL\n      ORBTIM({len(times)}) = {values};\n",

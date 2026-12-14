@@ -18,7 +18,7 @@ import pycanha as pc
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+    from pycanha.io.diagnostics import DiagnosticCollector
 
 RHO, CP, K = 2000.0, 800.0, 150.0
 _COMMON = (

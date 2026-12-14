@@ -11,7 +11,7 @@ import pycanha as pc
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+    from pycanha.io.diagnostics import DiagnosticCollector
 
 _MATERIALS = (
     "BULK Ti;\nTi = [4500.0, 520.0, 7.0];\n"

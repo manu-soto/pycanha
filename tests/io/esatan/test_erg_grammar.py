@@ -43,7 +43,11 @@ def test_one_declaration_may_name_several_symbols() -> None:
         "IF (TRUE) THEN\nPOINT u, v;\nEND_IF\nEND_MODEL\n"
     )
     first, second, p, q, r, block = parsed.statements
-    assert all(isinstance(item, ast.Declaration) for item in (first, second, p, q, r))
+    assert isinstance(first, ast.Declaration)
+    assert isinstance(second, ast.Declaration)
+    assert isinstance(p, ast.Declaration)
+    assert isinstance(q, ast.Declaration)
+    assert isinstance(r, ast.Declaration)
     assert [(d.kind, d.name) for d in (first, second)] == [("REAL", "first"), ("REAL", "second")]
     assert [d.dims[0] for d in (first, second)] == [
         ast.Num(30, line=2, end_line=2, source="<string>"),

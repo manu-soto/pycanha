@@ -16,7 +16,7 @@ import pycanha as pc
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
+    from pycanha.io.diagnostics import DiagnosticCollector
 
 K = 120.0
 _PLATES = (
