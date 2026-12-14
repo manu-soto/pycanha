@@ -13,13 +13,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    import pycanha_core as pcc
     from numpy.typing import ArrayLike, NDArray
 
 __all__ = ["NodeLoads", "RescaledLoads", "TabledColumns", "TabledShares"]
@@ -83,6 +84,25 @@ class TabledColumns:
 _BAND_TABLES = {"solar": ("absorptivity_solar_tables", 3), "infrared": ("emissivity_ir_tables", 0)}
 
 
+class _MaterialTable(Protocol):
+    """What the grouping of tabled faces reads of a scene's material table (``materials()``)."""
+
+    @property
+    def properties(self) -> ArrayLike:
+        """The (materials, 6) optical properties; column 0 the IR emissivity, 3 the solar."""
+        ...
+
+    @property
+    def face_material(self) -> ArrayLike:
+        """The row of ``properties`` of each face, or -1."""
+        ...
+
+    @property
+    def face_active(self) -> ArrayLike:
+        """Whether each face emits and receives."""
+        ...
+
+
 @dataclass(frozen=True, eq=False)
 class _FaceGroups:
     """The faces of a scene whose absorptance in a band is a table, grouped into tabled columns."""
@@ -94,7 +114,7 @@ class _FaceGroups:
     traced: NDArray[np.float32]  # the absorptance of those rows the trace used
     band: str = "solar"
 
-    def unchanged(self, materials: object) -> bool:
+    def unchanged(self, materials: _MaterialTable) -> bool:
         """Whether a material table still gives the traced absorptance to every tabled row."""
         if self.columns is None:
             return True
@@ -104,10 +124,10 @@ class _FaceGroups:
 
 
 def _absorptance_column(
-    materials: object, rows: NDArray[np.intp], band: str
+    materials: _MaterialTable, rows: NDArray[np.intp], band: str
 ) -> NDArray[np.float32]:
     column = _BAND_TABLES[band][1]
-    properties = np.asarray(materials.properties, dtype=np.float32)  # type: ignore[attr-defined]
+    properties = np.asarray(materials.properties, dtype=np.float32)
     return np.asarray(properties[rows, column], dtype=np.float32)
 
 
@@ -119,12 +139,14 @@ def _face_groups(materials: object | None, faces: NDArray[np.int64], band: str) 
     """
     empty = np.zeros(0, dtype=np.intp)
     nothing = _FaceGroups(None, empty, empty, empty, np.zeros(0, dtype=np.float32), band)
-    names = list(getattr(materials, _BAND_TABLES[band][0], ()) or ())
+    names: list[str] = list(getattr(materials, _BAND_TABLES[band][0], ()) or ())
     if materials is None or not any(names):
         return nothing
-    rows = np.asarray(materials.face_material, dtype=np.int64)  # type: ignore[attr-defined]
-    active = np.asarray(materials.face_active, dtype=np.bool_)  # type: ignore[attr-defined]
-    absorptance = _absorptance_column(materials, np.arange(len(names), dtype=np.intp), band)
+    # read as a material table: the scene's own, or any object with its attributes
+    table = cast("_MaterialTable", materials)
+    rows = np.asarray(table.face_material, dtype=np.int64)
+    active = np.asarray(table.face_active, dtype=np.bool_)
+    absorptance = _absorptance_column(table, np.arange(len(names), dtype=np.intp), band)
     keys: dict[tuple[int, str, float], int] = {}
     chosen: list[int] = []
     column: list[int] = []
@@ -326,15 +348,21 @@ def _absorptance_functions(
 ) -> dict[str, Callable[[NDArray[np.float64]], ArrayLike]]:
     """One function of temperature per table: from a mapping, or from a thermal model's tables."""
     if isinstance(source, Mapping):
-        missing = [t for t in tables if t not in source]
+        # the caller's mapping, of table names to functions as rescaled() documents
+        given = cast("Mapping[str, Callable[[NDArray[np.float64]], ArrayLike]]", source)
+        missing = [t for t in tables if t not in given]
         if missing:
             msg = f"no absorptance function for the table {missing[0]!r}"
             raise KeyError(msg)
-        return {t: source[t] for t in tables}
-    parameters = getattr(getattr(source, "tmm", source), "parameters", source)
+        return {t: given[t] for t in tables}
+    # a model's Parameters, found as model.tmm.parameters, tmm.parameters or given as such
+    parameters = cast(
+        "pcc.parameters.Parameters",
+        getattr(getattr(source, "tmm", source), "parameters", source),
+    )
     functions: dict[str, Callable[[NDArray[np.float64]], ArrayLike]] = {}
     for name in tables:
-        table = parameters.find_table(name)  # type: ignore[attr-defined]
+        table = parameters.find_table(name)
         if table is None:
             msg = f"the model has no table {name!r}"
             raise KeyError(msg)
