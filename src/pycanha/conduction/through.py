@@ -10,9 +10,12 @@ changes that per face pair, with ``A`` the face pair's exact area:
 * ``"EFFECTIVE"``: a conductor of ``conductance * A`` and a radiative
   conductor of ``emittance * A`` (each only when not zero).
 
-A face pair is changed only when both of its nodes are in the network.  A shell
-inside a cut group, or one whose sides take a conductivity table, is left as the
-core built it (:func:`through_thickness_left_out` names them).
+A face pair is changed only when both of its nodes are in the network.  In a
+shell inside a cut group the core scales each face pair's conductor by the area
+that survives the cut; that area is read back from it, so such a shell is
+handled when both its sides conduct.  One whose sides do not, or whose sides
+take a conductivity table, is left as the core built it
+(:func:`through_thickness_left_out` names them).
 """
 
 from __future__ import annotations
@@ -36,37 +39,77 @@ def apply_through_thickness(model: Any) -> int:
     if not settings:
         return 0
     left_out = set(through_thickness_left_out(model.gmm))
+    cut = _cut_items(model.gmm)
     conductance: dict[tuple[int, int], float] = defaultdict(float)
     radiative: dict[tuple[int, int], float] = defaultdict(float)
-    is_node = model.tmm.nodes.is_node
     for setting in settings.values():
         item = _item(model.gmm, setting.item)
         if item is None or setting.item in left_out or _unchanged(item.thermal_mesh, setting):
             continue
+        pairs = _face_pairs(model, item)
+        if setting.item in cut:
+            _cut_changes(model, item.thermal_mesh, setting, pairs, conductance, radiative)
+            continue
         mesh = item.thermal_mesh
-        areas, _ = pcc.gmm.FacePairGeometryEvaluator(item.primitive, mesh).all()
-        columns = len(mesh.dir1_mesh) - 1
-        for index, area in enumerate(np.asarray(areas, dtype=np.float64)):
-            i, j = index % columns, index // columns
-            first, second = mesh.node_of(i, j, 1), mesh.node_of(i, j, 2)
-            if first == second or not (is_node(first) and is_node(second)):
-                continue
-            pair = (first, second) if first < second else (second, first)
-            built = _core_conductance(mesh, float(area))
-            conductance[pair] += _wanted(mesh, setting, float(area)) - built
-            if setting.kind == "EFFECTIVE" and setting.emittance:
-                radiative[pair] += setting.emittance * float(area)
+        for pair, areas in pairs.items():
+            for area in areas:
+                built = _core_conductance(mesh, area)
+                conductance[pair] += _wanted(mesh, setting, area) - built
+                if setting.kind == "EFFECTIVE" and setting.emittance:
+                    radiative[pair] += setting.emittance * area
     changed = _apply(model.tmm.conductive_couplings, conductance, relative=True)
     _apply(model.tmm.radiative_couplings, radiative, relative=False)
     return changed
 
 
+def _face_pairs(model: Any, item: Any) -> dict[tuple[int, int], list[float]]:
+    """The areas of the item's face pairs whose sides carry two network nodes, by node pair."""
+    mesh = item.thermal_mesh
+    areas, _ = pcc.gmm.FacePairGeometryEvaluator(item.primitive, mesh).all()
+    columns = len(mesh.dir1_mesh) - 1
+    is_node = model.tmm.nodes.is_node
+    out: dict[tuple[int, int], list[float]] = defaultdict(list)
+    for index, area in enumerate(np.asarray(areas, dtype=np.float64)):
+        i, j = index % columns, index // columns
+        first, second = mesh.node_of(i, j, 1), mesh.node_of(i, j, 2)
+        if first == second or not (is_node(first) and is_node(second)):
+            continue
+        out[(first, second) if first < second else (second, first)].append(float(area))
+    return out
+
+
+def _cut_changes(
+    model: Any,
+    mesh: Any,
+    setting: ThroughThickness,
+    pairs: dict[tuple[int, int], list[float]],
+    conductance: dict[tuple[int, int], float],
+    radiative: dict[tuple[int, int], float],
+) -> None:
+    """A cut shell whose sides conduct: the surviving area is the core's conductor over its rate.
+
+    A node pair whose conductor is larger than this shell's uncut face pairs
+    would give (another conductor joins the same two nodes) is left alone.
+    """
+    rate = _core_conductance(mesh, 1.0)
+    for pair, areas in pairs.items():
+        current = _value(model.tmm.conductive_couplings, *pair)
+        if current > _core_conductance(mesh, sum(areas)) * (1.0 + 1e-9):
+            continue
+        kept = current / rate
+        wanted = setting.conductance * kept if setting.kind == "EFFECTIVE" else 0.0
+        conductance[pair] += wanted - current
+        if setting.kind == "EFFECTIVE" and setting.emittance:
+            radiative[pair] += setting.emittance * kept
+
+
 def through_thickness_left_out(gmm: Any) -> list[str]:
     """The shells whose setting would change their network but is left as built.
 
-    Those inside a cut group (the core scales a cut face pair's conductor by the
-    area that survives, which this step does not see) and those whose sides take
-    a conductivity table (the core writes their conductor as a formula).
+    Those whose sides take a conductivity table (the core writes their
+    conductor as a formula), and those inside a cut group whose sides do not
+    both conduct (the area that survives the cut is read from the core's own
+    conductor, which they do not have).
     """
     settings: dict[str, ThroughThickness] = getattr(gmm, "through_thickness", {})
     if not settings:
@@ -83,7 +126,8 @@ def through_thickness_left_out(gmm: Any) -> list[str]:
             for material in (mesh.side1_material, mesh.side2_material)
             if material is not None
         )
-        if name in cut or tables:
+        unread = name in cut and _core_conductance(mesh, 1.0) <= 0.0
+        if tables or unread:
             out.append(name)
     return out
 

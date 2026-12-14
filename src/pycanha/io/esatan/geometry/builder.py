@@ -1311,8 +1311,8 @@ class _Builder:
     def _report_through_thickness(self) -> None:
         """Name the shells whose through-thickness setting the build leaves out.
 
-        A shell inside a cut group, or one whose sides take a conductivity
-        table, keeps the conductor the core builds through it.
+        A cut shell whose sides do not both conduct, or one whose sides take a
+        conductivity table, keeps the conductor the core builds through it.
         """
         if not getattr(self.model, "through_thickness", None):
             return
@@ -1321,8 +1321,9 @@ class _Builder:
         for name in left_out(self.model):
             self.diagnostics.unsupported(
                 "ERG_THROUGH_THICKNESS",
-                f"'{name}': its through-thickness setting is not applied (a cut shell, or a "
-                "side with a conductivity table); the build keeps its own conductor",
+                f"'{name}': its through-thickness setting is not applied (a cut shell whose "
+                "sides do not both conduct, or a side with a conductivity table); the build "
+                "keeps its own conductor",
             )
 
     def _remove_face(self, call: ast.Call) -> bool:

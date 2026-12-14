@@ -148,3 +148,37 @@ def test_a_side_on_one_node_is_joined_per_face_pair(tmp_path: Path) -> None:
     )
     assert gl(model, 101, 111) == pytest.approx(1.5 * PAIR)
     assert gl(model, 102, 111) == pytest.approx(1.5 * PAIR)
+
+
+# A box through the plate (x 0.3 to 0.5): half of the second cell is cut away.
+_HOLE = (
+    "GEOMETRY H;\nH = SHELL_BOX(point1 = [0.3, 0.9, -0.1], point2 = [0.5, 0.9, -0.1], "
+    "point3 = [0.3, 1.4, -0.1], point4 = [0.3, 0.9, 0.1], sense = -1);\n"
+    "GEOMETRY CUT;\nCUT = T1 - H;\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("setting", "first", "second", "radiative"),
+    [
+        (', through_cond = "NONE"', 0.0, 0.0, 0.0),
+        (', through_cond = "EFFECTIVE", conductance = 4.0, emittance = 0.2', 4.0, 2.0, 0.2),
+    ],
+)
+def test_a_cut_shell_is_joined_over_the_area_that_survives(
+    tmp_path: Path, setting: str, first: float, second: float, radiative: float
+) -> None:
+    model, diagnostics = build(tmp_path, plate(1, setting) + _HOLE, "CUT")
+    assert gl(model, 101, 111) == pytest.approx(first * PAIR)
+    assert gl(model, 102, 112) == pytest.approx(second * PAIR)
+    assert gr(model, 102, 112) == pytest.approx(radiative * PAIR / 2)
+    assert "ERG_THROUGH_THICKNESS" not in diagnostics.codes()
+
+
+def test_a_cut_shell_whose_sides_only_radiate_is_reported(tmp_path: Path) -> None:
+    setting = (
+        ', side1 = "Radiative", side2 = "Radiative", through_cond = "EFFECTIVE", conductance = 4.0'
+    )
+    model, diagnostics = build(tmp_path, plate(1, setting) + _HOLE, "CUT")
+    assert gl(model, 101, 111) == 0.0
+    assert "ERG_THROUGH_THICKNESS" in diagnostics.codes()

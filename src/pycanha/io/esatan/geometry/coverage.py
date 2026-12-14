@@ -244,8 +244,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "through_cond / conductance / emittance": _Entry(
         "attribute",
         "BULK, NONE and EFFECTIVE applied by the conduction build per face pair, the values "
-        "taken where given; a cut shell or a side with a conductivity table keeps the "
-        "build's own conductor (reported); another kind is recorded",
+        "taken where given; a cut shell whose sides do not both conduct, or a side with a "
+        "conductivity table, keeps the build's own conductor (reported); another kind is "
+        "recorded",
         status="supported",
     ),
     "insulation1 / insulation2": _Entry("attribute", status="dropped"),
