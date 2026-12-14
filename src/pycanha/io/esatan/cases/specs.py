@@ -331,13 +331,13 @@ class RadiativeCaseState:
         )
 
 
-_MISSION_TYPES: Mapping[str, Literal["orbital", "surface", "enclosure"]] = {
+_MISSION_TYPES: dict[str, Literal["orbital", "surface", "enclosure"]] = {
     "ORBITAL": "orbital",
     "SURFACE": "surface",
     "ENCLOSURE": "enclosure",
 }
 
-_SELECTIONS: Mapping[str, Literal["whole", "not_in_cavity", "cavities"]] = {
+_SELECTIONS: dict[str, Literal["whole", "not_in_cavity", "cavities"]] = {
     "whole": "whole",
     "not_in_cavity": "not_in_cavity",
     "cavities": "cavities",

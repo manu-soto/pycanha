@@ -222,7 +222,7 @@ class WorkbenchSession:
     """Every optical row the geometry gave, by optical and property environment
     (lower case; ``default`` for the row without one)."""
 
-    opticals: dict[str, object] = field(default_factory=dict)
+    opticals: dict[str, pcc.gmm.OpticalMaterial] = field(default_factory=dict)
     """The geometry's optical materials, by name, as its faces hold them."""
 
     analysis_cases: dict[str, AnalysisCaseState] = field(default_factory=dict)
@@ -275,7 +275,7 @@ class WorkbenchSession:
             chosen = row if row is not None else rows.get("default")
             material = self.opticals.get(name)
             if chosen is not None and material is not None:
-                material.th_optical_properties = list(chosen)  # type: ignore[attr-defined]
+                material.th_optical_properties = list(chosen)
         return tuple(found)
 
     def radiative_case(self, name: str) -> RadiativeCaseSpec:
@@ -303,7 +303,7 @@ class WorkbenchSession:
         deferred: Deferred | None = None,
         source: str = "",
         optical_rows: Mapping[str, Mapping[str, Sequence[float]]] | None = None,
-        opticals: Mapping[str, object] | None = None,
+        opticals: Mapping[str, pcc.gmm.OpticalMaterial] | None = None,
     ) -> WorkbenchSession:
         """A session holding the symbols one read declared (the geometry reader's)."""
         session = cls(model_name=model_name, markers=markers, geometry=geometry, deferred=deferred)

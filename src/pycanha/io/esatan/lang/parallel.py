@@ -148,10 +148,12 @@ def _reduce_binop(node: ast.BinOp) -> tuple[Callable[..., ast.BinOp], tuple[Any,
 def _rebuild_binops(
     base: ast.Expr, spine: tuple[tuple[str, ast.Expr, int, int, str], ...]
 ) -> ast.BinOp:
-    x = base
-    for op, right, line, end_line, source in spine:
+    # _reduce_binop gives one link per BinOp of the chain: the spine is never empty.
+    (op, right, line, end_line, source), *rest = spine
+    x = ast.BinOp(op, base, right, line=line, end_line=end_line, source=source)
+    for op, right, line, end_line, source in rest:
         x = ast.BinOp(op, x, right, line=line, end_line=end_line, source=source)
-    return x  # type: ignore[return-value]
+    return x
 
 
 copyreg.pickle(ast.BinOp, _reduce_binop)

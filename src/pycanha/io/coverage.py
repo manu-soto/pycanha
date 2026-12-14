@@ -453,14 +453,17 @@ class StatusRow(Protocol):
     @property
     def construct(self) -> str:
         """The construct the row is about."""
+        ...
 
     @property
     def pycanha_status(self) -> str:
         """supported, lossy, dropped, unsupported, n/a or ignored."""
+        ...
 
     @property
     def note(self) -> str:
         """What the row says about it."""
+        ...
 
 
 #: The statuses of the older tables that map without a choice.

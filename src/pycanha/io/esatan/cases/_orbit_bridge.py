@@ -16,6 +16,8 @@ from ..lang.signatures import Matrix, Reference
 from .mission import PARITY_LIGHT_DISTANCE, PARITY_STEFAN_BOLTZMANN, PositionSpec, euler_table
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from numpy.typing import NDArray
 
     from ..lang.signatures import Bound
@@ -219,9 +221,9 @@ def _euler(spec: MissionSpec, start: float) -> orb.Euler | None:
         msg = f"euler_order names three angles, got {spec.value('euler_order')!r}"
         raise ValueError(msg)
     return orb.Euler(
-        phi=angles["phi"],  # type: ignore[arg-type]
-        psi=angles["psi"],  # type: ignore[arg-type]
-        omega=angles["omega"],  # type: ignore[arg-type]
+        phi=angles["phi"],
+        psi=angles["psi"],
+        omega=angles["omega"],
         phi_rate=rates["phi"],
         psi_rate=rates["psi"],
         omega_rate=rates["omega"],
@@ -230,7 +232,9 @@ def _euler(spec: MissionSpec, start: float) -> orb.Euler | None:
     )
 
 
-def _angle(spec: MissionSpec, name: str) -> object:
+def _angle(
+    spec: MissionSpec, name: str
+) -> float | NDArray[np.float64] | Callable[[NDArray[np.float64]], NDArray[np.float64]]:
     value = spec.value(name)
     if isinstance(value, Reference):
         return euler_table(spec.tables[value.name])

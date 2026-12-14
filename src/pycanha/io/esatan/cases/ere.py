@@ -22,6 +22,7 @@ done with it.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -863,11 +864,13 @@ def _find_files(
 def _highest_node(session: WorkbenchSession) -> int | None:
     """The highest node number of the geometry read onto *session*; None without one."""
     geometry = session.geometry
-    every = getattr(geometry, "children_recursive", None)
+    every: Callable[[], Iterable[object]] | Iterable[object] | None = getattr(
+        geometry, "children_recursive", None
+    )
     if every is None:
         return None
     numbers: list[int] = []
-    for child in every() if callable(every) else every:
+    for child in every if isinstance(every, Iterable) else every():
         mesh = getattr(child, "thermal_mesh", None)
         if mesh is None:
             continue

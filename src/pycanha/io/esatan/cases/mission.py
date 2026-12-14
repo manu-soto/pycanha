@@ -502,7 +502,9 @@ class MissionSpec:
         return 0 if found is None else found.line
 
 
-def euler_table(table: PropertySpec) -> NDArray[np.float64] | Callable[..., object]:
+def euler_table(
+    table: PropertySpec,
+) -> NDArray[np.float64] | Callable[[NDArray[np.float64]], NDArray[np.float64]]:
     """An Euler angle's table as the orbit module takes it.
 
     A TIME table, linear, is the (n, 2) rows themselves; a cyclic or step-wise

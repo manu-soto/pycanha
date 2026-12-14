@@ -107,10 +107,10 @@ def test_a_case_selects_another_property_environment_without_a_second_read(
 ) -> None:
     session, _ = session_with_cases(tmp_path, "")
     material = session.opticals["paint"]
-    default = list(material.th_optical_properties)  # type: ignore[attr-defined]
+    default = list(material.th_optical_properties)
     assert session.select_property_environment("EOL") == ("paint",)
-    chosen = list(material.th_optical_properties)  # type: ignore[attr-defined]
+    chosen = list(material.th_optical_properties)
     assert chosen != default
     assert chosen == list(session.optical_rows["paint"]["eol"])
     assert session.select_property_environment("") == ()
-    assert list(material.th_optical_properties) == default  # type: ignore[attr-defined]
+    assert list(material.th_optical_properties) == default
