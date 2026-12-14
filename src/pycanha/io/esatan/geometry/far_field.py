@@ -159,6 +159,7 @@ def _solve(
     np.add.at(lumped, triangles.ravel(), np.repeat(area / 3.0, 3))
     free = np.setdiff1d(np.arange(count), held)
     temperature = np.zeros(count)
-    temperature[free] = spsolve(stiffness[free][:, free].tocsc(), loads[free])
+    solved = np.asarray(spsolve(stiffness[free][:, free].tocsc(), loads[free]), dtype=np.float64)
+    temperature[free] = solved
     mean = float(lumped @ temperature) / float(area.sum())
     return float(loads.sum()) / mean
