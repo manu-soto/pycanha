@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 from scipy.sparse import csr_matrix, vstack
 
-from ._fold import GridSamples, engine_fold, fold
+from ._fold import GridSamples, engine_fold, fold, sparse_shape
 from ._geometry import unit
 from .bodies import SurfaceMap
 from .eclipse import cap_overlap_rad
@@ -404,7 +404,7 @@ class DirectionMaps:
         if not tallies:
             msg = "give the infrared result, the solar result or both"
             raise ValueError(msg)
-        cells = {matrix.shape[1] for _, matrix in tallies.values()}
+        cells = {sparse_shape(matrix)[1] for _, matrix in tallies.values()}
         if len(cells) != 1:
             msg = f"the bands' tallies are on different grids ({sorted(cells)} cells)"
             raise ValueError(msg)
@@ -453,7 +453,7 @@ def _tabled_tally(
         raise ValueError(msg)
     summed = csr_matrix(
         (np.ones(groups.faces.size), (groups.column, groups.faces)),
-        shape=(len(groups.columns), by_face.shape[0]),
+        shape=(len(groups.columns), sparse_shape(by_face)[0]),
     )
     return TabledMap(columns=groups.columns, matrix=csr_matrix(summed @ by_face))
 
@@ -474,16 +474,16 @@ def _tally_rows(
     result_nodes = getattr(result, "nodes", None)
     if result_nodes is not None:
         rows = np.asarray(result_nodes, dtype=np.int64).reshape(-1)
-        if rows.size != matrix.shape[0] or np.unique(rows).size != rows.size:
-            msg = f"the {band} result's nodes do not label its {matrix.shape[0]} tally rows"
+        if rows.size != sparse_shape(matrix)[0] or np.unique(rows).size != rows.size:
+            msg = f"the {band} result's nodes do not label its {sparse_shape(matrix)[0]} tally rows"
             raise ValueError(msg)
         return rows, matrix, None
     if face_nodes is None:
         msg = "a tally in face rows needs face_nodes (one node number per scene face)"
         raise ValueError(msg)
     faces = np.asarray(face_nodes, dtype=np.int64).reshape(-1)
-    if faces.size != matrix.shape[0]:
-        msg = f"face_nodes has {faces.size} entries for {matrix.shape[0]} tally rows"
+    if faces.size != sparse_shape(matrix)[0]:
+        msg = f"face_nodes has {faces.size} entries for {sparse_shape(matrix)[0]} tally rows"
         raise ValueError(msg)
     keep = np.flatnonzero(faces >= 0)
     rows, column = np.unique(faces[keep], return_inverse=True)
@@ -935,8 +935,8 @@ def planet_loads(timeline: Timeline, maps: DirectionMaps, *, chunk: int = 64) ->
             albedo_flux=float(albedo) * np.asarray(timeline.solar_constant),
         )
     else:
-        q_ir = None if ir_map is None else np.zeros((len(timeline), ir_map.shape[0]))
-        q_alb = None if solar_map is None else np.zeros((len(timeline), solar_map.shape[0]))
+        q_ir = None if ir_map is None else np.zeros((len(timeline), sparse_shape(ir_map)[0]))
+        q_alb = None if solar_map is None else np.zeros((len(timeline), sparse_shape(solar_map)[0]))
         _fold_by_view(timeline, maps, chunk, centre, sun_body, emitted, q_ir, q_alb)
     return PlanetLoads(
         infrared=None if q_ir is None else _split(timeline, maps, "infrared", q_ir),

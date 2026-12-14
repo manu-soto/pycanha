@@ -23,7 +23,7 @@ from __future__ import annotations
 import functools
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from numpy.typing import NDArray
+    from scipy.sparse import csr_array
 
 #: Numbers in the largest intermediate array.
 _BLOCK = 1 << 22
@@ -173,7 +174,8 @@ def _view(
     disc -= dist * dist - radius * radius
     factor = np.ones((limb.size, k))
     inv = np.full((limb.size, k), 1.0 / radius)
-    off = np.zeros((limb.size, k), dtype=bool)
+    # the samples that pass by the planet, and their coef: set in the rows the limb may cross
+    off, b_off = np.zeros((limb.size, k), dtype=bool), np.zeros(0)
     if limb.size:
         # the per-sample coverage of planet._planet_view, in the rows the limb may cross
         c, at = cg[limb], cells[limb]
@@ -277,8 +279,8 @@ def fold(
     each band has the rows of its own map.
     """
     n = centre.shape[0]
-    q_ir = None if infrared is None else np.zeros((n, infrared.shape[0]))
-    q_alb = None if solar is None else np.zeros((n, solar.shape[0]))
+    q_ir = None if infrared is None else np.zeros((n, sparse_shape(infrared)[0]))
+    q_alb = None if solar is None else np.zeros((n, sparse_shape(solar)[0]))
     lay = _layout(g)
     width = max(1, min(256, _BLOCK // g.n_bins))
     m_ir, m_sol = infrared, solar
@@ -318,7 +320,17 @@ type Fold = Callable[..., tuple[NDArray[np.float64] | None, NDArray[np.float64] 
 _ENGINE_INDEX = np.iinfo(np.int32).max
 
 
-def _engine_map(m: csr_matrix | None) -> csr_matrix | Literal[False] | None:
+def sparse_shape(m: csr_matrix | csr_array) -> tuple[int, ...]:
+    """The shape of a sparse matrix, ``m.shape``.
+
+    scipy sets it when the matrix is built, always a tuple of ints, but leaves the
+    property unannotated, and a type checker infers it from the ``None`` the base
+    class starts with.
+    """
+    return cast("tuple[int, ...]", m.shape)
+
+
+def _engine_map(m: csr_matrix | csr_array | None) -> csr_matrix | Literal[False] | None:
     """A map as the engine reads it in place.
 
     A csr_matrix of float64 values and 32-bit indices: the map itself when it is one,
@@ -326,7 +338,7 @@ def _engine_map(m: csr_matrix | None) -> csr_matrix | Literal[False] | None:
     """
     if m is None:
         return None
-    if m.nnz > _ENGINE_INDEX or max(m.shape) > _ENGINE_INDEX:
+    if m.nnz > _ENGINE_INDEX or max(sparse_shape(m)) > _ENGINE_INDEX:
         return False
     out = m if type(m) is csr_matrix else csr_matrix(m)
     if out.dtype != np.float64:
