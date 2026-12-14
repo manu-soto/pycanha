@@ -964,7 +964,7 @@ class _Builder:
         side 1 only, with no thickness (so no capacity) and no conduction of
         their own; they form a group under *name*, so the solid is summed and
         moved like any shape.  The volume nodes and the conductors go to the
-        model's lumped solids.  A cylinder's conductors across the axis are not
+        model's lumped solids.  A cylinder's conductors around the axis are not
         built until their factors are known, and that is reported.  Returns False, building
         nothing, for a form this does not read (refused as before).
         """
@@ -1007,12 +1007,14 @@ class _Builder:
         items = [self._solid_face(name, face, bulk, optical) for face in cells.faces]
         self._register(name, GeometryGroup(self._core_name(name), items))
         solid = LumpedSolid(name, bulk, cells.volume_nodes, cells.links)
-        if call.name.upper() == "SOLID_CYLINDER_POINTS":
+        missing = (
+            cylinder_links_not_built(counts) if call.name.upper() == "SOLID_CYLINDER_POINTS" else []
+        )
+        if missing:
             self.diagnostics.unsupported(
                 "ERG_SOLID_CONDUCTORS",
                 f"some conductors of the solid cylinder '{name}' are not built, their factors "
-                f"not being known: {', '.join(cylinder_links_not_built(counts))}; its nodes "
-                "and the rest are",
+                f"not being known: {', '.join(missing)}; its nodes and the rest are",
                 line=line,
             )
         holder.append(solid)

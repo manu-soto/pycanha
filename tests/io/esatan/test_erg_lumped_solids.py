@@ -3,7 +3,8 @@
 A box gives one volume node per cell (the cell's capacity, no area), then one
 surface node per boundary cell face (its area, no capacity), joined by the
 bulk's conductivity times area over length.  A cylinder gives the same node set;
-of its conductors only those along its axis are built.
+along its axis it conducts over area and length, across it by the far-field
+conductance of each cell's cross-section; around its axis nothing is built.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import pycanha as pc
+from pycanha.io.esatan.geometry.far_field import arc_conductance
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -96,8 +98,30 @@ def test_a_cylinder_gives_its_nodes_and_its_end_conductors(tmp_path: Path) -> No
     faceted = 0.5 * 0.1**2 * span * math.sin(span / 12) / (span / 12)
     gl = model.tmm.conductive_couplings.get_coupling_value
     assert gl(700, 708) == pytest.approx(K * faceted / 0.15)
-    assert gl(700, 704) == 0.0
-    assert "ERG_SOLID_CONDUCTORS" in diagnostics.codes()
+    # To its curved face: the sector's far-field conductance over its length.
+    curved = arc_conductance(span, 0.0, 0.1, to_outer=True)
+    assert gl(700, 704) == pytest.approx(K * 0.3 * curved)
+    # Around the axis nothing is built, and that is said.
+    assert gl(700, 701) == 0.0
+    messages = [d.message for d in diagnostics if d.code == "ERG_SOLID_CONDUCTORS"]
+    assert messages
+    assert "around the axis" in messages[0]
+
+
+def test_a_one_cell_cylinder_is_built_whole(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        "GEOMETRY S;\nS = SOLID_CYLINDER_POINTS(point1 = [0.0, 0.0, 0.0], "
+        "point2 = [0.0, 0.0, 0.2], point3 = [0.05, 0.0, 0.0], nodes1 = 1, nodes2 = 1, "
+        f"nodes3 = 1, nbaseVolume = 900, {_COMMON});",
+    )
+    gl = model.tmm.conductive_couplings.get_coupling_value
+    # The disc heated at its centre, held on its rim: a little above 4 pi per unit length.
+    assert gl(900, 901) == pytest.approx(
+        K * 0.2 * arc_conductance(2 * math.pi, 0.0, 1.0, to_outer=True)
+    )
+    assert 4 * math.pi * K * 0.2 < gl(900, 901) < 1.02 * 4 * math.pi * K * 0.2
+    assert "ERG_SOLID_CONDUCTORS" not in diagnostics.codes()
 
 
 def test_a_cylinder_runs_along_its_axis_then_inwards_from_the_outer_ring(tmp_path: Path) -> None:
@@ -124,13 +148,19 @@ def test_a_cylinder_runs_along_its_axis_then_inwards_from_the_outer_ring(tmp_pat
     assert gl(700, 701) == pytest.approx(K * outer_ring * factor / 0.15)
     assert gl(700, 706) == pytest.approx(K * outer_ring * factor / 0.075)
     assert gl(703, 709) == pytest.approx(K * core * factor / 0.075)
-    # Between rings and to the curved faces nothing is built, and that is said.
-    assert gl(700, 702) == 0.0
-    assert gl(700, 704) == 0.0
-    messages = [d.message for d in diagnostics if d.code == "ERG_SOLID_CONDUCTORS"]
-    assert messages
-    assert "between rings" in messages[0]
-    assert "around the axis" not in messages[0]
+    # Between rings: the outer ring's half to its inner arc and the core's half
+    # to its rim, in series; to the curved face: the outer ring to its outer arc.
+    full = 2 * math.pi
+    ring = 1.0 / (
+        1.0 / arc_conductance(full, 0.05, 0.1, to_outer=False)
+        + 1.0 / arc_conductance(full, 0.0, 0.05, to_outer=True)
+    )
+    assert gl(700, 702) == pytest.approx(K * 0.15 * ring)
+    assert gl(701, 703) == pytest.approx(K * 0.15 * ring)
+    assert gl(700, 704) == pytest.approx(K * 0.15 * arc_conductance(full, 0.05, 0.1, to_outer=True))
+    # The core has no curved face; with one cell around, nothing is missing.
+    assert gl(702, 704) == 0.0
+    assert "ERG_SOLID_CONDUCTORS" not in diagnostics.codes()
 
 
 def test_a_mesh_that_is_not_uniform_is_refused(tmp_path: Path) -> None:

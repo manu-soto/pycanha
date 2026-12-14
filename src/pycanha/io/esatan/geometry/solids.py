@@ -16,11 +16,13 @@ follow in the same sequence, one per cell face on the boundary, face by face.
   counter-clockwise from point3, direction 2 along the axis and direction 3
   inwards, the outer ring first; its faces are the curved ones of the outer
   ring (direction 1 fastest, then 2), then the base and the top (direction 1
-  fastest, then 3).  Of its conductors those along the axis are known: a cell's
-  end face conducts over its area as a 12-gon faceting of each sector draws
-  it, over the cell's length to its neighbour and over half of it to an end
-  face.  The links around the axis, between rings and to the curved faces are
-  not built (:func:`cylinder_links_not_built`).
+  fastest, then 3).  Along the axis a cell's end face conducts over its area as
+  a 12-gon faceting of each sector draws it, over the cell's length to its
+  neighbour and over half of it to an end face.  Across the axis a cell
+  conducts to its curved face, and to the ring inside it, by the far-field
+  conductance of its cross-section to that arc (:mod:`.far_field`), times the
+  cell's length; two rings join through their two halves in series.  The links
+  around the axis are not built (:func:`cylinder_links_not_built`).
 
 Every face has its outward normal on side 1.
 """
@@ -34,6 +36,8 @@ import numpy as np
 import numpy.typing as npt
 
 from pycanha.gmm.solids import VolumeNode
+
+from .far_field import arc_conductance
 
 Vector = npt.NDArray[np.float64]
 
@@ -154,9 +158,9 @@ def cylinder_cells(
     base: int,
     step: int,
 ) -> SolidCells:
-    """The cells and faces of a full solid cylinder, and its conductors along the axis.
+    """The cells and faces of a full solid cylinder, and its conductors.
 
-    The other conductors are not built (:func:`cylinder_links_not_built`).
+    Those around the axis are not built (:func:`cylinder_links_not_built`).
     """
     n1, n2, n3 = counts
     axis = top_centre - base_centre
@@ -191,7 +195,17 @@ def cylinder_cells(
                     cells.links.append(
                         (number(i, j, k), number(i, j + 1, k), end_area / slice_length)
                     )
+                if k + 1 < n3:
+                    cells.links.append(
+                        (
+                            number(i, j, k),
+                            number(i, j, k + 1),
+                            slice_length * _ring_factor(span, radius, n3, k),
+                        )
+                    )
     face = base + step * n1 * n2 * n3
+    inner, outer = _ring(radius, n3, 0)
+    curved = slice_length * arc_conductance(span, inner, outer, to_outer=True)
     for j in range(n2):
         low, high = base_centre + j / n2 * axis, base_centre + (j + 1) / n2 * axis
         for i in range(n1):
@@ -199,6 +213,7 @@ def cylinder_cells(
             cells.faces.append(
                 SurfacePatch(face, "cylinder", (low, high, low + radial), radius, angles=angles)
             )
+            cells.links.append((number(i, j, 0), face, curved))
             face += step
     for top in (False, True):
         centre = top_centre if top else base_centre
@@ -227,6 +242,15 @@ def _ring(radius: float, rings: int, k: int) -> tuple[float, float]:
     return radius * (rings - k - 1) / rings, radius * (rings - k) / rings
 
 
+def _ring_factor(span: float, radius: float, rings: int, k: int) -> float:
+    """Per unit length, ring *k* to ring *k* + 1: each one's far-field half, in series."""
+    inner, outer = _ring(radius, rings, k)
+    inside_inner, _ = _ring(radius, rings, k + 1)
+    half_out = arc_conductance(span, inner, outer, to_outer=False)
+    half_in = arc_conductance(span, inside_inner, inner, to_outer=True)
+    return 1.0 / (1.0 / half_out + 1.0 / half_in)
+
+
 def _faceted_sector(inner: float, outer: float, span: float) -> float:
     """An annular sector's area as a 12-gon faceting of the sector draws it.
 
@@ -236,14 +260,10 @@ def _faceted_sector(inner: float, outer: float, span: float) -> float:
 
 
 def cylinder_links_not_built(counts: tuple[int, int, int]) -> list[str]:
-    """The conductors of a solid cylinder with *counts* cells whose factors are not known.
+    """The conductors of a solid cylinder with *counts* cells that are not built.
 
-    Those along the axis (between neighbours and to the end faces) are known.
+    Those around the axis, between the cells of one ring, are not known; every
+    other one is built.  An empty list: nothing is missing.
     """
-    n1, _, n3 = counts
-    missing = ["volume to curved face"]
-    if n1 > 1:
-        missing.append("around the axis")
-    if n3 > 1:
-        missing.append("between rings")
-    return missing
+    n1, _, _ = counts
+    return ["around the axis"] if n1 > 1 else []
