@@ -127,7 +127,8 @@ _INVENTORY: Mapping[str, _Entry] = {
     "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped": _Entry(
         "structure",
         "volume nodes and one surface shell per boundary cell face; a box's conductors are "
-        "built, a cylinder's only along its axis (the others are reported); regular meshes "
+        "built, a cylinder's all but those around its axis (reported); a cylinder given "
+        "point4 is a sector, whose flat faces are not joined (reported); regular meshes "
         "of ratio 1 only",
         status="supported",
     ),
@@ -241,7 +242,12 @@ _INVENTORY: Mapping[str, _Entry] = {
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
     ),
     "through_cond / conductance / emittance": _Entry(
-        "attribute", "no through-thickness couplings are generated", status="dropped"
+        "attribute",
+        "BULK, NONE and EFFECTIVE applied by the conduction build per face pair, the values "
+        "taken where given; a cut shell whose sides do not both conduct, or a side with a "
+        "conductivity table, keeps the build's own conductor (reported); another kind is "
+        "recorded",
+        status="supported",
     ),
     "insulation1 / insulation2": _Entry("attribute", status="dropped"),
     "sense on a non-cutter": _Entry("attribute", "has no effect except on cutting", status="n/a"),

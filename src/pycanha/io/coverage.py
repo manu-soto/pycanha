@@ -539,7 +539,6 @@ _ERG_RECORDED = frozenset(
         "label1 / label2",
         "criticality1 / criticality2",
         "model1 / model2 (sub-model)",
-        "through_cond / conductance / emittance",
         "PROPERTY / DEFINE_PROPERTY",
         "GROUP",
         "DEFINE_CONDUCTIVE_INTERFACE",

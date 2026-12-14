@@ -41,6 +41,7 @@ from .primitives import (
 from .scene import CutSense, Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
 from .solids import LumpedSolid, VolumeNode
 from .thermalmesh import ActiveSide, ThermalMesh, active_side, active_sides, with_side
+from .through import ThroughThickness
 from .transformations import CoordinateTransformation
 from .trimesh import TriMeshD, TriMeshF
 
@@ -91,6 +92,7 @@ __all__ = [
     "Rectangle",
     "Sphere",
     "ThermalMesh",
+    "ThroughThickness",
     "TriMeshD",
     "TriMeshF",
     "Triangle",
