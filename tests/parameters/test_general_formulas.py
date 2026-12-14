@@ -15,6 +15,13 @@ def coupled_model() -> pc.tmm.ThermalMathematicalModel:
     return tmm
 
 
+def formulas_of(tmm: pc.tmm.ThermalMathematicalModel) -> pc.parameters.Formulas:
+    """The model's formulas as pycanha's Formulas, the type with the general formulas."""
+    formulas = tmm.formulas
+    assert isinstance(formulas, pc.parameters.Formulas)
+    return formulas
+
+
 def ten_times_gl(model: object) -> float:
     assert isinstance(model, pc.tmm.ThermalMathematicalModel)
     return 10.0 * model.conductive_couplings.get_coupling_value(1, 2)
@@ -23,7 +30,7 @@ def ten_times_gl(model: object) -> float:
 def test_a_general_formula_runs_after_the_formulas_added_later() -> None:
     """pycanha 0.24's order: a general formula reads the values of the same apply."""
     tmm = coupled_model()
-    tmm.formulas.add_general_formula("QI1", update=ten_times_gl)
+    formulas_of(tmm).add_general_formula("QI1", update=ten_times_gl)
     tmm.formulas.add_formula("GL(1,2)", "k")
     tmm.parameters.set_parameter("k", 5.0)
 
@@ -36,8 +43,8 @@ def test_a_general_formula_runs_after_the_formulas_added_later() -> None:
 
 def test_general_formulas_keep_their_order_at_the_end() -> None:
     tmm = coupled_model()
-    tmm.formulas.add_general_formula("QI1", update=ten_times_gl)
-    tmm.formulas.add_general_formula("QI2", update=lambda model: 1.0)
+    formulas_of(tmm).add_general_formula("QI1", update=ten_times_gl)
+    formulas_of(tmm).add_general_formula("QI2", update=lambda model: 1.0)
     tmm.formulas.add_formula("GL(1,2)", "k")
     tmm.formulas.add_formula("C1", 2.0)
     tmm.formulas.move_formula_to_end("GL(1,2)")
@@ -49,7 +56,7 @@ def test_general_formulas_keep_their_order_at_the_end() -> None:
 def test_general_formulas_stay_after_generated_formulas() -> None:
     tmm = coupled_model()
     tmm.add_node(3)
-    tmm.formulas.add_general_formula("QI1", update=ten_times_gl)
+    formulas_of(tmm).add_general_formula("QI1", update=ten_times_gl)
     template = pc.parameters.FormulaTemplate("GL({a},{b})", "{g} * k")
     tmm.add_conductive_coupling(2, 3, 1.0)
     tmm.formulas.add_formulas(
@@ -72,7 +79,7 @@ def test_general_formulas_stay_after_generated_formulas() -> None:
 
 def test_a_general_formula_at_its_place_in_the_insertion_order() -> None:
     tmm = coupled_model()
-    tmm.formulas.add_general_formula("QI1", update=ten_times_gl, last=False)
+    formulas_of(tmm).add_general_formula("QI1", update=ten_times_gl, last=False)
     tmm.formulas.add_formula("GL(1,2)", "k")
     tmm.parameters.set_parameter("k", 5.0)
 
@@ -88,17 +95,17 @@ def test_the_formulas_of_0_24_warn_and_work() -> None:
     tmm = coupled_model()
     tmm.parameters.add_parameter("q", 3.0)
     with pytest.warns(DeprecationWarning, match=r"add_formula\(target, name\)"):
-        formula = tmm.formulas.add_parameter_formula("GL(1,2)", "k")
+        formula = formulas_of(tmm).add_parameter_formula("GL(1,2)", "k")
     assert formula is not None
     with pytest.warns(DeprecationWarning, match="add_formula"):
-        tmm.formulas.add_value_formula("QI2", 7.0)
+        formulas_of(tmm).add_value_formula("QI2", 7.0)
     with pytest.warns(DeprecationWarning, match="add_formula"):
-        tmm.formulas.add_expression_formula("QI1", "2 * q")
+        formulas_of(tmm).add_expression_formula("QI1", "2 * q")
     with pytest.warns(DeprecationWarning, match="create_formula"):
-        created = tmm.formulas.create_parameter_formula(tmm.entity("C1"), "q")
+        created = formulas_of(tmm).create_parameter_formula(tmm.entity("C1"), "q")
     assert created.get_value() == pytest.approx(3.0)
     with pytest.warns(DeprecationWarning, match=r"apply_formulas\(\)"):
-        tmm.formulas.apply_compiled_formulas()
+        formulas_of(tmm).apply_compiled_formulas()
 
     assert tmm.nodes.get_qi(1) == pytest.approx(6.0)
     assert tmm.nodes.get_qi(2) == pytest.approx(7.0)
@@ -129,7 +136,7 @@ def test_removed_names_say_what_replaces_them() -> None:
         _ = pc.tmm.TemperatureVariable
 
     tmm = coupled_model()
-    general = tmm.formulas.add_general_formula("QI1", update=ten_times_gl)
+    general = formulas_of(tmm).add_general_formula("QI1", update=ten_times_gl)
     with pytest.raises(AttributeError, match="find"):
         _ = general.backing_formula
     with pytest.warns(DeprecationWarning, match="apply_formula"):
