@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 import pycanha_core as pcc
 import pytest
 from scipy.integrate import solve_ivp
+from scipy.sparse import csr_matrix
 
 import pycanha as pc
 from pycanha import orbit as orb
@@ -57,9 +58,16 @@ def timeline(step: float = 10.0) -> orb.Timeline:
     return mission.timeline(anomalies=orb.grid(0.0, 360.0, step=step))
 
 
+class Paint(TypedDict, total=False):
+    """The tables of a painted plate, as keyword arguments of Plate."""
+
+    solar_table: str
+    infrared_table: str
+
+
 def plates(*, tables: bool, a_solar: float = 0.3, a_ir: float = 0.6) -> list[orb.Plate]:
     """Node 1: a painted nadir plate and an untabled side plate; node 2: a painted wake plate."""
-    paint = {"solar_table": "alpha_paint", "infrared_table": "eps_paint"} if tables else {}
+    paint: Paint = {"solar_table": "alpha_paint", "infrared_table": "eps_paint"} if tables else {}
     return [
         orb.Plate(
             node=1,
@@ -131,7 +139,9 @@ def test_tabled_columns_are_checked() -> None:
 def test_maps_keep_the_tabled_part_and_their_nodes_unchanged() -> None:
     plain, tabled = maps_of(plates(tables=False)), maps_of(plates(tables=True))
     for band in ("infrared", "solar"):
-        assert (plain.band(band) != tabled.band(band)).nnz == 0
+        differ = plain.band(band) != tabled.band(band)
+        assert isinstance(differ, csr_matrix)
+        assert differ.nnz == 0
         part = tabled.tabled(band)
         assert part is not None
         assert part.columns.nodes.tolist() == [1, 2]
@@ -256,7 +266,7 @@ def test_the_formulas_follow_the_node_temperature() -> None:
     assert report.failed == ()
     assert report.tables == 3 * 4  # per kind: two nodes, two tabled columns
     formula = tm.tmm.formulas.find(pcc.parameters.Entity.qs(tm.tmm.network, 1))
-    assert formula is not None
+    assert isinstance(formula, pcc.parameters.ExpressionFormula)
     expression = formula.expression.replace(" ", "")
     assert "orbit_qs_1_1(time)*(alpha_paint(T1)-0.3)" in expression
     funcs = {"alpha_paint": alpha, "eps_paint": eps}

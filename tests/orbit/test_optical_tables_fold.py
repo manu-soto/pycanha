@@ -110,7 +110,9 @@ def test_a_face_tally_is_grouped_per_node_and_table() -> None:
     )
     assert maps.nodes.tolist() == [7, 8]
     for band, engine, reference in (("infrared", "IR", 0.8), ("solar", "Solar", 0.3)):
-        assert (maps.band(band) != plain.band(band)).nnz == 0
+        differ = maps.band(band) != plain.band(band)
+        assert isinstance(differ, csr_matrix)
+        assert differ.nnz == 0
         tabled = maps.tabled(band)
         assert tabled is not None
         assert tabled.columns.nodes.tolist() == [7, 8]

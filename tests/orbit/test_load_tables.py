@@ -220,6 +220,7 @@ def test_round_trip_of_a_sequence() -> None:
     assert table.lookup_table.extrapolation_method == pcc.tmm.ExtrapolationMethod.CONSTANT
     np.testing.assert_array_equal(table.lookup_table.x, time)
     formula = tm.tmm.formulas.find("QS7")
+    assert isinstance(formula, pcc.parameters.ExpressionFormula)
     assert formula.origin == pcc.parameters.Origin.ORBITAL_LOADS
     assert formula.expression.replace(" ", "") == "orbit_qs_7(time)"
     assert not params.contains("orbit_qs_7")
@@ -350,7 +351,9 @@ def test_user_formulas_and_tables_stay() -> None:
     assert report.kept_user_tables == ("orbit_qs_3",)
     assert report.tables == 2
     assert report.formulas == 1
-    assert tm.tmm.formulas.find("QS2").origin == pcc.parameters.Origin.USER
+    kept = tm.tmm.formulas.find("QS2")
+    assert kept is not None
+    assert kept.origin == pcc.parameters.Origin.USER
     assert tm.tmm.parameters.table("orbit_qs_3").origin == pcc.parameters.Origin.USER
     assert entries_at(tm, np.array([40.0]), "solar", [2])[0, 0] == 5.0
 

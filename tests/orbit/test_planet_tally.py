@@ -202,14 +202,17 @@ def test_maps_from_node_tallies_and_checks() -> None:
 def test_scene_provider_checks() -> None:
     scene = cast("RadiativeScene", None)
     settings = pc.radiative.TraceSettings(rays_per_face=100)
+    two = np.zeros(2, dtype=np.int64)
     with pytest.raises(ValueError, match="resolution"):
-        orb.SceneMapProvider(scene=scene, settings=settings, face_nodes=np.zeros(2), resolution=0)
+        orb.SceneMapProvider(scene=scene, settings=settings, face_nodes=two, resolution=0)
     with pytest.raises(ValueError, match="samples"):
-        orb.SceneMapProvider(scene=scene, settings=settings, face_nodes=np.zeros(2), samples=0)
+        orb.SceneMapProvider(scene=scene, settings=settings, face_nodes=two, samples=0)
     along_normals = cast("TraceSettings", SimpleNamespace(normal_emission=True))
     with pytest.raises(ValueError, match="diffuse emission"):
-        orb.SceneMapProvider(scene=scene, settings=along_normals, face_nodes=np.zeros(2))
-    provider = orb.SceneMapProvider(scene=scene, settings=settings, face_nodes=[4, -7, 5])
+        orb.SceneMapProvider(scene=scene, settings=along_normals, face_nodes=two)
+    provider = orb.SceneMapProvider(
+        scene=scene, settings=settings, face_nodes=np.array([4, -7, 5], dtype=np.int64)
+    )
     np.testing.assert_array_equal(provider.face_nodes, [4, -1, 5])
     assert provider.face_nodes.dtype == np.int32
     with pytest.raises(ValueError, match="band is one of"):
