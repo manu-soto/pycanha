@@ -127,7 +127,8 @@ _INVENTORY: Mapping[str, _Entry] = {
     "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped": _Entry(
         "structure",
         "volume nodes and one surface shell per boundary cell face; a box's conductors are "
-        "built, a cylinder's all but those around its axis (reported); regular meshes "
+        "built, a cylinder's all but those around its axis (reported); a cylinder given "
+        "point4 is a sector, whose flat faces are not joined (reported); regular meshes "
         "of ratio 1 only",
         status="supported",
     ),

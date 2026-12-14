@@ -163,6 +163,56 @@ def test_a_cylinder_runs_along_its_axis_then_inwards_from_the_outer_ring(tmp_pat
     assert "ERG_SOLID_CONDUCTORS" not in diagnostics.codes()
 
 
+def sector(end: str, counts: str) -> str:
+    return (
+        "GEOMETRY S;\nS = SOLID_CYLINDER_POINTS(point1 = [0.0, 0.0, 0.0], "
+        f"point2 = [0.0, 0.0, 0.2], point3 = [0.1, 0.0, 0.0], point4 = {end}, {counts}, "
+        f"nbaseVolume = 300, {_COMMON});"
+    )
+
+
+def test_a_sector_adds_its_two_flat_faces_after_the_top(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, sector("[0.0, 0.1, 0.0]", "nodes1 = 2, nodes2 = 1, nodes3 = 2")
+    )
+    nodes = model.tmm.nodes
+    # 4 volumes; 2 curved faces; base and top 4 each; flat faces: at angle
+    # zero (outer ring, inner ring), then at 90 degrees.
+    assert [n for n in range(300, 330) if nodes.is_node(n)] == list(range(300, 318))
+    quarter_ring = math.pi * (0.1**2 - 0.05**2) / 4
+    assert nodes.get_C(300) == pytest.approx(quarter_ring / 2 * 0.2 * RHO * CP)
+    assert nodes.get_a(304) == pytest.approx(0.1 * (math.pi / 4) * 0.2, rel=1e-9)
+    for flat in range(314, 318):
+        assert nodes.get_a(flat) == pytest.approx(0.05 * 0.2)
+        assert nodes.get_C(flat) == 0.0
+    gl = model.tmm.conductive_couplings.get_coupling_value
+    span = math.pi / 4
+    assert gl(300, 304) == pytest.approx(K * 0.2 * arc_conductance(span, 0.05, 0.1, to_outer=True))
+    ring = 1.0 / (
+        1.0 / arc_conductance(span, 0.05, 0.1, to_outer=False)
+        + 1.0 / arc_conductance(span, 0.0, 0.05, to_outer=True)
+    )
+    assert gl(300, 302) == pytest.approx(K * 0.2 * ring)
+    # Around the axis and to the flat faces nothing is built, and that is said.
+    assert gl(300, 301) == 0.0
+    assert all(gl(300, flat) == 0.0 for flat in range(314, 318))
+    messages = [d.message for d in diagnostics if d.code == "ERG_SOLID_CONDUCTORS"]
+    assert messages
+    assert "around the axis" in messages[0]
+    assert "flat faces" in messages[0]
+
+
+def test_a_sector_turns_counter_clockwise_about_its_axis(tmp_path: Path) -> None:
+    # point4 on -y: three quarters of a turn, so the cell's middle lies at 135 degrees.
+    model, _ = build(tmp_path, sector("[0.0, -0.1, 0.0]", "nodes1 = 1, nodes2 = 1, nodes3 = 1"))
+    nodes = model.tmm.nodes
+    assert nodes.get_C(300) == pytest.approx(0.75 * math.pi * 0.1**2 * 0.2 * RHO * CP)
+    assert nodes.get_a(301) == pytest.approx(0.75 * 2 * math.pi * 0.1 * 0.2, rel=1e-9)
+    gl = model.tmm.conductive_couplings.get_coupling_value
+    curved = arc_conductance(1.5 * math.pi, 0.0, 0.1, to_outer=True)
+    assert gl(300, 301) == pytest.approx(K * 0.2 * curved)
+
+
 def test_a_mesh_that_is_not_uniform_is_refused(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path, box("nodes1 = 2, nodes2 = 2, nodes3 = 1").replace("ratio1 = 1.0", "ratio1 = 2.0")

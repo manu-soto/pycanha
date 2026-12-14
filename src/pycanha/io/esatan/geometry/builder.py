@@ -90,7 +90,13 @@ from .mappings import (
     split_thickness,
 )
 from .palette import DEFAULT_COLOUR, colour_of
-from .solids import SurfacePatch, box_cells, cylinder_cells, cylinder_links_not_built
+from .solids import (
+    SurfacePatch,
+    box_cells,
+    cylinder_cells,
+    cylinder_links_not_built,
+    sector_sweep,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -987,20 +993,17 @@ class _Builder:
         ):
             return False
         base, step = args.integer("nbasevolume", 0), args.integer("ndeltavolume", 1)
+        sweep = 2.0 * math.pi
         try:
             if call.name.upper() == "SOLID_RECTANGLE_POINTS":
                 corner = args.point("point1")
                 edges = tuple(args.point(f"point{p}") - corner for p in (2, 4, 5))
                 cells = box_cells(corner, (edges[0], edges[1], edges[2]), counts, base, step)
             else:
-                cells = cylinder_cells(
-                    args.point("point1"),
-                    args.point("point2"),
-                    args.point("point3"),
-                    counts,
-                    base,
-                    step,
-                )
+                ends = (args.point("point1"), args.point("point2"), args.point("point3"))
+                if "point4" in args:
+                    sweep = sector_sweep(*ends, args.point("point4"))
+                cells = cylinder_cells(*ends, counts, base, step, sweep)
         except EvaluationError:
             return False
         optical = self._lookup_optical(call, "optical", line) if "optical" in call.args else None
@@ -1008,7 +1011,9 @@ class _Builder:
         self._register(name, GeometryGroup(self._core_name(name), items))
         solid = LumpedSolid(name, bulk, cells.volume_nodes, cells.links)
         missing = (
-            cylinder_links_not_built(counts) if call.name.upper() == "SOLID_CYLINDER_POINTS" else []
+            cylinder_links_not_built(counts, sector=sweep < 2.0 * math.pi - 1e-12)
+            if call.name.upper() == "SOLID_CYLINDER_POINTS"
+            else []
         )
         if missing:
             self.diagnostics.unsupported(
