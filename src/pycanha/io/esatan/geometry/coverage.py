@@ -242,7 +242,11 @@ _INVENTORY: Mapping[str, _Entry] = {
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
     ),
     "through_cond / conductance / emittance": _Entry(
-        "attribute", "no through-thickness couplings are generated", status="dropped"
+        "attribute",
+        "BULK, NONE and EFFECTIVE applied by the conduction build per face pair, the values "
+        "taken where given; a cut shell or a side with a conductivity table keeps the "
+        "build's own conductor (reported); another kind is recorded",
+        status="supported",
     ),
     "insulation1 / insulation2": _Entry("attribute", status="dropped"),
     "sense on a non-cutter": _Entry("attribute", "has no effect except on cutting", status="n/a"),

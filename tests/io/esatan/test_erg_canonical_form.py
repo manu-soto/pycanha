@@ -47,7 +47,8 @@ UNMODELLED = {
     "insulation2",
     # Lumped-parameter is the only analysis type represented.
     "analysis_type",
-    # No through-thickness couplings are generated from geometry.
+    # Held beside the shapes (GeometryModel.through_thickness), not on the shell
+    # the writer reads.
     "through_cond",
     "conductance",
     "emittance",

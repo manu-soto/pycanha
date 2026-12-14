@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from .interfaces import EdgeInterface
     from .nongeometric import NonGeometricNode
     from .solids import LumpedSolid
+    from .through import ThroughThickness
 
 
 def _item_node_numbers(item: pcc.gmm.GeometryItem) -> list[int]:
@@ -137,6 +138,17 @@ class GeometryModel(pcc.gmm.GeometryModel):
         """
         solids: list[LumpedSolid] = self.__dict__.setdefault("_lumped_solids", [])
         return solids
+
+    @property
+    def through_thickness(self) -> dict[str, ThroughThickness]:
+        """How shells join their two sides through the thickness, by shell name.
+
+        The conduction build (``build_tmm_from_gmm``) applies each setting
+        after the core build, which joins the sides of a face pair only when
+        both conduct; a shell with no setting keeps that.
+        """
+        settings: dict[str, ThroughThickness] = self.__dict__.setdefault("_through_thickness", {})
+        return settings
 
     @property
     def temperature_tables(self) -> dict[str, tuple[tuple[float, ...], tuple[float, ...]]]:

@@ -29,7 +29,7 @@ import itertools
 import math
 import re
 from importlib import import_module
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pycanha_core as pcc
@@ -44,6 +44,7 @@ from pycanha.gmm.nongeometric import NonGeometricNode as ModelNode
 from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.solids import LumpedSolid
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
+from pycanha.gmm.through import ThroughThickness as ThroughThicknessSetting
 from pycanha.gmm.transformations import CoordinateTransformation
 
 from ..includes import IncludeResolver
@@ -104,6 +105,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from pycanha.gmm.through import ThroughThicknessKind
     from pycanha.io.diagnostics import Diagnostic
 
     from ..lang.evaluate import Value
@@ -129,6 +131,9 @@ _FOLLOWED_THICKNESS = frozenset({"thick", "thick1", "thick2"})
 
 #: Solids read as lumped volume and surface nodes (the other solids are refused).
 _LUMPED_SOLIDS = frozenset({"SOLID_RECTANGLE_POINTS", "SOLID_CYLINDER_POINTS"})
+
+#: The through-thickness kinds the conduction build applies (pycanha.gmm.through).
+_THROUGH_KINDS = frozenset({"BULK", "NONE", "EFFECTIVE"})
 
 #: A model's temperatures are in degrees Celsius; tables are held in kelvin.
 _CELSIUS_TO_KELVIN = 273.15
@@ -363,6 +368,7 @@ class _Builder:
         self._number_automatically(self._attach_roots(parsed.name), apply=number_automatically)
         self._attach_nodes(parsed.name)
         self._report_partial_edges()
+        self._report_through_thickness()
         for name, (line, _meshed, source) in self._boxes.items():
             # Reported here rather than where the box was built, because until
             # every statement has been seen it is not known whether the box was
@@ -1300,6 +1306,23 @@ class _Builder:
                 "ERG_INTERFACE_PARTIAL_EDGE",
                 f"conductive interface '{joint}': {count} pair(s) of edge cells share part of "
                 "an edge only and are not joined (the factor over part of an edge is not known)",
+            )
+
+    def _report_through_thickness(self) -> None:
+        """Name the shells whose through-thickness setting the build leaves out.
+
+        A shell inside a cut group, or one whose sides take a conductivity
+        table, keeps the conductor the core builds through it.
+        """
+        if not getattr(self.model, "through_thickness", None):
+            return
+        # Imported where used: the conduction package reaches back into io.
+        left_out = import_module("pycanha.conduction.through").through_thickness_left_out
+        for name in left_out(self.model):
+            self.diagnostics.unsupported(
+                "ERG_THROUGH_THICKNESS",
+                f"'{name}': its through-thickness setting is not applied (a cut shell, or a "
+                "side with a conductivity table); the build keeps its own conductor",
             )
 
     def _remove_face(self, call: ast.Call) -> bool:
@@ -2438,6 +2461,38 @@ class _Builder:
         self._apply_nodes(name, mesh, args, sides, line, directions)
         self._report_dropped(name, args, sides, line)
         self._defer_attributes(name, call, args, sides, line)
+        self._through_thickness(item, args, line)
+
+    def _through_thickness(self, item: GeometryItem, args: Arguments, line: int) -> None:
+        """Keep *item*'s through-thickness setting for the conduction build.
+
+        A shell that names none keeps the one it had, ``"BULK"`` at first.
+        Conductance and emittance are taken at their values here.  A kind the
+        reader does not know leaves the setting as it was (reported).
+        """
+        holder: dict[str, ThroughThicknessSetting] | None = getattr(
+            self.model, "through_thickness", None
+        )
+        if holder is None:
+            return
+        before = holder.get(item.name, ThroughThicknessSetting(item.name))
+        try:
+            kind = args.text("through_cond", before.kind).upper()
+            conductance = args.real("conductance", before.conductance)
+            emittance = args.real("emittance", before.emittance)
+        except EvaluationError as exc:
+            self.diagnostics.error(
+                "ERG_THROUGH_THICKNESS",
+                f"'{item.name}': its through-thickness setting is not read: {exc}",
+                line=line,
+            )
+            return
+        if kind not in _THROUGH_KINDS:
+            holder.setdefault(item.name, before)
+            return
+        holder[item.name] = ThroughThicknessSetting(
+            item.name, cast("ThroughThicknessKind", kind), conductance, emittance
+        )
 
     def _defer_attributes(
         self, name: str, call: ast.Call, args: Arguments, sides: Sequence[int], line: int
@@ -2465,10 +2520,9 @@ class _Builder:
             value = args.raw(key)
             if value is not None:
                 through[key] = value
-        bulk_only = str(through.get("through_cond", "BULK")).upper() == "BULK" and not any(
-            through.get(key) for key in ("conductance", "emittance")
-        )
-        if through and not bulk_only:
+        # A kind the conduction build applies is no record (see _through_thickness).
+        known = str(through.get("through_cond", "BULK")).upper() in _THROUGH_KINDS
+        if through and not known:
             self.deferred.through_thickness.append(
                 ThroughThickness(
                     name=name, function=call.name, arguments=through, source=call.source, line=line
@@ -2707,18 +2761,14 @@ class _Builder:
                 "which changes its meaning",
                 line=line,
             )
-        for key, code, what in (
-            ("through_cond", "ERG_THROUGH_THICKNESS", "through-thickness conductor generation"),
-            ("conductance", "ERG_THROUGH_THICKNESS", "through-thickness conductance"),
-            ("emittance", "ERG_THROUGH_THICKNESS", "through-thickness emittance"),
-        ):
-            if key in args and args.raw(key) not in (0.0, 0, "BULK", "NONE"):
-                self.diagnostics.warning(
-                    code,
-                    f"'{name}': {what} ({key} = {args.raw(key)!r}) is dropped; no couplings "
-                    "are generated from it",
-                    line=line,
-                )
+        kind = args.raw("through_cond")
+        if kind is not None and str(kind).upper() not in _THROUGH_KINDS:
+            self.diagnostics.warning(
+                "ERG_THROUGH_THICKNESS",
+                f"'{name}': through_cond = {kind!r} is not a kind this reader applies; the "
+                "shell keeps its earlier through-thickness setting",
+                line=line,
+            )
         for prefix, code, what in (
             ("label", "ERG_DROPPED_LABEL", "node label"),
             ("criticality", "ERG_DROPPED_CRITICALITY", "radiative criticality"),

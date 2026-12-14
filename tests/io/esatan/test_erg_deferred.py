@@ -148,16 +148,18 @@ def test_side_labels_and_through_thickness_are_kept_as_warnings(tmp_path: Path) 
         "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 100, "
         'label1 = "top", criticality2 = "HIGH", through_cond = "EFFECTIVE", conductance = 5.0);\n'
         "GEOMETRY Q;\nQ = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 300, "
-        'through_cond = "BULK");',
+        'through_cond = "BULK");\n'
+        "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 500, "
+        'through_cond = "USER", conductance = 2.0);',
     )
     assert [(s.name, s.side, dict(s.arguments)) for s in deferred.side_labels] == [
         ("P", 1, {"label": "top"}),
         ("P", 2, {"criticality": "HIGH"}),
     ]
-    # The default through-thickness conduction is no record.
+    # The kinds the build applies are no record; another kind is.
     (through,) = deferred.through_thickness
-    assert through.name == "P"
-    assert dict(through.arguments) == {"through_cond": "EFFECTIVE", "conductance": 5.0}
+    assert through.name == "R"
+    assert dict(through.arguments) == {"through_cond": "USER", "conductance": 2.0}
     severities = {d.severity for d in report if d.code == "ERG_NOT_IMPLEMENTED"}
     assert severities == {Severity.WARNING}
 
