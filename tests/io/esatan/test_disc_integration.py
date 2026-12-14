@@ -37,8 +37,8 @@ def test_node_counts(parsed_steady: pc.ThermalModel) -> None:
 
 
 def test_boundary_node_attributes(parsed_steady: pc.ThermalModel) -> None:
-    # B99999 = 'ENVIRONMENT', T = -270.000000.
-    assert parsed_steady.tmm.nodes.get_T(99999) == pytest.approx(-270.0)
+    # B99999 = 'ENVIRONMENT', T = -270.000000 (degC), stored in kelvin.
+    assert parsed_steady.tmm.nodes.get_T(99999) == pytest.approx(3.15)
 
 
 def test_inactive_node_skipped(parsed_steady: pc.ThermalModel) -> None:
@@ -50,7 +50,7 @@ def test_diffusive_node_attributes(parsed_steady: pc.ThermalModel) -> None:
     # D1000 = 'DISC', T = 0.0; the C value comes from a parameter expression
     # that the parser snapshot-evaluates at parse time.
     nodes = parsed_steady.tmm.nodes
-    assert nodes.get_T(1000) == pytest.approx(0.0)
+    assert nodes.get_T(1000) == pytest.approx(273.15)
     # 3.141593e-7 * 2900 * 1400 = 1.27548...
     assert nodes.get_C(1000) == pytest.approx(3.141593e-7 * 2900.0 * 1400.0, rel=1e-5)
 

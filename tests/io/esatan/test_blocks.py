@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 import pycanha as pc
+from pycanha.io.diagnostics import Diagnostic, Severity
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan_reader import ESATANReader, _split_top_level
 
@@ -20,8 +21,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _messages(level: pc.LogLevel) -> list[str]:
-    return [r.message for r in pc.log.records(200) if r.level is level]
+def _diagnostics(reader: ESATANReader, code: str) -> list[Diagnostic]:
+    return [d for d in reader.diagnostics if d.code == code]
 
 
 @pytest.fixture
@@ -149,7 +150,8 @@ class TestParseNodes:
     def test_diffusive_with_attrs(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D1 = 'a', T = 300.0, C = 100.0;\n")
         node = reader._tmm.nodes.get_node_from_node_num(1)
-        assert pytest.approx(300.0) == node.T
+        # Written in degC (the default TABS), stored in kelvin.
+        assert pytest.approx(573.15) == node.T
         assert pytest.approx(100.0) == node.C
         assert node.type == pc.NodeType.DIFFUSIVE
 
@@ -166,7 +168,7 @@ class TestParseNodes:
     def test_d_notation_attribute(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D2 = 'b', T = 0.D+00, C = 9.76D-06;\n")
         node = reader._tmm.nodes.get_node_from_node_num(2)
-        assert node.T == 0.0
+        assert pytest.approx(273.15) == node.T
         assert pytest.approx(9.76e-06) == node.C
 
     def test_with_locals(self, reader: ESATANReader) -> None:
@@ -203,7 +205,7 @@ class TestParseNodes:
         # ESATAN's order: T, C, QA, QE, QI, QS, QR, A, ALP, EPS, ...
         reader.parse_nodes("D4, 15.0, 3.0;\nD5 = 'p', 20.0, 2.0, 0.0, 0.0, 7.5, 0.0, 0.0, 0.25;\n")
         node4 = reader._tmm.nodes.get_node_from_node_num(4)
-        assert pytest.approx(15.0) == node4.T
+        assert pytest.approx(288.15) == node4.T
         assert pytest.approx(3.0) == node4.C
         node5 = reader._tmm.nodes.get_node_from_node_num(5)
         assert pytest.approx(7.5) == node5.qi
@@ -212,7 +214,7 @@ class TestParseNodes:
     def test_entities_by_position_then_by_name(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D6 = 'p', 10.0, 4.0, EPS = 0.8, A = 0.5;\n")
         node = reader._tmm.nodes.get_node_from_node_num(6)
-        assert pytest.approx(10.0) == node.T
+        assert pytest.approx(283.15) == node.T
         assert pytest.approx(4.0) == node.C
         assert pytest.approx(0.8) == node.eps
         assert pytest.approx(0.5) == node.a
@@ -257,13 +259,12 @@ class TestParseConductors:
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 1.5
         assert reader._tmm.radiative_couplings.get_coupling_value(1, 2) == 0.0
 
-    def test_unsupported_kind_skipped(
-        self, reader: ESATANReader, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_gf_is_a_one_way_coupling(self, reader: ESATANReader) -> None:
         self._setup_nodes(reader)
-        # GF is not in the supported set; nothing added.
         reader.parse_conductors("GF(1,2) = 1.5;\n")
-        # No GL/GR coupling added; default lookup returns 0.0.
+        # From node 1 to node 2 only; no GL/GR coupling added.
+        assert reader._tmm.one_way_couplings.get_coupling_value(1, 2) == 1.5
+        assert not reader._tmm.one_way_couplings.coupling_exists(2, 1)
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 0.0
 
     def test_param_formula_attached(self, reader: ESATANReader) -> None:
@@ -341,48 +342,47 @@ class TestParseConductors:
 # ------------------------------------------------ intrinsics rejected for now
 
 
-class TestIntrinsicsRejected:
-    """ESATAN intrinsics (CNDFN1/NODFN1/...) are not yet supported by the
-    formula engine; the parser logs a warning and attaches no formula.
-
-    # TODO: revisit when a Python GeneralFormula backend handles intrinsics.
-    """
+class TestIntrinsicsAsTables:
+    """NODFN1 / CNDFN1 become calls of linear tables of the model (formulas of T)."""
 
     def test_node_capacity_with_nodfn1(self, reader: ESATANReader) -> None:
         reader.parse_arrays("$REAL\nCp_DUT(2,2) = 0.0, 1000.0, 100.0, 1100.0;\n")
         reader.parse_nodes("D1 = 'x', T = 25.0, C = 9.76D-06 * NODFN1(T1, Cp_DUT, 1);\n")
-        # Capacity is left at its default; the intrinsic is rejected on apply.
+        # Capacity is left at its default until the formulas are attached.
         node = reader._tmm.nodes.get_node_from_node_num(1)
         assert node.C == 0.0
         reader._apply_pending_formulas()
-        assert node.C == 0.0
-        assert len(list(reader._tmm.formulas.formulas)) == 0
+        # Cp at 25 degC: 1025.
+        assert reader._tmm.nodes.get_C(1) == pytest.approx(9.76e-6 * 1025.0)
+        assert len(list(reader._tmm.formulas.formulas)) == 1
+
+    def _two_nodes(self, reader: ESATANReader) -> None:
+        for nn, t in [(1, 25.0), (2, 50.0)]:
+            n = pc.tmm.Node(nn)
+            n.T = t + 273.15
+            reader._tmm.add_node(n)
 
     def test_conductor_with_cndfn1(self, reader: ESATANReader) -> None:
         reader.parse_arrays("$REAL\nk(2,2) = 0.0, 1.0, 100.0, 2.0;\n")
-        for nn, t in [(1, 25.0), (2, 50.0)]:
-            n = pc.tmm.Node(nn)
-            n.T = t
-            reader._tmm.add_node(n)
+        self._two_nodes(reader)
         reader.parse_conductors("GL(1,2) = CNDFN1(T1, T2, k, 1) * 9.530846D-03;\n")
         reader._apply_pending_formulas()
-        # No formula attached; coupling stays at its placeholder value.
-        assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == 0.0
-        assert len(list(reader._tmm.formulas.formulas)) == 0
+        # k at the mean temperature, 37.5 degC: 1.375.
+        value = reader._tmm.conductive_couplings.get_coupling_value(1, 2)
+        assert value == pytest.approx(1.375 * 9.530846e-3)
+        assert len(list(reader._tmm.formulas.formulas)) == 1
 
     def test_parallel_conductor_with_cndfn1_keeps_numeric_sum(self, reader: ESATANReader) -> None:
         reader.parse_arrays("$REAL\nk(2,2) = 0.0, 1.0, 100.0, 2.0;\n")
-        for nn, t in [(1, 25.0), (2, 50.0)]:
-            n = pc.tmm.Node(nn)
-            n.T = t
-            reader._tmm.add_node(n)
+        self._two_nodes(reader)
         reader.parse_conductors(
             "GL(1,2) = 0.5;\nGL(1,2) = CNDFN1(T1, T2, k, 1) * 9.530846D-03;\nGL(2,1) = 0.25;\n"
         )
         reader._apply_pending_formulas()
-        # The pair's formula is rejected; its numeric conductors still add up.
-        assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(0.75)
-        assert len(list(reader._tmm.formulas.formulas)) == 0
+        # One formula for the pair: its numeric conductors and the table call.
+        value = reader._tmm.conductive_couplings.get_coupling_value(1, 2)
+        assert value == pytest.approx(0.75 + 1.375 * 9.530846e-3)
+        assert len(list(reader._tmm.formulas.formulas)) == 1
 
 
 # ------------------------------------------------------- stage 4 additions
@@ -390,13 +390,12 @@ class TestIntrinsicsRejected:
 
 class TestNodeValues:
     def test_empty_position_is_left_unset(self, reader: ESATANReader) -> None:
-        pc.log.clear_records()
         reader.parse_nodes("D4, , 3.0;\n")
         node = reader._tmm.nodes.get_node_from_node_num(4)
         # The empty position is T; 3.0 keeps its own position, C.
         assert node.T == 0.0
         assert pytest.approx(3.0) == node.C
-        assert any("empty value at position 1" in m for m in _messages(pc.LogLevel.WARN))
+        assert reader.diagnostics.codes() == {"DECK_EMPTY_VALUE"}
 
     def test_negative_attribute_in_expression(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D1 = 'a', T = 1.0, FX = 0.1;\nD2 = 'b', T = 2.0, FX = -0.5;\n")
@@ -413,48 +412,41 @@ class TestParallelConductorRecord:
 
     def test_one_info_record_per_block(self, reader: ESATANReader) -> None:
         self._nodes(reader)
-        pc.log.clear_records()
         reader.parse_conductors(
             "GL(1,2) = 0.5; GL(2,1) = 0.3; GL(1,2) = 0.2;\nGR(2,3) = 0.1; GR(2,3) = 0.1;\n"
             "GL(2,3) = 1.0;\n"
         )
-        records = [m for m in _messages(pc.LogLevel.INFO) if "parallel conductors" in m]
-        assert records == [
-            "$CONDUCTORS: 2 node pairs have parallel conductors, added into one coupling "
-            "each: GL(1,2) x3, GR(2,3) x2"
-        ]
+        (record,) = _diagnostics(reader, "DECK_PARALLEL_CONDUCTORS")
+        assert record.severity is Severity.INFO
+        # The pairs and how many conductors each has.
+        assert "GL(1,2) x3, GR(2,3) x2" in record.message
         assert reader._tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(1.0)
 
     def test_no_record_without_parallel_conductors(self, reader: ESATANReader) -> None:
         self._nodes(reader)
-        pc.log.clear_records()
         reader.parse_conductors("GL(1,2) = 0.5; GL(2,3) = 0.3;\n")
-        assert not [m for m in _messages(pc.LogLevel.INFO) if "parallel conductors" in m]
+        assert not _diagnostics(reader, "DECK_PARALLEL_CONDUCTORS")
 
     def test_symbolic_parallel_conductor_counted(self, reader: ESATANReader) -> None:
         self._nodes(reader)
         reader.parse_constants("$REAL\n  k = 2.0;\n")
-        pc.log.clear_records()
         reader.parse_conductors("GL(1,2) = k; GL(1,2) = 0.5;\n")
-        assert (
-            "$CONDUCTORS: 1 node pair has parallel conductors, added into one coupling "
-            "each: GL(1,2) x2" in _messages(pc.LogLevel.INFO)
-        )
+        (record,) = _diagnostics(reader, "DECK_PARALLEL_CONDUCTORS")
+        assert "GL(1,2) x2" in record.message
 
 
 class TestOperationsBlocks:
     def test_one_warning_per_block_with_its_count(self, reader: ESATANReader) -> None:
-        pc.log.clear_records()
         reader.parse_initial("C a comment\n      T1 = 5.0\n      QI2 = 1.0  # load\n\n")
         reader.parse_variables1("      QR4 = 0.05 * T1\n")
-        warnings = _messages(pc.LogLevel.WARN)
-        assert "$INITIAL: 2 statements not applied to the model" in " ".join(warnings)
-        assert "$VARIABLES1: 1 statement not applied to the model" in " ".join(warnings)
+        initial, variables1 = _diagnostics(reader, "DECK_OPERATIONS_NOT_APPLIED")
+        assert initial.message.startswith("$INITIAL: 2 statements")
+        assert variables1.message.startswith("$VARIABLES1: 1 statement")
+        assert initial.severity is Severity.WARNING
 
     def test_no_warning_for_a_block_of_comments(self, reader: ESATANReader) -> None:
-        pc.log.clear_records()
         reader.parse_execution("C nothing here\n# nor here\n")
-        assert not [m for m in _messages(pc.LogLevel.WARN) if "$EXECUTION" in m]
+        assert not reader.diagnostics.codes()
 
 
 class TestModelHeader:
@@ -498,8 +490,8 @@ class TestModelHeader:
         assert reader._tmm.nodes.num_nodes == 1
 
     def test_model_options_are_reported(self, reader: ESATANReader, tmp_path: Path) -> None:
-        deck = tmp_path / "acd.d"
-        deck.write_text(f"$MODEL MAIN, ACDFILE\n{self._BODY}$ENDMODEL MAIN\n")
-        pc.log.clear_records()
-        reader.parse_analysis_file(deck)
-        assert "$MODEL MAIN: options 'ACDFILE' are not applied" in _messages(pc.LogLevel.WARN)
+        deck = tmp_path / "options.d"
+        deck.write_text(f"$MODEL MAIN, GLOBALFILE = lib.gbl\n{self._BODY}$ENDMODEL MAIN\n")
+        diagnostics = reader.parse_analysis_file(deck)
+        assert diagnostics.codes() == {"DECK_MODEL_OPTION"}
+        assert "GLOBALFILE = lib.gbl" in diagnostics.items[0].message
