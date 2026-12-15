@@ -6,7 +6,8 @@ flows of :mod:`.fluxes`, the node status of :mod:`.status`, the internal
 node numbers of :mod:`.nodes`, the conductors by node reference of
 :mod:`.conductors`, the small functions of :mod:`.utilities`, the sink
 temperatures of :mod:`.sink`, the nodal extremes of :mod:`.extremes`, the
-listing reports of :mod:`.reports` and the thermostat below.
+listing reports of :mod:`.reports`, the files of :mod:`.files` and
+:mod:`.tmd`, and the thermostat below.
 
 ``THRMST(T, TH, TL, STATE)`` is a thermostat: ``STATE`` becomes 1 when ``T``
 is below ``TL``, 0 when it is above ``TH``, and keeps its value in between;
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING
 from . import (
     conductors,
     extremes,
+    files,
     fluxes,
     groups,
     interpolation,
@@ -27,6 +29,7 @@ from . import (
     reports,
     sink,
     status,
+    tmd,
     utilities,
 )
 from .errors import OpsRuntimeError
@@ -76,6 +79,8 @@ _ROUTINES = (
     *sink.ROUTINES,
     *extremes.ROUTINES,
     *reports.ROUTINES,
+    *files.ROUTINES,
+    *tmd.ROUTINES,
     Routine("THRMST", (_D, _D, _D, _I), _thrmst, doc="Thermostat"),
 )
 

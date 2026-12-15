@@ -139,6 +139,10 @@ class Output:
         self.listing_name = listing_name
         self.lines: list[str] = []
         self.page = 0
+        #: Files a routine has started in this run (``PRNCSV`` headings).
+        self.started: set[Path] = set()
+        #: Per TMD basename: the number of its current file and the last time dumped.
+        self.dumps: dict[str, tuple[int, float]] = {}
         self._stream = listing
         self._owned: TextIO | None = None
 

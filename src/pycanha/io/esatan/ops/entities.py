@@ -409,6 +409,10 @@ class ThermalModelView:
         declared, ftype = self._user_entities[key]
         return UserNodeEntity(declared, ftype, number, self._user_values[key])
 
+    def user_constants(self) -> list[str]:
+        """The names of the model's user constants (its parameters), sorted."""
+        return sorted(set(self._constant_names.values()))
+
     def user_entity(self, name: str) -> str | None:
         """The declared name of user nodal entity ``name`` (any case); ``None``
         when the view has no such entity."""
