@@ -7,16 +7,17 @@ person would write for it by hand.
 
 from __future__ import annotations
 
+import importlib
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 import pycanha as pc
 from pycanha.io.esatan.errors import EsatanParseError
-from pycanha.io.esatan.submodels import flatten
 from pycanha.io.esatan_reader import ESATANReader
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from pycanha.io.esatan.submodels import Flattened
@@ -186,10 +187,19 @@ def _definitions(flat: Flattened) -> set[str]:
     return {"".join(part.split()) for part in text.split(";")}
 
 
+@pytest.fixture
+def flatten() -> Callable[..., Flattened]:
+    """The join, imported here: the file collects on a reader without it."""
+    flatten_text: Callable[..., Flattened] = importlib.import_module(
+        "pycanha.io.esatan.submodels"
+    ).flatten
+    return flatten_text
+
+
 # ---------------------------------------------------------------- the join
 
 
-def test_clashing_numbers_are_moved_up_per_submodel() -> None:
+def test_clashing_numbers_are_moved_up_per_submodel(flatten: Callable[..., Flattened]) -> None:
     flat = flatten(_TWO_PANELS)
     assert flat.submodels == ("PANEL", "BOX")
     assert flat.offsets == {"PANEL": 100, "BOX": 200}
@@ -222,7 +232,7 @@ def test_clashing_numbers_are_moved_up_per_submodel() -> None:
     assert not _codes(flat, "warning") | _codes(flat, "error")
 
 
-def test_unique_numbers_are_kept_and_supernodes_nest() -> None:
+def test_unique_numbers_are_kept_and_supernodes_nest(flatten: Callable[..., Flattened]) -> None:
     flat = flatten(_THREE_LEVELS)
     assert set(flat.offsets.values()) == {0}
     assert flat.node_numbers["MID:LEAF:13"] == 50
@@ -250,12 +260,14 @@ def test_unique_numbers_are_kept_and_supernodes_nest() -> None:
         ({"sub": 500}, {"SUB:1": 501, "SUB:2": 502}),
     ],
 )
-def test_how_the_numbers_are_chosen(numbering: Any, expected: dict[str, int]) -> None:
+def test_how_the_numbers_are_chosen(
+    flatten: Callable[..., Flattened], numbering: Any, expected: dict[str, int]
+) -> None:
     flat = flatten(_model(_MAIN_NODES, submodels=_SUB), numbering=numbering)
     assert flat.node_numbers == expected
 
 
-def test_keep_refuses_two_nodes_with_one_number() -> None:
+def test_keep_refuses_two_nodes_with_one_number(flatten: Callable[..., Flattened]) -> None:
     with pytest.raises(EsatanParseError, match=r"1 in TOP, SUB"):
         flatten(_model(_MAIN_NODES, submodels=_SUB), numbering="keep")
     with pytest.raises(EsatanParseError, match="share a number"):
@@ -264,7 +276,7 @@ def test_keep_refuses_two_nodes_with_one_number() -> None:
         flatten(_model(_MAIN_NODES, submodels=_SUB), numbering={"OTHER": 10})
 
 
-def test_repeat_copies_a_submodel_under_its_own_name() -> None:
+def test_repeat_copies_a_submodel_under_its_own_name(flatten: Callable[..., Flattened]) -> None:
     text = _model(
         _MAIN_NODES + "$CONDUCTORS\nGL(SUB:2, 1) = 0.3;\nGL(COPY:2, 1) = 0.35;\n",
         submodels=_SUB.replace("C = 1.0;\nD2", "C = 1.0, QI = Q;\nD2")
@@ -287,12 +299,14 @@ def test_repeat_copies_a_submodel_under_its_own_name() -> None:
         (_model(_MAIN_NODES, submodels="$MODEL C2\n$REPEAT NONE\n$ENDMODEL C2\n"), "REPEAT NONE"),
     ],
 )
-def test_a_tree_esatan_cannot_read_stops_the_read(text: str, match: str) -> None:
+def test_a_tree_esatan_cannot_read_stops_the_read(
+    flatten: Callable[..., Flattened], text: str, match: str
+) -> None:
     with pytest.raises(EsatanParseError, match=match):
         flatten(text)
 
 
-def test_what_esatan_refuses_is_an_error() -> None:
+def test_what_esatan_refuses_is_an_error(flatten: Callable[..., Flattened]) -> None:
     two = _SUB + _SUB.replace("SUB", "OTHER")
     flat = flatten(_model(_MAIN_NODES + "$CONDUCTORS\nGV(SUB:1, OTHER:2) = 0.3;\n", submodels=two))
     assert _codes(flat, "error") == {"DECK_SUBMODEL_GV"}
@@ -313,14 +327,14 @@ def test_what_esatan_refuses_is_an_error() -> None:
     assert _codes(flat, "error") == {"DECK_SUBMODEL_NODE"}
 
 
-def test_a_conductor_inside_a_supernode_is_dropped() -> None:
+def test_a_conductor_inside_a_supernode_is_dropped(flatten: Callable[..., Flattened]) -> None:
     body = "$NODES\nD5 = 'p' = SUB:1 + SUB:2, T = 1.0;\n$CONDUCTORS\nGL(SUB:1, SUB:2) = 9.0;\n"
     flat = flatten(_model(body, submodels=_SUB))
     assert _codes(flat, "info") == {"DECK_SUBMODELS_JOINED", "DECK_SUPERNODE_INTERNAL"}
     assert not any(d.startswith("GL") for d in _definitions(flat))
 
 
-def test_operations_of_the_submodels_come_first() -> None:
+def test_operations_of_the_submodels_come_first(flatten: Callable[..., Flattened]) -> None:
     sub = _SUB.replace(
         "$ENDMODEL SUB",
         "$VARIABLES1\n      QI1 = T2\n$EXECUTION\n      CALL SOLVFM\n$ENDMODEL SUB",
@@ -333,7 +347,7 @@ def test_operations_of_the_submodels_come_first() -> None:
     assert "DECK_SUBMODEL_BLOCK_IGNORED" in _codes(flat, "info")
 
 
-def test_a_submodel_in_another_temperature_unit() -> None:
+def test_a_submodel_in_another_temperature_unit(flatten: Callable[..., Flattened]) -> None:
     sub = _SUB.replace("$MODEL SUB", "$MODEL SUB, TEMP = K").replace("T = 2.0", "T = 280.0")
     flat = flatten(_model(_MAIN_NODES, submodels=sub))
     assert "D12='b',T=280.0[K],C=1.0" in _definitions(flat)
@@ -345,7 +359,7 @@ def test_a_submodel_in_another_temperature_unit() -> None:
     assert "D1='m',T=3.0,C=1.0" in _definitions(flat)
 
 
-def test_aliases_keep_their_case() -> None:
+def test_aliases_keep_their_case(flatten: Callable[..., Flattened]) -> None:
     sub = _SUB.replace("$ENDMODEL SUB", "$ALIAS\nprobe = D2;\n$ENDMODEL SUB")
     flat = flatten(_model(_MAIN_NODES + "$CONDUCTORS\nGL(SUB:probe, 1) = 0.2;\n", submodels=sub))
     assert "GL(12,1)=0.2" in _definitions(flat)

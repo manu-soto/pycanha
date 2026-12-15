@@ -15,6 +15,7 @@ the row says:
 
 from __future__ import annotations
 
+import importlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,6 @@ import numpy as np
 import pytest
 
 import pycanha as pc
-import pycanha.io.esatan.submodels as submodels_module
 import pycanha.io.esatan_reader as reader_module
 from pycanha.io import ESATANReader
 from pycanha.io.diagnostics import Severity
@@ -541,6 +541,8 @@ def test_the_row_states_what_the_reader_does(row: deck_coverage.Row, tmp_path: P
 
 
 def test_every_code_the_reader_reports_is_described() -> None:
+    # The reader and the module that joins a file's submodels into one model.
+    submodels_module = importlib.import_module("pycanha.io.esatan.submodels")
     source = "".join(
         Path(str(module.__file__)).read_text(encoding="utf-8")
         for module in (reader_module, submodels_module)
