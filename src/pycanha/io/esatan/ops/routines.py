@@ -2,8 +2,8 @@
 
 :func:`default_library` collects them: the interpolation routines of
 :mod:`.interpolation`, the node-group routines of :mod:`.groups`, the heat
-flows of :mod:`.fluxes`, the node status of :mod:`.status` and the
-thermostat below.
+flows of :mod:`.fluxes`, the node status of :mod:`.status`, the thermostatic
+heaters of :mod:`.heaters` and the thermostat below.
 
 ``THRMST(T, TH, TL, STATE)`` is a thermostat: ``STATE`` becomes 1 when ``T``
 is below ``TL``, 0 when it is above ``TH``, and keeps its value in between;
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import fluxes, groups, interpolation, status
+from . import fluxes, groups, heaters, interpolation, status
 from .errors import OpsRuntimeError
 from .ftypes import FType
 from .interpolation import lagrange
@@ -56,6 +56,7 @@ _ROUTINES = (
     *groups.ROUTINES,
     *fluxes.ROUTINES,
     *status.ROUTINES,
+    *heaters.ROUTINES,
     Routine("THRMST", (_D, _D, _D, _I), _thrmst, doc="Thermostat"),
 )
 
