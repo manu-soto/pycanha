@@ -15,12 +15,15 @@ import importlib.util
 import json
 import math
 import sys
+import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pycanha_core
 import pytest
 
+import pycanha
 from pycanha import radiative as rad
 
 if TYPE_CHECKING:
@@ -168,6 +171,11 @@ def test_the_report_has_the_schema_compare_reads(smoke_report: dict[str, Any]) -
     assert smoke_report["schema"] == "pycanha-benchmarks/1"
     assert smoke_report["suite"] == "pycanha"
     assert set(smoke_report["versions"]) == {"pycanha", "pycanha_core"}
+    assert smoke_report["versions"]["pycanha_core"] == pycanha_core.__version__
+    if Path(pycanha.__file__).resolve().is_relative_to(BENCHMARKS.parent):
+        # Imported from this tree: its version, whatever pycanha is installed beside it.
+        pyproject = tomllib.loads((BENCHMARKS.parent / "pyproject.toml").read_text("utf-8"))
+        assert smoke_report["versions"]["pycanha"] == pyproject["project"]["version"]
     assert smoke_report["repeat"] == 1
     assert smoke_report["sizes"]["name"] == "smoke"
     assert [case["name"] for case in smoke_report["cases"]] == [c.name for c in bench.CASES]

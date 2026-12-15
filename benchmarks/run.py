@@ -27,9 +27,10 @@ import os
 import statistics
 import sys
 import time
+import tomllib
 from dataclasses import asdict, dataclass, field
 from functools import cache
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -753,12 +754,37 @@ def run_case(case: Case, sizes: Sizes, repeat: int, *, gpu: bool) -> CaseReport:
     return report
 
 
-def _version(distribution: str, module: str) -> str:
+def pycanha_version() -> str:
+    """The version of the pycanha that was imported.
+
+    Its installed metadata when the import came from that installation; otherwise
+    (a source tree on the path, an editable install) the tree's pyproject.toml, since
+    the metadata found may belong to another copy.
+    """
+    module = Path(pc.__file__).resolve()
     try:
-        return version(distribution)
+        installed = distribution("pycanha")
     except PackageNotFoundError:
-        # A source tree on the path (a development build) rather than an installed one.
-        return str(getattr(importlib.import_module(module), "__version__", "unknown"))
+        installed = None
+    if installed is not None:
+        location = Path(str(installed.locate_file("pycanha/__init__.py"))).resolve()
+        if location == module:
+            return installed.version
+    pyproject = module.parents[2] / "pyproject.toml"
+    if pyproject.is_file():
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project", {})
+        if project.get("name") == "pycanha" and "version" in project:
+            return str(project["version"])
+    return str(pc.__version__)
+
+
+def pycanha_core_version() -> str:
+    """The version of the compiled pycanha-core that was imported."""
+    core = importlib.import_module("pycanha_core")
+    try:
+        return str(core.__version__)
+    except AttributeError:
+        return version("pycanha-core")
 
 
 def _os_name() -> str:
@@ -823,15 +849,12 @@ def run_benchmarks(
         raise ValueError(msg)
     device = device_name()
     reports = [run_case(case, sizes, repeat, gpu=device != "none") for case in select(cases)]
-    pycanha_version = _version("pycanha", "pycanha")
+    versions = {"pycanha": pycanha_version(), "pycanha_core": pycanha_core_version()}
     return {
         "schema": SCHEMA,
         "suite": "pycanha",
-        "version": pycanha_version,
-        "versions": {
-            "pycanha": pycanha_version,
-            "pycanha_core": _version("pycanha-core", "pycanha_core"),
-        },
+        "version": versions["pycanha"],
+        "versions": versions,
         # The core's build type is not exposed to Python; "versions" names both packages.
         "build_type": "",
         "label": label,
