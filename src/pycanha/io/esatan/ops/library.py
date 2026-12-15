@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
     from .ftypes import FType, Value
     from .model import ModelView
+    from .output import Output
     from .storage import CName, FArray, Ref
 
 __all__ = ["CallContext", "Library", "Param", "Routine"]
@@ -108,7 +109,9 @@ class CallContext:
 
     ``model`` is the interpreter's model view (``None`` when the interpreter
     runs without a model); ``warn`` and ``note`` record a diagnostic of
-    severity warning or info against the calling statement, once.
+    severity warning or info against the calling statement, once; ``output``
+    is where reports and files go (:class:`~.output.Output`), ``None`` when
+    the interpreter was given none.
     """
 
     name: str
@@ -117,3 +120,4 @@ class CallContext:
     model: ModelView | None
     warn: Callable[[str, str], None]
     note: Callable[[str, str], None]
+    output: Output | None = None

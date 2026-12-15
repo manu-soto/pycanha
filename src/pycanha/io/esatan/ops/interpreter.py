@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
     from ...diagnostics import DiagnosticCollector
     from .model import ModelView
+    from .output import Output
 
 __all__ = ["Interpreter", "OpsStop"]
 
@@ -139,7 +140,8 @@ class Interpreter:
     the data-block code where a block says ``GENMOR``; without it, reaching
     ``GENMOR`` is refused.  ``argument_mismatch`` says what to do when an
     argument's type differs from the routine's parameter (see
-    :mod:`.library`).  Warnings go to ``diagnostics``.
+    :mod:`.library`).  Warnings go to ``diagnostics``.  ``output`` is where
+    the output routines write their reports and files (:mod:`.output`).
     """
 
     def __init__(
@@ -151,6 +153,7 @@ class Interpreter:
         genmor: Callable[[], None] | None = None,
         argument_mismatch: Literal["refuse", "convert"] = "refuse",
         loop_limit: int = LOOP_LIMIT,
+        output: Output | None = None,
     ) -> None:
         if diagnostics is None:
             diagnostics = EsatanCollector(operation="Run ESATAN operations blocks")
@@ -160,6 +163,7 @@ class Interpreter:
         self.genmor = genmor
         self.argument_mismatch = argument_mismatch
         self.loop_limit = loop_limit
+        self.output = output
         self._labels: dict[int, tuple[tuple[ir.Stmt, ...], dict[int, int]]] = {}
         self._warned: set[tuple[str, str, int, str]] = set()
         self._handlers: dict[type, Callable[[Any, _Frame], None]] = {
@@ -715,7 +719,7 @@ class Interpreter:
         def note(code: str, message: str) -> None:
             self._warn(code, f"{routine.name}: {message}", frame, line, message, info=True)
 
-        context = CallContext(routine.name, line, frame.source, self.model, warn, note)
+        context = CallContext(routine.name, line, frame.source, self.model, warn, note, self.output)
         result = routine.run(context, actuals)
         if routine.result is None:
             return None
