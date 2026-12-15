@@ -1,0 +1,142 @@
+"""Operations blocks run against a pycanha thermal model."""
+
+from __future__ import annotations
+
+import pycanha_core as pcc
+import pytest
+
+from pycanha import ThermalModel
+from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError
+from pycanha.io.esatan.ops.entities import ThermalModelView
+from pycanha.io.esatan.ops.ftypes import FType, Value
+from pycanha.io.esatan.ops.storage import FArray
+
+from .blocks import run_block
+
+
+@pytest.fixture
+def model() -> ThermalModel:
+    """Three nodes, two conductors and constants of each type (own numbers)."""
+    tm = ThermalModel("ops")
+    for number, temperature in ((10, 300.0), (20, 290.0), (30, 280.0)):
+        node = pcc.tmm.Node(number)
+        node.T = temperature
+        node.C = 4.0
+        tm.tmm.add_node(node)
+    tm.tmm.add_conductive_coupling(10, 20, 0.5)
+    tm.tmm.add_radiative_coupling(20, 30, 0.02)
+    tm.tmm.parameters.add_parameter("QBase", 2.5)
+    tm.tmm.parameters.add_parameter("NPASS", 3)
+    tm.tmm.parameters.add_parameter("MODE", "Cold")
+    return tm
+
+
+def test_node_entities_read_and_write(model: ThermalModel) -> None:
+    view = ThermalModelView(model)
+    run_block(view, "QI10 = QBASE * 2", "C20 = C10 + 1", "QS30 = T10 - T20")
+    nodes = model.tmm.nodes
+    assert nodes.get_qi(10) == 5.0
+    assert nodes.get_C(20) == 5.0
+    assert nodes.get_qs(30) == 10.0
+
+
+def test_temperatures_are_shown_in_the_deck_units(model: ThermalModel) -> None:
+    view = ThermalModelView(model, temperature_offset=273.15)
+    run_block(view, "QI10 = T10", "T20 = 20.0D0")
+    assert model.tmm.nodes.get_qi(10) == pytest.approx(300.0 - 273.15)
+    assert model.tmm.nodes.get_T(20) == pytest.approx(293.15)
+
+
+def test_a_real_literal_reaches_the_model_in_single_precision(model: ThermalModel) -> None:
+    run_block(ThermalModelView(model), "QI10 = 0.1", "QI20 = 0.1D0")
+    assert model.tmm.nodes.get_qi(10) == 0.10000000149011612
+    assert model.tmm.nodes.get_qi(20) == 0.1
+
+
+def test_conductors_in_either_node_order(model: ThermalModel) -> None:
+    run_block(ThermalModelView(model), "GL(20, 10) = GL(10, 20) * 3", "GR(20, 30, 1) = 0.5D0")
+    assert model.tmm.conductive_couplings.get_coupling_value(10, 20) == 1.5
+    assert model.tmm.radiative_couplings.get_coupling_value(20, 30) == 0.5
+
+
+def test_entity_subscripts_count_in_ascending_node_numbers(model: ThermalModel) -> None:
+    run_block(ThermalModelView(model), "DO I = 0, 2", "QR10(I) = I", "END DO")
+    assert [model.tmm.nodes.get_qr(n) for n in (10, 20, 30)] == [0.0, 1.0, 2.0]
+
+
+def test_user_constants_keep_their_type(model: ThermalModel) -> None:
+    run_block(
+        ThermalModelView(model),
+        "NPASS = NPASS * 2.6",
+        "IF (MODE(1:2) .EQ. 'Co') MODE = 'Hot'",
+        "QBASE = 7 / 2",
+    )
+    parameters = model.tmm.parameters
+    assert parameters.get_parameter("NPASS") == 7  # 3 * 2.6 is 7.8, truncated
+    assert parameters.get_parameter("MODE") == "Hot "
+    assert parameters.get_parameter("QBase") == 3.0
+
+
+def test_control_constants_are_typed_and_kept_in_their_store(model: ThermalModel) -> None:
+    control: dict[str, Value] = {"TIMEN": 60.0}
+    run_block(
+        ThermalModelView(model, control=control),
+        "NLOOP = 1000.7",
+        "RELXCA = 0.0001",
+        "OUTIME = 'NONE'",
+        "QI10 = TIMEN",
+    )
+    assert control["NLOOP"] == 1000
+    assert control["RELXCA"] == 9.999999747378752e-05  # the REAL nearest to 1E-4
+    assert control["OUTIME"] == "NONE"
+    assert model.tmm.nodes.get_qi(10) == 60.0
+    with pytest.raises(OpsRuntimeError, match="no value"):
+        run_block(ThermalModelView(model), "QI10 = TIMEM")
+
+
+def test_arrays_handed_to_the_view(model: ThermalModel) -> None:
+    table = FArray("Flux", FType.DOUBLE, [(1, 2), (1, 2)], [0.0, 1.0, 10.0, 3.0])
+    run_block(
+        ThermalModelView(model, arrays={"Flux": table}), "QI10 = FLUX(2, 2)", "FLUX(1, 1) = -1.0D0"
+    )
+    assert model.tmm.nodes.get_qi(10) == 3.0
+    assert table.values[0] == -1.0
+
+
+def test_a_local_may_be_declared_with_an_entity_like_name(model: ThermalModel) -> None:
+    run_block(ThermalModelView(model), "DOUBLE PRECISION C99", "C99 = 2", "QI10 = C99")
+    assert model.tmm.nodes.get_qi(10) == 2.0
+
+
+@pytest.mark.parametrize(
+    ("statement", "code"),
+    [
+        ("QI10 = T99", "OPS_UNKNOWN_NODE"),
+        ("QI10 = T30(1)", "OPS_UNKNOWN_NODE"),
+        ("QI10 = GL(10, 30)", "OPS_UNKNOWN_CONDUCTOR"),
+        ("QI10 = GL(10.0, 20)", "OPS_TYPE"),
+        ("MODE = 1.0", "OPS_TYPE"),
+    ],
+)
+def test_lookup_errors(model: ThermalModel, statement: str, code: str) -> None:
+    with pytest.raises(OpsRuntimeError) as caught:
+        run_block(ThermalModelView(model), statement)
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("statement", "construct"),
+    [
+        ("QI10 = QAI10", "node entity QAI"),
+        ("QI10 = GV(10, 20)", "GV conductor"),
+        ("QI10 = GL(10, 20, 2)", "conductor sequence number above 1"),
+        ("GL(10, 20) = 1", "parallel conductors"),
+    ],
+)
+def test_forms_pycanha_does_not_hold_are_refused(
+    model: ThermalModel, statement: str, construct: str
+) -> None:
+    view = ThermalModelView(model, parallel=[("GL", 20, 10)])
+    with pytest.raises(OpsUnsupportedError) as caught:
+        run_block(view, statement)
+    assert caught.value.construct == construct

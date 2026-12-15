@@ -36,7 +36,7 @@ from .primitives import (
     Triangle,
     TriangularPrism,
 )
-from .scene import Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
+from .scene import CutSense, Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
 from .thermalmesh import ActiveSide, ThermalMesh, active_side, active_sides, with_side
 from .transformations import CoordinateTransformation
 from .trimesh import TriMeshD, TriMeshF
@@ -68,6 +68,7 @@ __all__ = [
     "Cone",
     "CoordinateTransformation",
     "Cube",
+    "CutSense",
     "Cylinder",
     "Disc",
     "FacePairGeometry",

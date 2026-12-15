@@ -1,0 +1,770 @@
+"""Run an operations block, statement by statement, against a model.
+
+Names resolve in this order: a ``PARAMETER`` or a variable of the block; a
+name of the model (:class:`~.model.ModelView`: node and conductor entities,
+constants, arrays); a Fortran intrinsic; a library routine
+(:class:`~.library.Library`).  A name found nowhere is a new local variable
+of its implicit type (I-N INTEGER, otherwise DOUBLE PRECISION), with a
+warning, as ESATAN's preprocessor does.  Every run of a block starts with no
+local values: the compiled blocks keep nothing between calls, so a value read
+before it is assigned is an error, not the previous run's value.
+
+Control flow follows Fortran 77 and Mortran: block and logical IF, DO with an
+iteration count fixed on entry, DO WHILE, ``WHILE``/``REPEAT`` (at most 99 000
+passes, ESATAN's limit), ``SELECT CASE``, and ``GOTO`` to a label in the same
+or an enclosing statement list, forwards or backwards.  ``.AND.`` and
+``.OR.`` stop at their first operand when it decides the result.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Literal
+
+from ..lang.diagnostics import DiagnosticCollector as EsatanCollector
+from . import ir
+from .errors import OpsError, OpsRuntimeError, OpsSyntaxError, OpsUnsupportedError
+from .fortran_intrinsics import INTRINSICS, UNSUPPORTED_INTRINSICS
+from .ftypes import (
+    FType,
+    Value,
+    arithmetic,
+    compare,
+    concatenate,
+    convert,
+    implicit_type,
+    integer,
+    logical,
+    negate,
+    real_literal,
+    type_of,
+)
+from .library import CallContext, Library, Param, Routine
+from .library_names import ESATAN_LIBRARY
+from .storage import ArrayElement, CName, Constant, FArray, Ref, Substring, Variable
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from ...diagnostics import DiagnosticCollector
+    from .model import ModelView
+
+__all__ = ["Interpreter", "OpsStop"]
+
+#: Most passes of a WHILE or REPEAT loop ESATAN allows.
+LOOP_LIMIT = 99_000
+
+_TYPES = {
+    "INTEGER": FType.INTEGER,
+    "REAL": FType.REAL,
+    "DOUBLE PRECISION": FType.DOUBLE,
+    "LOGICAL": FType.LOGICAL,
+    "CHARACTER": FType.CHARACTER,
+}
+#: Submodel designators passed to library routines by name.
+_CNAMES = frozenset({"CURRENT", "ONLY"})
+
+
+class OpsStop(Exception):  # noqa: N818 - it ends a run; it is not an error
+    """A ``STOP`` statement ran: the solution ends there."""
+
+    def __init__(self, code: str = "", *, line: int = 0) -> None:
+        self.code = code
+        self.line = line
+        super().__init__(f"STOP {code}".strip())
+
+
+class _Jump(Exception):  # noqa: N818 - control flow, not an error
+    def __init__(self, label: int, line: int) -> None:
+        self.label = label
+        self.line = line
+
+
+class _Return(Exception):  # noqa: N818 - control flow, not an error
+    pass
+
+
+@lru_cache(maxsize=4096)
+def _literal(text: str, double: bool) -> Value:
+    if double:
+        return float(text.upper().replace("D", "E"))
+    return real_literal(text)
+
+
+def _refuse_known_name(name: str) -> None:
+    """Refuse by name an ESATAN routine or Fortran intrinsic not implemented here."""
+    key = name.upper()
+    if key in ESATAN_LIBRARY:
+        msg = f"the ESATAN library routine {key} is not implemented yet"
+        raise OpsUnsupportedError(key, msg, code="OPS_UNSUPPORTED_ROUTINE")
+    if key in UNSUPPORTED_INTRINSICS:
+        msg = f"the intrinsic function {key} is not implemented"
+        raise OpsUnsupportedError(key, msg, code="OPS_UNSUPPORTED_INTRINSIC")
+
+
+class _Frame:
+    """The local state of one run of one block."""
+
+    def __init__(self, block: ir.Block) -> None:
+        self.source = block.source
+        self.names: dict[str, Ref | FArray] = {}
+        self.parameters: dict[str, Value] = {}
+        self.declared: set[int] = set()
+        #: Dummy arguments and a function's result: their declarations are allowed.
+        self.bound: set[str] = set()
+
+
+class _Converted(Ref):
+    """An argument of another type than the parameter, converted both ways."""
+
+    def __init__(self, place: Ref, ftype: FType) -> None:
+        self.place = place
+        self.ftype = ftype
+
+    def describe(self) -> str:
+        return self.place.describe()
+
+    def get(self) -> Value:
+        return convert(self.place.get(), self.ftype)
+
+    def _store(self, value: Value) -> None:
+        self.place.set(value)
+
+
+class Interpreter:
+    """Runs operations blocks.
+
+    ``model`` gives the model's names (``None``: a block of local variables
+    only).  ``library`` holds the routines a block may call.  ``genmor`` runs
+    the data-block code where a block says ``GENMOR``; without it, reaching
+    ``GENMOR`` is refused.  ``argument_mismatch`` says what to do when an
+    argument's type differs from the routine's parameter (see
+    :mod:`.library`).  Warnings go to ``diagnostics``.
+    """
+
+    def __init__(
+        self,
+        model: ModelView | None = None,
+        *,
+        library: Library | None = None,
+        diagnostics: DiagnosticCollector | None = None,
+        genmor: Callable[[], None] | None = None,
+        argument_mismatch: Literal["refuse", "convert"] = "refuse",
+        loop_limit: int = LOOP_LIMIT,
+    ) -> None:
+        if diagnostics is None:
+            diagnostics = EsatanCollector(operation="Run ESATAN operations blocks")
+        self.model = model
+        self.library = library if library is not None else Library()
+        self.diagnostics = diagnostics
+        self.genmor = genmor
+        self.argument_mismatch = argument_mismatch
+        self.loop_limit = loop_limit
+        self._labels: dict[int, tuple[tuple[ir.Stmt, ...], dict[int, int]]] = {}
+        self._warned: set[tuple[str, str, int, str]] = set()
+        self._handlers: dict[type, Callable[[Any, _Frame], None]] = {
+            ir.Assign: self._assign,
+            ir.Call: self._call,
+            ir.IfBlock: self._if_block,
+            ir.DoLoop: self._do_loop,
+            ir.DoWhile: self._do_while,
+            ir.While: self._while,
+            ir.Repeat: self._repeat,
+            ir.SelectCase: self._select,
+            ir.GoTo: self._goto,
+            ir.Continue: lambda _stmt, _frame: None,
+            ir.Return: self._return,
+            ir.Stop: self._stop,
+            ir.Declaration: self._declare,
+            ir.Parameter: self._parameter,
+            ir.Genmor: self._genmor,
+            ir.Io: self._io,
+            ir.Refused: self._refused,
+        }
+
+    # -- running -------------------------------------------------------------
+
+    def run(self, block: ir.Block) -> None:
+        """Run ``block`` once, from a fresh set of local variables.
+
+        A construct this package does not run is reported to the diagnostics
+        as unsupported, once per statement, and that statement is skipped; a
+        refused specification (``COMMON``, ``DATA``...) skips the whole block.
+        A strict collector makes either raise :class:`~.errors.OpsUnsupportedError`
+        instead.  Errors in the block itself (an undefined variable, an unknown
+        node...) raise.
+        """
+        self._run_frame(block, _Frame(block))
+
+    def call_user(
+        self,
+        body: ir.Block,
+        bindings: dict[str, Ref | FArray],
+        result: Variable | None = None,
+    ) -> Value | None:
+        """Run a routine of the model's ``$SUBROUTINES`` block.
+
+        ``bindings`` maps each dummy argument to the place passed for it;
+        ``result`` is a FUNCTION's result variable, whose value is returned.
+        """
+        frame = _Frame(body)
+        frame.names.update(bindings)
+        frame.bound.update(bindings)
+        if result is not None:
+            frame.names[result.name] = result
+            frame.bound.add(result.name)
+        self._run_frame(body, frame)
+        if result is None:
+            return None
+        found = frame.names[result.name]
+        if not isinstance(found, Ref):  # pragma: no cover - the result is a variable
+            raise OpsRuntimeError(f"{result.name} has no value")
+        return found.get()
+
+    def bind_argument(self, place: Ref, ftype: FType, where: str, line: int) -> Ref:
+        """``place`` passed for a parameter of type ``ftype``, as Fortran would.
+
+        Another numeric type is refused by name, or converted with a warning
+        when ``argument_mismatch`` is ``"convert"``.
+        """
+        if place.ftype is ftype:
+            return place
+        if not (place.ftype.numeric and ftype.numeric):
+            msg = f"{where} must be {ftype.value}, not {place.ftype.value}"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
+        if self.argument_mismatch == "refuse":
+            hint = (
+                " (write a D exponent for a double-precision constant)"
+                if place.ftype is FType.REAL and ftype is FType.DOUBLE
+                else ""
+            )
+            raise OpsUnsupportedError(
+                f"{place.ftype.value} argument for a {ftype.value} parameter",
+                f"{where} is {place.ftype.value} where the routine takes {ftype.value}; "
+                f"the compiled program would read it as another type{hint}",
+                code="OPS_UNSUPPORTED_ARGUMENT",
+            )
+        token = ("OPS_ARGUMENT_CONVERTED", "", line, where)
+        if token not in self._warned:
+            self._warned.add(token)
+            msg = f"{where}: {place.ftype.value} value converted to {ftype.value}"
+            self.diagnostics.warning("OPS_ARGUMENT_CONVERTED", msg, line=line)
+        return _Converted(place, ftype)
+
+    def _run_frame(self, block: ir.Block, frame: _Frame) -> None:
+        for refused in block.refused():
+            if not refused.executable:
+                error = OpsUnsupportedError(
+                    refused.construct,
+                    f"{refused.construct}: the block {block.name} is not run",
+                    line=refused.line,
+                    source=block.source,
+                )
+                self._refuse(error, frame)
+                return
+        try:
+            self._body(block.body, frame)
+        except _Return:
+            return
+        except _Jump as jump:
+            msg = f"GOTO {jump.label}: no statement with that label it can reach"
+            raise OpsSyntaxError(
+                msg, code="OPS_GOTO", line=jump.line, source=block.source
+            ) from None
+
+    def _body(self, body: tuple[ir.Stmt, ...], frame: _Frame) -> None:
+        i = 0
+        while i < len(body):
+            stmt = body[i]
+            try:
+                self._handlers[type(stmt)](stmt, frame)
+            except _Jump as jump:
+                target = self._label_index(body).get(jump.label)
+                if target is None:
+                    raise
+                i = target
+                continue
+            except OpsUnsupportedError as error:
+                self._refuse(error.at(stmt.line, frame.source), frame)
+            except OpsError as error:
+                if error.line:
+                    raise
+                raise error.at(stmt.line, frame.source) from None
+            i += 1
+
+    def _refuse(self, error: OpsUnsupportedError, frame: _Frame) -> None:
+        """Report a refused construct once, or raise it under a strict collector."""
+        if getattr(self.diagnostics, "strict", False):
+            raise error
+        token = (error.code, frame.source, error.line, error.construct)
+        if token not in self._warned:
+            self._warned.add(token)
+            message = error.message
+            if error.construct not in message:
+                message = f"{error.construct}: {message}"
+            self.diagnostics.unsupported(
+                error.code,
+                f"{message}; the statement is skipped",
+                line=error.line,
+                source=frame.source,
+            )
+
+    def _label_index(self, body: tuple[ir.Stmt, ...]) -> dict[int, int]:
+        cached = self._labels.get(id(body))
+        if cached is not None and cached[0] is body:
+            return cached[1]
+        index = {stmt.label: i for i, stmt in enumerate(body) if stmt.label is not None}
+        self._labels[id(body)] = (body, index)
+        return index
+
+    def _warn(
+        self,
+        code: str,
+        message: str,
+        frame: _Frame,
+        line: int,
+        key: str = "",
+        *,
+        info: bool = False,
+    ) -> None:
+        token = (code, frame.source, line, key)
+        if token not in self._warned:
+            self._warned.add(token)
+            record = self.diagnostics.info if info else self.diagnostics.warning
+            record(code, message, line=line, source=frame.source)
+
+    # -- statements ----------------------------------------------------------
+
+    def _assign(self, stmt: ir.Assign, frame: _Frame) -> None:
+        value = self._eval(stmt.value, frame, stmt.line)
+        target = self._target(stmt.target, frame, stmt.line)
+        if isinstance(target, ArrayElement) and target.array.name.upper() not in frame.names:
+            self._check_array_value(target, value, frame, stmt.line)
+        target.set(value)
+
+    def _check_array_value(
+        self, target: ArrayElement, value: Value, frame: _Frame, line: int
+    ) -> None:
+        """A model array element is set by a library call taking its own type.
+
+        ESATAN turns the assignment into a call whose argument must have the
+        array's type; another type is read as that type by the compiled
+        program, as with a routine's argument, so it is refused the same way.
+        """
+        kind = type_of(value)
+        if kind is target.ftype or not (kind.numeric and target.ftype.numeric):
+            return
+        if self.argument_mismatch == "refuse":
+            raise OpsUnsupportedError(
+                f"{kind.value} value assigned to a {target.ftype.value} model array",
+                f"{target.describe()} takes a {target.ftype.value} value, not {kind.value}; the "
+                "compiled program would read it as another type",
+                code="OPS_UNSUPPORTED_ARGUMENT",
+            )
+        msg = f"{target.describe()}: {kind.value} value converted to {target.ftype.value}"
+        self._warn("OPS_ARGUMENT_CONVERTED", msg, frame, line, target.describe())
+
+    def _call(self, stmt: ir.Call, frame: _Frame) -> None:
+        routine = self.library.get(stmt.name)
+        if routine is None:
+            _refuse_known_name(stmt.name)
+            msg = f"CALL {stmt.name}: no such routine in the library or the model"
+            raise OpsRuntimeError(msg, code="OPS_UNKNOWN_ROUTINE")
+        self._invoke(routine, stmt.args, frame, stmt.line, as_function=False)
+
+    def _if_block(self, stmt: ir.IfBlock, frame: _Frame) -> None:
+        for branch in stmt.branches:
+            if self._condition(branch.condition, frame, stmt.line):
+                self._body(branch.body, frame)
+                return
+        self._body(stmt.orelse, frame)
+
+    def _do_loop(self, stmt: ir.DoLoop, frame: _Frame) -> None:
+        variable = self._place(stmt.variable, frame, stmt.line)
+        if not isinstance(variable, Variable) or variable.ftype is not FType.INTEGER:
+            raise OpsUnsupportedError(
+                "DO variable that is not a local INTEGER",
+                f"the DO variable {stmt.variable} must be a local INTEGER variable",
+            )
+        start = self._do_bound(stmt.start, frame, stmt.line)
+        stop = self._do_bound(stmt.stop, frame, stmt.line)
+        step = 1 if stmt.step is None else self._do_bound(stmt.step, frame, stmt.line)
+        if step == 0:
+            raise OpsRuntimeError("DO loop with a zero step", code="OPS_DO_STEP")
+        # The iteration count is fixed on entry: MAX((stop - start + step) / step, 0).
+        count = max(int(arithmetic("/", integer(stop - start + step), step)), 0)
+        variable.set(start)
+        for _ in range(count):
+            self._body(stmt.body, frame)
+            variable.set(integer(int(variable.get()) + step))
+
+    def _do_bound(self, expr: ir.Expr, frame: _Frame, line: int) -> int:
+        value = self._eval(expr, frame, line)
+        if type_of(value) is not FType.INTEGER:
+            raise OpsUnsupportedError("DO loop with non-INTEGER bounds")
+        return int(value)
+
+    def _do_while(self, stmt: ir.DoWhile, frame: _Frame) -> None:
+        while self._condition(stmt.condition, frame, stmt.line):
+            self._body(stmt.body, frame)
+
+    def _while(self, stmt: ir.While, frame: _Frame) -> None:
+        passes = 0
+        while self._condition(stmt.condition, frame, stmt.line):
+            passes = self._count_pass(passes, "WHILE")
+            self._body(stmt.body, frame)
+
+    def _repeat(self, stmt: ir.Repeat, frame: _Frame) -> None:
+        passes = 0
+        while True:
+            passes = self._count_pass(passes, "REPEAT")
+            self._body(stmt.body, frame)
+            if self._condition(stmt.condition, frame, stmt.line):
+                return
+
+    def _count_pass(self, passes: int, kind: str) -> int:
+        if passes >= self.loop_limit:
+            msg = f"{kind} loop went past {self.loop_limit} passes, ESATAN's limit"
+            raise OpsRuntimeError(msg, code="OPS_LOOP_LIMIT")
+        return passes + 1
+
+    def _select(self, stmt: ir.SelectCase, frame: _Frame) -> None:
+        selector = self._eval(stmt.selector, frame, stmt.line)
+        for case in stmt.cases:
+            if any(self._matches(selector, r, frame, stmt.line) for r in case.ranges):
+                self._body(case.body, frame)
+                return
+        self._body(stmt.default, frame)
+
+    def _matches(self, value: Value, case: ir.CaseRange, frame: _Frame, line: int) -> bool:
+        if case.lower is case.upper and case.lower is not None:
+            return compare(".EQ.", value, self._eval(case.lower, frame, line))
+        if case.lower is not None and not compare(
+            ".GE.", value, self._eval(case.lower, frame, line)
+        ):
+            return False
+        return case.upper is None or compare(".LE.", value, self._eval(case.upper, frame, line))
+
+    def _goto(self, stmt: ir.GoTo, _frame: _Frame) -> None:
+        raise _Jump(stmt.target, stmt.line)
+
+    def _return(self, _stmt: ir.Return, _frame: _Frame) -> None:
+        raise _Return
+
+    def _stop(self, stmt: ir.Stop, _frame: _Frame) -> None:
+        raise OpsStop(stmt.code, line=stmt.line)
+
+    def _declare(self, stmt: ir.Declaration, frame: _Frame) -> None:
+        if id(stmt) in frame.declared:
+            return
+        frame.declared.add(id(stmt))
+        for item in stmt.items:
+            key = item.name.upper()
+            if key in frame.bound:
+                # A dummy's type was matched when the routine was called; a
+                # function's result takes its declared type.
+                result = frame.names.get(key)
+                if isinstance(result, Variable) and result.value is None and stmt.type:
+                    frame.names[key] = Variable(key, _TYPES[stmt.type], item.length)
+                continue
+            if key in frame.names or key in frame.parameters:
+                msg = f"{item.name} is declared twice"
+                raise OpsUnsupportedError("a name declared twice", msg)
+            if self._is_model_name(item.name):
+                msg = f"{item.name} is a model name; declaring it as a local is refused"
+                raise OpsUnsupportedError("local declaration of a model name", msg)
+            ftype = _TYPES[stmt.type] if stmt.type is not None else implicit_type(key)
+            length = (item.length or stmt.length) if ftype is FType.CHARACTER else None
+            if item.dims:
+                bounds = [self._bound(dim, frame, stmt.line) for dim in item.dims]
+                frame.names[key] = FArray(key, ftype, bounds, length=length)
+            else:
+                frame.names[key] = Variable(key, ftype, length)
+
+    def _is_model_name(self, name: str) -> bool:
+        """True when the model holds ``name``; a form it refuses (``T99`` with no
+        node 99) does not count, so a block may declare such a local."""
+        if self.model is None:
+            return False
+        try:
+            return self.model.lookup(name) is not None
+        except OpsError:
+            return False
+
+    def _bound(self, dim: ir.Bound, frame: _Frame, line: int) -> tuple[int, int]:
+        lower = 1 if dim.lower is None else self._eval(dim.lower, frame, line)
+        upper = self._eval(dim.upper, frame, line)
+        if not (type_of(lower) is FType.INTEGER and type_of(upper) is FType.INTEGER):
+            raise OpsRuntimeError("array bounds must be INTEGER", code="OPS_TYPE")
+        return int(lower), int(upper)
+
+    def _parameter(self, stmt: ir.Parameter, frame: _Frame) -> None:
+        for name, expr in stmt.items:
+            key = name.upper()
+            declared = frame.names.pop(key, None)
+            if isinstance(declared, FArray):
+                raise OpsRuntimeError(f"PARAMETER {name} is an array", code="OPS_TYPE")
+            ftype = declared.ftype if declared is not None else implicit_type(key)
+            length = declared.length if declared is not None else None
+            value = self._eval(expr, frame, stmt.line)
+            frame.parameters[key] = convert(value, ftype, length)
+
+    def _genmor(self, _stmt: ir.Genmor, _frame: _Frame) -> None:
+        if self.genmor is None:
+            raise OpsUnsupportedError(
+                "GENMOR", "GENMOR runs the data-block code, and none is attached"
+            )
+        self.genmor()
+
+    def _io(self, stmt: ir.Io, frame: _Frame) -> None:
+        msg = f"{stmt.verb} statement not run: listing output is not produced yet"
+        self._warn("OPS_OUTPUT_SKIPPED", msg, frame, stmt.line)
+
+    def _refused(self, stmt: ir.Refused, _frame: _Frame) -> None:
+        raise OpsUnsupportedError(stmt.construct)
+
+    # -- places --------------------------------------------------------------
+
+    def _place(self, name: str, frame: _Frame, line: int) -> Ref | FArray:
+        """The variable, model entity or array ``name``; a new local if unknown."""
+        key = name.upper()
+        local = frame.names.get(key)
+        if local is not None:
+            return local
+        if self.model is not None:
+            found = self.model.lookup(name)
+            if found is not None:
+                return found
+        ftype = implicit_type(key)
+        variable = Variable(key, ftype)
+        frame.names[key] = variable
+        msg = f"{name} is not declared: a local {ftype.value} variable by the implicit rule"
+        self._warn("OPS_IMPLICIT_TYPE", msg, frame, line, key)
+        return variable
+
+    def _target(self, target: ir.Name | ir.Apply, frame: _Frame, line: int) -> Ref:
+        if isinstance(target, ir.Name):
+            if target.name.upper() in frame.parameters:
+                msg = f"{target.name} is a PARAMETER and cannot be assigned"
+                raise OpsRuntimeError(msg, code="OPS_READ_ONLY")
+            place = self._place(target.name, frame, line)
+            if isinstance(place, FArray):
+                msg = f"array {target.name} needs subscripts here"
+                raise OpsRuntimeError(msg, code="OPS_TYPE")
+            return place
+        found = self._element(target, frame, line)
+        if found is None and self.model is not None:
+            found = self.model.lookup_applied(target.name, self._values(target, frame, line))
+        if found is None:
+            msg = (
+                f"{target.name}(...) is not an array, a substring or a model reference "
+                "(statement functions are not supported)"
+            )
+            raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
+        return found
+
+    def _element(self, expr: ir.Apply, frame: _Frame, line: int) -> Ref | None:
+        """An array element or a substring, or ``None`` if ``expr`` is neither."""
+        key = expr.name.upper()
+        base: Ref | FArray | None = frame.names.get(key)
+        if base is None and key in frame.parameters:
+            value = frame.parameters[key]
+            base = Constant(value, type_of(value))
+        if base is None and self.model is not None:
+            base = self.model.lookup(expr.name)
+        if isinstance(base, FArray):
+            return base.element(self._indices(expr, frame, line))
+        if base is None or base.ftype is not FType.CHARACTER:
+            return None
+        if len(expr.args) != 1 or not isinstance(expr.args[0], ir.Slice):
+            msg = f"{expr.name} is CHARACTER: only a substring (i:j) may follow it"
+            raise OpsRuntimeError(msg, code="OPS_TYPE")
+        piece = expr.args[0]
+        lower = None if piece.lower is None else self._int(piece.lower, frame, line)
+        upper = None if piece.upper is None else self._int(piece.upper, frame, line)
+        return Substring(base, lower, upper)
+
+    def _indices(self, expr: ir.Apply, frame: _Frame, line: int) -> list[int]:
+        return [self._int(arg, frame, line) for arg in self._plain_args(expr)]
+
+    def _int(self, expr: ir.Expr, frame: _Frame, line: int) -> int:
+        value = self._eval(expr, frame, line)
+        if type_of(value) is not FType.INTEGER:
+            msg = f"a subscript must be INTEGER, not {type_of(value).value}"
+            raise OpsRuntimeError(msg, code="OPS_TYPE")
+        return int(value)
+
+    def _plain_args(self, expr: ir.Apply) -> list[ir.Expr]:
+        out: list[ir.Expr] = []
+        for arg in expr.args:
+            if isinstance(arg, ir.Slice):
+                msg = f"a range (i:j) is not an argument of {expr.name}"
+                raise OpsRuntimeError(msg, code="OPS_TYPE")
+            out.append(arg)
+        return out
+
+    def _values(self, expr: ir.Apply, frame: _Frame, line: int) -> list[Value]:
+        return [self._eval(arg, frame, line) for arg in self._plain_args(expr)]
+
+    # -- expressions ---------------------------------------------------------
+
+    def _condition(self, expr: ir.Expr, frame: _Frame, line: int) -> bool:
+        value = self._eval(expr, frame, line)
+        if not isinstance(value, bool):
+            msg = f"a condition must be LOGICAL, not {type_of(value).value}"
+            raise OpsRuntimeError(msg, code="OPS_TYPE")
+        return value
+
+    def _eval(self, expr: ir.Expr, frame: _Frame, line: int) -> Value:  # noqa: PLR0911
+        if isinstance(expr, ir.Binary):
+            return self._binary(expr, frame, line)
+        if isinstance(expr, ir.Name):
+            key = expr.name.upper()
+            if key in frame.parameters:
+                return frame.parameters[key]
+            place = self._place(expr.name, frame, line)
+            if isinstance(place, FArray):
+                msg = f"array {expr.name} needs subscripts here"
+                raise OpsRuntimeError(msg, code="OPS_TYPE")
+            return place.get()
+        if isinstance(expr, ir.Apply):
+            return self._apply(expr, frame, line)
+        if isinstance(expr, ir.IntConst):
+            return integer(expr.value)
+        if isinstance(expr, ir.RealConst):
+            return _literal(expr.text, expr.double)
+        if isinstance(expr, ir.Unary):
+            return self._unary(expr, frame, line)
+        return expr.value
+
+    def _unary(self, expr: ir.Unary, frame: _Frame, line: int) -> Value:
+        value = self._eval(expr.operand, frame, line)
+        if expr.op == "-":
+            return negate(value)
+        if expr.op == "+":
+            if not type_of(value).numeric:
+                raise OpsRuntimeError("unary + needs a number", code="OPS_TYPE")
+            return value
+        if not isinstance(value, bool):
+            raise OpsRuntimeError(".NOT. needs a LOGICAL operand", code="OPS_TYPE")
+        return not value
+
+    def _binary(self, expr: ir.Binary, frame: _Frame, line: int) -> Value:
+        op = expr.op
+        left = self._eval(expr.left, frame, line)
+        if op in (".AND.", ".OR.") and isinstance(left, bool) and left is (op == ".OR."):
+            return left
+        right = self._eval(expr.right, frame, line)
+        if op in ("+", "-", "*", "/", "**"):
+            return arithmetic(op, left, right)
+        if op == "//":
+            return concatenate(left, right)
+        if op in (".AND.", ".OR.", ".EQV.", ".NEQV."):
+            return logical(op, left, right)
+        return compare(op, left, right)
+
+    def _apply(self, expr: ir.Apply, frame: _Frame, line: int) -> Value:
+        element = self._element(expr, frame, line)
+        if element is not None:
+            return element.get()
+        key = expr.name.upper()
+        intrinsic = INTRINSICS.get(key)
+        if intrinsic is not None:
+            return intrinsic(self._values(expr, frame, line))
+        routine = self.library.get(key)
+        if routine is not None:
+            result = self._invoke(routine, expr.args, frame, line, as_function=True)
+            if result is None:  # pragma: no cover - _invoke returns a function's value
+                raise OpsRuntimeError(f"{expr.name} returned no value")
+            return result
+        if self.model is not None:
+            found = self.model.lookup_applied(expr.name, self._values(expr, frame, line))
+            if found is not None:
+                return found.get()
+        _refuse_known_name(expr.name)
+        msg = f"{expr.name}(...) is not an array, a function or a model reference"
+        raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
+
+    # -- library calls -------------------------------------------------------
+
+    def _invoke(
+        self,
+        routine: Routine,
+        args: Sequence[ir.Expr | ir.Slice],
+        frame: _Frame,
+        line: int,
+        *,
+        as_function: bool,
+    ) -> Value | None:
+        if routine.is_function != as_function:
+            kind = "a FUNCTION" if routine.is_function else "a SUBROUTINE"
+            raise OpsRuntimeError(f"{routine.name} is {kind}", code="OPS_CALL")
+        most = len(routine.params)
+        least = most - routine.optional
+        if not least <= len(args) <= most:
+            msg = f"{routine.name} takes {least} to {most} arguments, got {len(args)}"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
+        actuals = [
+            self._argument(routine, i, arg, param, frame, line)
+            for i, (arg, param) in enumerate(zip(args, routine.params, strict=False))
+        ]
+
+        def warn(code: str, message: str) -> None:
+            self._warn(code, f"{routine.name}: {message}", frame, line, message)
+
+        def note(code: str, message: str) -> None:
+            self._warn(code, f"{routine.name}: {message}", frame, line, message, info=True)
+
+        context = CallContext(routine.name, line, frame.source, self.model, warn, note)
+        result = routine.run(context, actuals)
+        if routine.result is None:
+            return None
+        if result is None:
+            raise OpsRuntimeError(f"{routine.name} returned no value", code="OPS_CALL")
+        return convert(result, routine.result)
+
+    def _argument(
+        self,
+        routine: Routine,
+        index: int,
+        arg: ir.Expr | ir.Slice,
+        param: FType | Param,
+        frame: _Frame,
+        line: int,
+    ) -> Ref | FArray | CName:
+        where = f"argument {index + 1} of {routine.name}"
+        if isinstance(arg, ir.Slice):
+            raise OpsRuntimeError(f"{where} cannot be a range", code="OPS_CALL")
+        if param is Param.CNAME:
+            if isinstance(arg, ir.Name) and arg.name.upper() in _CNAMES:
+                return CName(arg.name.upper())
+            msg = f"{where} must be a submodel designator such as CURRENT"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
+        place = self._argument_place(arg, frame, line)
+        if param is Param.ARRAY or param is Param.ANY:
+            if param is Param.ARRAY and not isinstance(place, FArray):
+                raise OpsRuntimeError(f"{where} must be an array", code="OPS_CALL")
+            return place
+        if isinstance(place, FArray):
+            raise OpsRuntimeError(f"{where} must not be a whole array", code="OPS_CALL")
+        return self.bind_argument(place, param, where, line)
+
+    def _argument_place(self, arg: ir.Expr, frame: _Frame, line: int) -> Ref | FArray:
+        if isinstance(arg, ir.Name):
+            key = arg.name.upper()
+            if key in frame.parameters:
+                value = frame.parameters[key]
+                return Constant(value, type_of(value))
+            return self._place(arg.name, frame, line)
+        if isinstance(arg, ir.Apply):
+            element = self._element(arg, frame, line)
+            if element is not None:
+                return element
+            if self.model is not None and not (
+                arg.name.upper() in INTRINSICS or arg.name in self.library
+            ):
+                found = self.model.lookup_applied(arg.name, self._values(arg, frame, line))
+                if found is not None:
+                    return found
+        value = self._eval(arg, frame, line)
+        return Constant(value, type_of(value))

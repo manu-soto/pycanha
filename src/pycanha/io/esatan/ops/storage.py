@@ -1,0 +1,212 @@
+"""Places a statement can read and write: variables, array elements, entities.
+
+Fortran passes arguments by reference, and an assignment's target can be a
+local variable, an array element, a substring or a model entity.  All of them
+are a :class:`Ref`: something with a Fortran type that can be read and, unless
+it is an expression's value, assigned.  Assigning converts the value to the
+place's type with the Fortran rules (:func:`.ftypes.convert`).
+
+:class:`FArray` is an array in Fortran's column-major order with its declared
+bounds; whole arrays are passed to library routines as they are.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from .errors import OpsRuntimeError
+from .ftypes import FType, Value, convert
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+__all__ = ["ArrayElement", "CName", "Constant", "FArray", "Ref", "Substring", "Variable"]
+
+
+class Ref:
+    """A readable and, unless read-only, assignable place of a known type."""
+
+    ftype: FType
+    length: int | None = None
+    """CHARACTER length, ``None`` for other types (and for a free length)."""
+
+    def describe(self) -> str:
+        """How messages name this place."""
+        raise NotImplementedError
+
+    def get(self) -> Value:
+        """The current value."""
+        raise NotImplementedError
+
+    def set(self, value: Value) -> None:
+        """Assign ``value``, converted to this place's type."""
+        self._store(convert(value, self.ftype, self.length))
+
+    def _store(self, value: Value) -> None:
+        del value
+        msg = f"{self.describe()} cannot be assigned"
+        raise OpsRuntimeError(msg, code="OPS_READ_ONLY")
+
+
+class Variable(Ref):
+    """A local scalar; reading it before any assignment is an error."""
+
+    def __init__(self, name: str, ftype: FType, length: int | None = None) -> None:
+        self.name = name
+        self.ftype = ftype
+        self.length = length
+        self.value: Value | None = None
+
+    def describe(self) -> str:
+        return f"variable {self.name}"
+
+    def get(self) -> Value:
+        if self.value is None:
+            msg = f"{self.describe()} is used before it is given a value"
+            raise OpsRuntimeError(msg, code="OPS_UNDEFINED")
+        return self.value
+
+    def _store(self, value: Value) -> None:
+        self.value = value
+
+
+class Constant(Ref):
+    """The value of an expression passed as an argument: read-only."""
+
+    def __init__(self, value: Value, ftype: FType) -> None:
+        self.value = value
+        self.ftype = ftype
+
+    def describe(self) -> str:
+        return "an expression"
+
+    def get(self) -> Value:
+        return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class CName:
+    """A submodel designator passed to a library routine (``CURRENT``, ``ONLY``)."""
+
+    name: str
+
+
+class FArray:
+    """An array with Fortran bounds, stored in column-major order.
+
+    ``bounds`` holds ``(lower, upper)`` per dimension.  ``values`` defaults to
+    every element undefined, as a local array starts.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        ftype: FType,
+        bounds: Sequence[tuple[int, int]],
+        values: Sequence[Value] | None = None,
+        *,
+        length: int | None = None,
+    ) -> None:
+        self.name = name
+        self.ftype = ftype
+        self.length = length
+        self.bounds = tuple(bounds)
+        if any(upper < lower for lower, upper in self.bounds) or not self.bounds:
+            msg = f"array {name} has empty or reversed bounds {self.bounds}"
+            raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
+        self.size = math.prod(upper - lower + 1 for lower, upper in self.bounds)
+        if values is None:
+            self.values: list[Value | None] = [None] * self.size
+        else:
+            if len(values) != self.size:
+                msg = f"array {name} needs {self.size} values, got {len(values)}"
+                raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
+            self.values = [convert(v, ftype, length) for v in values]
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """Extent of each dimension."""
+        return tuple(upper - lower + 1 for lower, upper in self.bounds)
+
+    def offset(self, indices: Sequence[int]) -> int:
+        """Position of an element in storage order; an index out of bounds is an error."""
+        if len(indices) != len(self.bounds):
+            msg = f"array {self.name} has {len(self.bounds)} dimensions, got {len(indices)} indices"
+            raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
+        offset = 0
+        stride = 1
+        for index, (lower, upper) in zip(indices, self.bounds, strict=True):
+            if not lower <= index <= upper:
+                msg = f"index {index} of {self.name} is outside {lower}:{upper}"
+                raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
+            offset += (index - lower) * stride
+            stride *= upper - lower + 1
+        return offset
+
+    def element(self, indices: Sequence[int]) -> ArrayElement:
+        """The element at ``indices`` (Fortran subscripts)."""
+        return ArrayElement(self, self.offset(indices), tuple(indices))
+
+    def defined_values(self) -> list[Value]:
+        """Every element in storage order; an undefined one is an error."""
+        out: list[Value] = []
+        for i, value in enumerate(self.values):
+            if value is None:
+                msg = f"element {i + 1} of array {self.name} has no value"
+                raise OpsRuntimeError(msg, code="OPS_UNDEFINED")
+            out.append(value)
+        return out
+
+
+class ArrayElement(Ref):
+    """One element of an :class:`FArray`."""
+
+    def __init__(self, array: FArray, offset: int, indices: tuple[int, ...]) -> None:
+        self.array = array
+        self.offset = offset
+        self.indices = indices
+        self.ftype = array.ftype
+        self.length = array.length
+
+    def describe(self) -> str:
+        return f"{self.array.name}({', '.join(map(str, self.indices))})"
+
+    def get(self) -> Value:
+        value = self.array.values[self.offset]
+        if value is None:
+            msg = f"{self.describe()} is used before it is given a value"
+            raise OpsRuntimeError(msg, code="OPS_UNDEFINED")
+        return value
+
+    def _store(self, value: Value) -> None:
+        self.array.values[self.offset] = value
+
+
+class Substring(Ref):
+    """``text(lower:upper)`` of a CHARACTER place."""
+
+    def __init__(self, base: Ref, lower: int | None, upper: int | None) -> None:
+        if base.ftype is not FType.CHARACTER:
+            msg = f"{base.describe()} is not CHARACTER and has no substrings"
+            raise OpsRuntimeError(msg, code="OPS_TYPE")
+        self.base = base
+        self.ftype = FType.CHARACTER
+        size = base.length if base.length is not None else len(str(base.get()))
+        self.lower = 1 if lower is None else lower
+        self.upper = size if upper is None else upper
+        if not 1 <= self.lower <= self.upper <= size:
+            msg = f"substring ({self.lower}:{self.upper}) is outside 1:{size} of {base.describe()}"
+            raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
+        self.length = self.upper - self.lower + 1
+
+    def describe(self) -> str:
+        return f"{self.base.describe()}({self.lower}:{self.upper})"
+
+    def get(self) -> Value:
+        return str(self.base.get())[self.lower - 1 : self.upper]
+
+    def _store(self, value: Value) -> None:
+        text = str(self.base.get())
+        self.base.set(text[: self.lower - 1] + str(value) + text[self.upper :])
