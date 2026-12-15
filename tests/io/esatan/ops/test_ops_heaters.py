@@ -20,6 +20,7 @@ from pycanha.io.esatan.ops import (
 )
 from pycanha.io.esatan.ops.ftypes import FType
 from pycanha.io.esatan.ops.heaters import TABLE_PREFIX
+from pycanha.io.esatan.ops.routines import default_library
 from pycanha.io.esatan.ops.run import OpsRun
 from pycanha.io.esatan.ops.storage import FArray
 
@@ -85,6 +86,11 @@ def _define(routine: str = "HEATER_DEFINE", **fields: str) -> str:
     return f"CALL {routine}(" + ", ".join(args.values()) + ")"
 
 
+def _block(view: ThermalModelView, *lines: str) -> None:
+    """Run the statements as a block with the library routines."""
+    run_block(view, *lines, library=default_library())
+
+
 def _status(name: str = "H1") -> str:
     return f"CALL HEATER_STATUS('{name}', CURRENT, HTM, HST, HPW, HNS, HTO, HDC)"
 
@@ -99,7 +105,7 @@ def _run_deck(tm: ThermalModel, view: ThermalModelView, initial: str, *execution
 
 def test_heater_define_gives_a_native_heater() -> None:
     tm, view = _model()
-    run_block(view, _define(temp="'#3,1'", load="'#3,2'", factors="FAC", method="3"))
+    _block(view, _define(temp="'#3,1'", load="'#3,2'", factors="FAC", method="3"))
     heater = tm.tmm.heaters.thermostat("H1")
     assert heater.nodes.sensors == [1, 3]
     assert heater.nodes.measure == pcc.tmm.MeasureMethod.MAXIMUM
@@ -113,7 +119,7 @@ def test_heater_define_gives_a_native_heater() -> None:
     assert heater.transient_mode == pcc.tmm.TransientMode.ON_OFF
     assert heater.steady_mode == pcc.tmm.SteadyMode.PROPORTIONAL
 
-    run_block(
+    _block(
         view,
         _define("HEATER_QR_DEFINE", name="'H2'", mode_tr="2", init="1", mode_ss="3", setp="12.5D0"),
     )
@@ -140,7 +146,7 @@ def test_a_load_array_becomes_a_table(
     depend: str, kind: str, interpolation: str, offset: float, period: float
 ) -> None:
     tm, view = _model()
-    run_block(view, _define(depend=depend, var="LAW", period="60.0D0"))
+    _block(view, _define(depend=depend, var="LAW", period="60.0D0"))
     heater = tm.tmm.heaters.thermostat("H1")
     assert heater.power_dependence == getattr(pcc.tmm.PowerDependence, kind)
     assert heater.power_table == TABLE_PREFIX + "H1"
@@ -166,12 +172,12 @@ def test_a_load_array_becomes_a_table(
 def test_what_heater_define_refuses(fields: dict[str, str], error: type[Exception]) -> None:
     _, view = _model()
     with pytest.raises(error):
-        run_block(view, _define(**fields))
+        _block(view, _define(**fields))
 
 
 def test_status_before_and_after_a_steady_solution() -> None:
     tm, view = _model()
-    run_block(view, _define(mode_ss="1", frac="0.5D0"), _status())
+    _block(view, _define(mode_ss="1", frac="0.5D0"), _status())
     parameters = tm.tmm.parameters
     assert [parameters.get_parameter(n) for n in ("HTM", "HST", "HPW", "HNS")] == [0.0, 0, 0.0, 0]
     _run_deck(
@@ -182,7 +188,7 @@ def test_status_before_and_after_a_steady_solution() -> None:
         "NLOOP = 500",
         "CALL SOLVFM",
     )
-    run_block(view, _status())
+    _block(view, _status())
     # 20 W on 2 W/K to 0 deg C.
     assert tm.tmm.nodes.get_T(1) == pytest.approx(10.0 + TABS, abs=1e-8)
     assert parameters.get_parameter("HTM") == pytest.approx(10.0, abs=1e-8)
@@ -230,9 +236,9 @@ def test_a_proportional_heater_through_slcrnc() -> None:
 
 def test_heater_reset_zeroes_the_totals() -> None:
     tm, view = _model()
-    run_block(view, _define(), _define(name="'H2'"))
+    _block(view, _define(), _define(name="'H2'"))
     view.control["TIMEN"] = 50.0
-    run_block(view, "CALL HEATER_RESET(' ', CURRENT)")
+    _block(view, "CALL HEATER_RESET(' ', CURRENT)")
     assert all(tm.tmm.heaters.status(n).switch_ons == 0 for n in ("H1", "H2"))
     with pytest.raises(OpsRuntimeError):
-        run_block(view, "CALL HEATER_RESET('NONE', CURRENT)")
+        _block(view, "CALL HEATER_RESET('NONE', CURRENT)")
