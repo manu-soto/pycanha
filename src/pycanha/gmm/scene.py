@@ -75,8 +75,14 @@ class GeometryGroup(pcc.gmm.GeometryGroup):
         return _cut(self, other)
 
 
+#: What a cutter of a GeometryGroupCutted keeps: KEEP_OUTSIDE (a hole) or
+#: KEEP_INSIDE (only what it encloses).
+CutSense = pcc.gmm.CutSense
+
+
 class GeometryGroupCutted(pcc.gmm.GeometryGroupCutted):
-    """Boolean-subtract group: targets cut by the union of all cutters."""
+    """Boolean-cut group: a hole for each KEEP_OUTSIDE cutter, a window for each
+    KEEP_INSIDE one (see CutSense)."""
 
     def __add__(self, other: object) -> GeometryGroup | NotImplementedType:
         if not isinstance(other, pcc.gmm.Geometry):

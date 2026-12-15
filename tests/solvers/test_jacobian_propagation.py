@@ -36,8 +36,8 @@ def make_jacobian_example_model() -> pc.ThermalModel:
     model.parameters.add_parameter("k", 1.0)
     model.parameters.add_parameter("C", 1.0)
 
-    tmm_model.formulas.add_parameter_formula(tmm_model.entities.conductive_coupling(1, 2), "k")
-    tmm_model.formulas.add_parameter_formula(tmm_model.entities.capacity(1), "C")
+    tmm_model.formulas.add_formula(tmm_model.entities.conductive_coupling(1, 2), "k")
+    tmm_model.formulas.add_formula(tmm_model.entities.capacity(1), "C")
     tmm_model.formulas.parameters_with_derivatives.add_parameter("k")
     tmm_model.formulas.parameters_with_derivatives.add_parameter("C")
     tmm_model.formulas.apply_formulas()
