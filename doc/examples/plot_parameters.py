@@ -7,7 +7,7 @@ steady-state temperature with the analytical solution
 :math:`T_1 = T_2 + q_i / k`.
 
 Uses :class:`~pycanha.parameters.Parameters` and
-:class:`~pycanha.parameters.ParameterFormula`.
+:class:`~pycanha.parameters.ExpressionFormula`.
 """
 
 # %%

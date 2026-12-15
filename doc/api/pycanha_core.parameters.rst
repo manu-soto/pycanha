@@ -13,6 +13,10 @@ Parameters
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__
 
+.. autoclass:: Table
+   :members:
+   :exclude-members: __dict__, __weakref__, __module__
+
 Entities
 --------
 
@@ -34,9 +38,8 @@ Formulas
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__
 
-.. autoclass:: ParameterFormula
+.. autoclass:: FormulaKind
    :members:
-   :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__
 
 .. autoclass:: ExpressionFormula
@@ -44,7 +47,7 @@ Formulas
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__
 
-.. autoclass:: ValueFormula
+.. autoclass:: CallableFormula
    :members:
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__

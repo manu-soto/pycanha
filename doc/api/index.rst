@@ -14,6 +14,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.gmm
    pycanha.plot
    pycanha.conduction
+   pycanha.orbit
    pycanha.parameters
    pycanha.solvers
    pycanha.io

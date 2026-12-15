@@ -22,8 +22,6 @@ if TYPE_CHECKING:
         NodeAttribute,
         SparseTimeSeries,
         StructureVersions,
-        TemperatureVariable,
-        TimeVariable,
         read_tmd_transient,
     )
 
@@ -64,16 +62,14 @@ __all__ = [
     "RadiativeCouplings",
     "SparseTimeSeries",
     "StructureVersions",
-    "TemperatureVariable",
     "ThermalData",
     "ThermalMathematicalModel",
     "ThermalNetwork",
-    "TimeVariable",
     "read_tmd_transient",
 ]
 
 # Types re-exported verbatim from the compiled pycanha_core.tmm module
-# (time-dependent variables, lookup tables, interpolation enums, the
+# (lookup tables, interpolation enums, the
 # transient ESATAN reader, the bulk-call report and selectors, and the structure
 # versions).
 _CORE_TMM_EXPORTS = frozenset(
@@ -95,11 +91,16 @@ _CORE_TMM_EXPORTS = frozenset(
         "NodeAttribute",
         "SparseTimeSeries",
         "StructureVersions",
-        "TemperatureVariable",
-        "TimeVariable",
         "read_tmd_transient",
     }
 )
+
+
+# Types of pycanha-core 0.24 and what replaces them.
+_REMOVED = {
+    "TimeVariable": "a table of the parameters evaluated at time, parameters.table(name)",
+    "TemperatureVariable": "a table of the parameters, parameters.table(name)",
+}
 
 
 def __getattr__(name: str) -> Any:
@@ -124,6 +125,9 @@ def __getattr__(name: str) -> Any:
         globals()[name] = value
         return value
 
+    if name in _REMOVED:
+        msg = f"{name} was removed with pycanha-core 0.25: use {_REMOVED[name]}"
+        raise AttributeError(msg)
     if name not in module_exports:
         msg = f"module {__name__!r} has no attribute {name!r}"
         raise AttributeError(msg)
