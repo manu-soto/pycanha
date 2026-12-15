@@ -257,7 +257,43 @@ again before the solution, while one given a literal takes the assignment;
 that read it. A block with anything else is not applied at all, with a
 warning. By default nothing of it is applied, as in earlier versions.
 
-Submodels raise :class:`~pycanha.io.esatan.errors.EsatanParseError`.
+A file whose model holds submodels -- ``$MODEL`` ... ``$ENDMODEL`` inside the
+main model, as in a model put together from the models of several partners -- is
+read as one model, the way ESATAN-TMS joins them:
+
+- the nodes, conductors, constants, arrays, local constants and aliases of every
+  submodel go into the model; a name a submodel defines is written
+  ``PATH__NAME`` (``PANEL__QP``, ``MID__LEAF__QX``; ``reader.submodel_names``),
+  and a reference from another model by its concatenated name
+  (``PANEL:QP``, ``C:MID:LEAF:12``, ``GL(PANEL:1, BOX:2)``) reaches it, with only
+  as much of the concatenation as names one submodel;
+- a supernode (``D1 = 'JOINT' = PANEL:3 + BOX:4, T = 0.0;``) is a node of the
+  model that defines it; its constituents leave the model, their conductors are
+  the supernode's, and a conductor between two constituents of one supernode is
+  dropped, as in ESATAN-TMS (``reader.supernodes``);
+- the node numbers are kept when no two nodes of the joined model share one;
+  otherwise each submodel's numbers are moved up by its own multiple of the first
+  power of ten above every node number of the file, in the order the submodels
+  are written (with numbers below 100: ``PANEL:1`` is 101, ``BOX:1`` is 201).
+  ``ESATANReader(tm, submodel_numbers=...)`` chooses: ``"auto"`` (the default),
+  ``"keep"``, ``"offset"``, or a mapping of each submodel's offset
+  (``{"PANEL": 1000}``). ``reader.submodel_nodes`` gives the number of every
+  node of a submodel (``"PANEL:3"`` -> 1);
+- a submodel's ``$SUBROUTINES``, ``$INITIAL``, ``$VARIABLES1`` and
+  ``$VARIABLES2`` come before the main model's, the innermost first, as
+  ESATAN-TMS calls them; its ``$EXECUTION`` and ``$OUTPUTS`` are ignored, as
+  ESATAN-TMS ignores them, and its ``$CONTROL`` constants are not applied (a
+  warning);
+- a submodel defined by ``$REPEAT name`` is a copy of that submodel; a
+  ``TEMP = unit`` on a submodel's ``$MODEL`` line is the unit of its literal
+  temperatures.
+
+What ESATAN-TMS refuses is an error: a ``GV`` between submodels, a name of
+another model used without its concatenation, a constituent of a supernode named
+above the model that defines the supernode. A submodel written after the blocks
+of the model that holds it, and a model copied from outside the file
+(``$ELEMENT``, ``$EXTERNAL``, ``$VIRTUAL``), raise
+:class:`~pycanha.io.esatan.errors.EsatanParseError`.
 
 A TMM holds diffusive and boundary thermal nodes and GL, GR and one-way (``GF``)
 conductors; a ``GF(u, d)`` carries ``GF (T_u - T_d)`` into node ``d`` only, and

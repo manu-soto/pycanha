@@ -16,7 +16,7 @@ import pycanha_core as pcc
 
 from pycanha import log
 from pycanha.io.esatan import arrays as deck_arrays
-from pycanha.io.esatan import control, fortran, initial, interpolation
+from pycanha.io.esatan import control, fortran, initial, interpolation, submodels
 from pycanha.io.esatan.acd import AcdData, AcdError, acd_path, read_acd
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
@@ -377,6 +377,15 @@ class ESATANReader:
     iteration, with the refresh of the temperature-dependent data the file's
     METHOD asks for (``formula_iterations``); the default, ``"pycanha"``,
     leaves the solvers as they are.
+
+    A file with submodels is read as one model, the way ESATAN-TMS joins
+    them (:mod:`pycanha.io.esatan.submodels`: supernodes, conductors between
+    submodels, their constants and arrays).  ``submodel_numbers`` says how
+    its nodes are numbered: ``"auto"`` (the default) keeps the written
+    numbers when no two nodes of the joined model share one and moves each
+    submodel's up otherwise; ``"keep"`` and ``"offset"`` choose one of the
+    two; a mapping gives each submodel's offset.  :attr:`submodel_nodes`
+    says which number each node of a submodel has.
     """
 
     def __init__(
@@ -387,6 +396,7 @@ class ESATANReader:
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
         argument_mismatch: Literal["refuse", "convert"] = "refuse",
         solver: Literal["pycanha", "esatan"] = "pycanha",
+        submodel_numbers: submodels.Numbering = "auto",
     ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
@@ -405,6 +415,17 @@ class ESATANReader:
             msg = f"solver must be 'pycanha' or 'esatan', not {solver!r}"
             raise ValueError(msg)
         self._solver = solver
+        if isinstance(submodel_numbers, str) and submodel_numbers not in (
+            "auto",
+            "keep",
+            "offset",
+        ):
+            msg = (
+                "submodel_numbers must be 'auto', 'keep', 'offset' or a mapping, "
+                f"not {submodel_numbers!r}"
+            )
+            raise ValueError(msg)
+        self._submodel_numbers = submodel_numbers
         self._reset("")
 
     def _reset(self, source: str) -> None:
@@ -502,6 +523,8 @@ class ESATANReader:
         self._formula_targets: set[tuple[str, int]] = set()
         # Whether a straight-line $INITIAL was applied to the model.
         self._initial_applied = False
+        # The submodels of the file, joined into the model.
+        self._joined: submodels.Flattened | None = None
 
     # --------------------------------------------------- public accessors
 
@@ -580,6 +603,37 @@ class ESATANReader:
     def inactive_conductors(self) -> list[tuple[str, int, int, float | str]]:
         """Conductors that reach an inactive node: ``(kind, n1, n2, value or expression)``."""
         return list(self._inactive_conductors)
+
+    @property
+    def submodels(self) -> tuple[str, ...]:
+        """The submodels of the file by their concatenated names below the main model.
+
+        In file order (``("MID", "MID:LEAF", "ARM")``); empty for a file of one
+        model.  Their nodes, conductors, constants and arrays are in the model
+        (see :mod:`pycanha.io.esatan.submodels`).
+        """
+        return self._joined.submodels if self._joined is not None else ()
+
+    @property
+    def submodel_nodes(self) -> dict[str, int]:
+        """Each node of a submodel -> its number in the model.
+
+        Keyed as ESATAN-TMS names it from the main model, ``"PANEL:3"``; a
+        constituent of a supernode gives the supernode's number.  The main
+        model's nodes keep their own numbers and are not listed.  How the
+        numbers are chosen: ``submodel_numbers`` of the reader.
+        """
+        return dict(self._joined.node_numbers) if self._joined is not None else {}
+
+    @property
+    def supernodes(self) -> dict[int, tuple[str, ...]]:
+        """Each supernode's number -> its constituents (``"PANEL:3"``), which left the model."""
+        return dict(self._joined.supernodes) if self._joined is not None else {}
+
+    @property
+    def submodel_names(self) -> dict[str, str]:
+        """``"PANEL:QP"`` -> the model's name of a submodel's constant, array, local or alias."""
+        return dict(self._joined.names) if self._joined is not None else {}
 
     @property
     def block_texts(self) -> dict[str, str]:
@@ -768,19 +822,19 @@ class ESATANReader:
         """
         path = Path(filepath)
         self._reset(str(path))
-        raw = expand_includes(path, relocate_includes=relocate_includes)
+        source = expand_includes(path, relocate_includes=relocate_includes)
+        raw = self._join_submodels(source)
         sanitised = sanitise_d_notation(raw)
 
-        # Capture model name from the $MODEL header. A second $MODEL is a
-        # submodel: refused until submodels are supported, rather than
-        # merged into the main model with its nodes lost.
+        # Capture model name from the $MODEL header. Every $MODEL that starts
+        # a line was joined above; one inside a line is no keyword ESATAN-TMS reads.
         uncommented = strip_data_comments(sanitised)
         models = _MODEL_RE.findall(uncommented)
         if len(models) > 1:
             names = ", ".join(name for name, _ in models)
             msg = (
-                f"{path.name}: more than one $MODEL ({names}); submodels are not "
-                "supported yet. # TODO: support submodels."
+                f"{path.name}: more than one $MODEL ({names}), not each at the start of a "
+                "line; ESATAN-TMS reads a keyword only there"
             )
             raise EsatanParseError(msg)
         # A model copied from elsewhere has no blocks of its own: refused,
@@ -793,8 +847,8 @@ class ESATANReader:
         )
         if implicit is not None:
             msg = (
-                f"{path.name}: ${implicit.group(1).upper()} defines the model as a copy "
-                "of another one; submodels are not supported yet."
+                f"{path.name}: ${implicit.group(1).upper()} defines the main model as a copy "
+                "of another one, which has no blocks of its own here"
             )
             raise EsatanParseError(msg)
         model_match = _MODEL_RE.search(sanitised)
@@ -809,7 +863,8 @@ class ESATANReader:
             # ThermalModel.name is a read-only property that proxies the owned
             # TMM, so set the name on the TMM (which always has a setter).
             self._tmm.name = model_match.group(1)
-            self._read_envelope(raw, sanitised, uncommented, model_match)
+            # The line widths of the file as written, before any submodel was joined.
+            self._read_envelope(source, sanitised, uncommented, model_match)
 
         # Strip the $MODEL/$ENDMODEL envelope before splitting blocks.
         body = _ENDMODEL_RE.sub("", _MODEL_RE.sub("", sanitised))
@@ -858,6 +913,15 @@ class ESATANReader:
             emit_script(target, path.stem, self._translated_blocks)
         self._diagnostics.report()
         return self._diagnostics
+
+    def _join_submodels(self, text: str) -> str:
+        """``text`` as one model when it holds submodels (as ESATAN-TMS joins them)."""
+        if submodels.model_count(text) < 2:
+            return text
+        self._joined = submodels.flatten(text, numbering=self._submodel_numbers)
+        for message in self._joined.messages:
+            getattr(self._diagnostics, message.severity)(message.code, message.text)
+        return self._joined.text
 
     def _report_control_constants(self) -> None:
         """Apply STEFAN to the network and say what becomes of the other control constants.
@@ -2357,8 +2421,7 @@ class ESATANReader:
         if ":" in text and ":" in _without_strings(text):
             self._diagnostics.error(
                 "DECK_SUBMODEL_REFERENCE",
-                f"$NODES: submodel/supernode references not supported yet in {text[:60]!r}; "
-                "skipped",
+                f"$NODES: {text[:60]!r} names a submodel the file does not define; skipped",
             )
             return
 
@@ -2604,8 +2667,8 @@ class ESATANReader:
         elif kind:
             self._diagnostics.error(
                 "DECK_CONDUCTOR_NOT_READ",
-                f"{label}: the node pair is not two node numbers (submodel references are "
-                "not supported)",
+                f"{label}: the node pair is not two node numbers (or it names a submodel "
+                "the file does not define)",
             )
         else:
             self._diagnostics.error(
