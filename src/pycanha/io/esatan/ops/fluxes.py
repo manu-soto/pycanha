@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from .model import ModelView
     from .storage import CName, FArray
 
-__all__ = ["ROUTINES", "heat_flow"]
+__all__ = ["DEFAULT_STEFAN", "DEFAULT_TABS", "ROUTINES", "control_value", "heat_flow"]
 
 #: ESATAN's values of STEFAN and TABS for a deck that sets neither (user
 #: manual, table of control constants).
@@ -63,7 +63,7 @@ def _integer(arg: Ref | FArray | CName) -> int:
     return int(arg.get())
 
 
-def _control(model: ModelView, name: str, default: float) -> float:
+def control_value(model: ModelView, name: str, default: float) -> float:
     found = model.lookup(name)
     if not isinstance(found, Ref):
         return default
@@ -105,8 +105,8 @@ def heat_flow(
     def linear(i: int, j: int) -> float:
         return t(j) - t(i)
 
-    sigma = _control(view, "STEFAN", DEFAULT_STEFAN)
-    tabs = _control(view, "TABS", DEFAULT_TABS)
+    sigma = control_value(view, "STEFAN", DEFAULT_STEFAN)
+    tabs = control_value(view, "TABS", DEFAULT_TABS)
 
     def radiative(i: int, j: int) -> float:
         return sigma * ((t(j) + tabs) ** 4 - (t(i) + tabs) ** 4)

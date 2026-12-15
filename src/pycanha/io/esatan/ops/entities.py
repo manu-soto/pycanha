@@ -10,6 +10,8 @@
   ``GL(1, 2, 1)``;
 * node identifiers ``D12``: the node's internal number (:mod:`.nodes`), an
   INTEGER;
+* user nodal entities declared to the view (``TMIN12``), whose values the
+  view keeps;
 * user constants (the model's parameters, typed by their value: an ``int`` is
   INTEGER, a ``float`` DOUBLE PRECISION, a ``str`` CHARACTER) and control
   constants (:data:`CONTROL_CONSTANTS`), which live in their own mapping;
@@ -84,6 +86,9 @@ CONTROL_CONSTANTS: dict[str, tuple[FType, int | None]] = {
 
 _NODE_ENTITY_RE = re.compile(r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L)([0-9]+)", re.I)
 _NODE_ID_RE = re.compile(r"D([0-9]+)", re.I)
+_USER_ENTITY_RE = re.compile(r"([A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)([0-9]+)")
+#: Length of a CHARACTER user nodal entity (user manual, user-defined nodal entities).
+USER_ENTITY_LENGTH = 24
 _NOT_HELD = frozenset({"QAI", "QEI", "QSI"})
 _COUPLINGS = {"GL": "conductive_couplings", "GR": "radiative_couplings"}
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
@@ -127,6 +132,28 @@ class NodeEntity(Ref):
         self._set(self.number, float(value) + self.offset)
         if self.written is not None:
             self.written[self.number] = (float(value), float(self._get(self.number)))
+
+
+class UserNodeEntity(Ref):
+    """One user-defined nodal entity of one node, kept by the view."""
+
+    def __init__(self, entity: str, ftype: FType, number: int, values: dict[int, Value]) -> None:
+        self.entity = entity
+        self.ftype = ftype
+        self.length = USER_ENTITY_LENGTH if ftype is FType.CHARACTER else None
+        self.number = number
+        self.values = values
+
+    def describe(self) -> str:
+        return f"{self.entity}{self.number}"
+
+    def get(self) -> Value:
+        if self.number in self.values:
+            return self.values[self.number]
+        return convert("" if self.ftype is FType.CHARACTER else 0, self.ftype, self.length)
+
+    def _store(self, value: Value) -> None:
+        self.values[self.number] = value
 
 
 class Conductor(Ref):
@@ -197,6 +224,13 @@ class ThermalModelView:
     value), which may differ from what the model's parameter holds: a REAL
     store of an untyped ``STATE = 0`` is read and written as INTEGER.
     ``name`` is the model's name (``SUBMOD``); by default the pycanha model's.
+
+    ``user_node_entities`` declares ESATAN's user-defined nodal entities (the
+    ``$USER_NODE_ENTITIES`` of the global file) by name and type (REAL is
+    held as DOUBLE PRECISION; CHARACTER has 24 characters).  The view keeps
+    their values: ``TMIN12`` is entity ``TMIN`` of node 12.  A REAL or INTEGER
+    value starts at zero, as in ESATAN-TMS; a CHARACTER one starts blank (not
+    measured).
     """
 
     def __init__(
@@ -211,9 +245,18 @@ class ThermalModelView:
         deck_temperatures: Mapping[int, float] | None = None,
         types: Mapping[str, FType] | None = None,
         name: str | None = None,
+        user_node_entities: Mapping[str, FType] | None = None,
     ) -> None:
         self.tmm = model.tmm if hasattr(model, "tmm") else model
         self.name = name if name is not None else str(getattr(self.tmm, "name", ""))
+        self._user_entities: dict[str, tuple[str, FType]] = {}
+        self._user_values: dict[str, dict[int, Value]] = {}
+        for declared, ftype in (user_node_entities or {}).items():
+            if ftype not in (FType.DOUBLE, FType.INTEGER, FType.CHARACTER):
+                msg = f"user nodal entity {declared} must be REAL, INTEGER or CHARACTER"
+                raise ValueError(msg)
+            self._user_entities[declared.upper()] = (declared, ftype)
+            self._user_values[declared.upper()] = {}
         self.arrays = dict(arrays or {})
         self._array_names = {name.upper(): name for name in self.arrays}
         self.control: MutableMapping[str, Value] = control if control is not None else {}
@@ -291,15 +334,9 @@ class ThermalModelView:
 
     def lookup(self, name: str) -> Ref | FArray | None:
         """A node entity, a constant or an array called ``name``."""
-        match = _NODE_ENTITY_RE.fullmatch(name)
-        if match is not None:
-            entity, number = match.group(1).upper(), int(match.group(2))
-            if entity == "L":
-                return self._label(number)
-            return self._node_entity(entity, number)
-        identifier = _NODE_ID_RE.fullmatch(name)
-        if identifier is not None:
-            return self._node_id(int(identifier.group(1)))
+        of_node = self._of_node(name)
+        if of_node is not None:
+            return of_node
         key = name.upper()
         if key in CONTROL_CONSTANTS:
             return self._control(key)
@@ -348,6 +385,35 @@ class ThermalModelView:
         return NodeEntity(
             self.tmm.nodes, number, "T", self.temperature_offset, self._deck_temperatures
         )
+
+    def _of_node(self, name: str) -> Ref | None:
+        """A name made of an entity and a node number (``T12``, ``L12``, a user
+        entity, the identifier ``D12``); ``None`` for any other name."""
+        match = _NODE_ENTITY_RE.fullmatch(name)
+        if match is not None:
+            entity, number = match.group(1).upper(), int(match.group(2))
+            if entity == "L":
+                return self._label(number)
+            return self._node_entity(entity, number)
+        identifier = _NODE_ID_RE.fullmatch(name)
+        if identifier is not None:
+            return self._node_id(int(identifier.group(1)))
+        user = _USER_ENTITY_RE.fullmatch(name)
+        if user is not None and user.group(1).upper() in self._user_entities:
+            return self._user_entity(user.group(1).upper(), int(user.group(2)))
+        return None
+
+    def _user_entity(self, key: str, number: int) -> UserNodeEntity:
+        if not self.tmm.nodes.is_node(number):
+            raise OpsRuntimeError(f"node {number} does not exist", code="OPS_UNKNOWN_NODE")
+        declared, ftype = self._user_entities[key]
+        return UserNodeEntity(declared, ftype, number, self._user_values[key])
+
+    def user_entity(self, name: str) -> str | None:
+        """The declared name of user nodal entity ``name`` (any case); ``None``
+        when the view has no such entity."""
+        found = self._user_entities.get(name.strip().upper())
+        return found[0] if found is not None else None
 
     def _node_id(self, number: int) -> Constant:
         internal = internal_number(self._numbers, number)
