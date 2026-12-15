@@ -8,7 +8,8 @@ statements, :mod:`.lexer` cuts each statement into tokens,
 :mod:`.ir` -- and runs them: :class:`Interpreter` executes a block with the
 Fortran 77 rules of :mod:`.ftypes` against a :class:`~.model.ModelView`
 (:class:`ThermalModelView` for a pycanha model), calling ESATAN's library
-routines through a :class:`Library`.
+routines through a :class:`Library`; their reports and files go to an
+:class:`Output`.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from .expressions import parse_expression
 from .interpreter import Interpreter, OpsStop
 from .lexer import Token, TokenKind, tokenize
 from .library import CallContext, Library, Param, Routine
+from .output import Output
 from .parser import parse_block
 from .routines import default_library
 from .run import OpsRun
@@ -36,6 +38,7 @@ __all__ = [
     "OpsStop",
     "OpsSyntaxError",
     "OpsUnsupportedError",
+    "Output",
     "Param",
     "Routine",
     "ThermalModelView",

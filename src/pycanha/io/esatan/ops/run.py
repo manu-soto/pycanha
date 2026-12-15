@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from .entities import ThermalModelView
     from .ftypes import Value
     from .library import CallContext
+    from .output import Output
     from .storage import CName, FArray, Ref
 
 __all__ = ["OpsRun"]
@@ -111,6 +112,7 @@ class OpsRun:
     point iteration when the core's Crank-Nicolson offers it, and otherwise
     the direct solve; ``"direct"`` always the direct solve.  With the direct
     solve, ``forward_step`` starts the iterations from ESATAN's forward step.
+    ``output`` is where the blocks' reports and files go (:mod:`.output`).
     """
 
     def __init__(
@@ -126,6 +128,7 @@ class OpsRun:
         trace: list[tuple[str, int, int]] | None = None,
         forward_step: bool = True,
         iteration: str = "esatan",
+        output: Output | None = None,
     ) -> None:
         if iteration not in _ITERATIONS:
             msg = f"iteration must be one of {sorted(_ITERATIONS)}, not {iteration!r}"
@@ -146,7 +149,7 @@ class OpsRun:
         for name in _TRANSIENT_SOLVERS:
             library.register(Routine(name, (), _not_yet(name)), replace=True)
         self.interpreter = Interpreter(
-            view, library=library, diagnostics=diagnostics, genmor=genmor
+            view, library=library, diagnostics=diagnostics, genmor=genmor, output=output
         )
 
     def run(self) -> None:
