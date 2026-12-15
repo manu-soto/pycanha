@@ -38,6 +38,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from pycanha.io.diagnostics import Diagnostic
+    from pycanha.io.esatan.submodels import Flattened
+    from pycanha.io.esatan.submodels import Numbering as SubmodelNumbering
     from pycanha.thermalmodel import ThermalModel
 
 _ANALYSIS_GROUP: Final[str] = "AnalysisSet1"
@@ -396,7 +398,7 @@ class ESATANReader:
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
         argument_mismatch: Literal["refuse", "convert"] = "refuse",
         solver: Literal["pycanha", "esatan"] = "pycanha",
-        submodel_numbers: submodels.Numbering = "auto",
+        submodel_numbers: SubmodelNumbering = "auto",
     ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
@@ -415,6 +417,7 @@ class ESATANReader:
             msg = f"solver must be 'pycanha' or 'esatan', not {solver!r}"
             raise ValueError(msg)
         self._solver = solver
+        self._submodel_numbers: SubmodelNumbering = submodel_numbers
         if isinstance(submodel_numbers, str) and submodel_numbers not in (
             "auto",
             "keep",
@@ -425,7 +428,6 @@ class ESATANReader:
                 f"not {submodel_numbers!r}"
             )
             raise ValueError(msg)
-        self._submodel_numbers = submodel_numbers
         self._reset("")
 
     def _reset(self, source: str) -> None:
@@ -524,7 +526,7 @@ class ESATANReader:
         # Whether a straight-line $INITIAL was applied to the model.
         self._initial_applied = False
         # The submodels of the file, joined into the model.
-        self._joined: submodels.Flattened | None = None
+        self._joined: Flattened | None = None
 
     # --------------------------------------------------- public accessors
 

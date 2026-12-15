@@ -439,6 +439,15 @@ def _sections(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def _temperature_unit(options: str) -> str | None:
+    """The unit ``TEMP = unit`` of a ``$MODEL`` line's options names, if any."""
+    for option in _split_top_level(options, ","):
+        match = _TEMP_RE.match(option)
+        if match is not None:
+            return match.group(1).upper()
+    return None
+
+
 def _header_type(header: str) -> str:
     match = _TYPE_HEADER_RE.match(header)
     return match.group(1).upper() if match is not None else ""
@@ -526,11 +535,7 @@ class _Joiner:
                 for alias in model.aliases:
                     self.alias_mangled[model, alias] = _SEPARATOR.join((*model.path, alias))
         self.foreign = {upper for model in self.main.walk() for upper in model.defined}
-        match = next(
-            (m for m in map(_TEMP_RE.match, _split_top_level(self.main.options, ",")) if m), None
-        )
-        if match is not None:
-            self.main_unit = match.group(1).upper()
+        self.main_unit = _temperature_unit(self.main.options) or "C"
 
     def _analyse_model(self, model: _Model) -> None:
         last: dict[str, _Block] = {}
@@ -943,14 +948,14 @@ class _Joiner:
         return ";".join(out) + (";" if out and not out[-1].strip().endswith(";") else "")
 
     def _unit(self, scope: _Model) -> str | None:
-        """The unit a submodel's literal temperatures are in, when not the main model's."""
+        """The unit a submodel's literal temperatures are in, when not the main model's.
+
+        A submodel's own ``TEMP = unit``, or Celsius: ESATAN-TMS does not pass
+        the unit of the model that holds it down to it.
+        """
         if scope is self.main:
             return None
-        unit = self.main_unit
-        for option in _split_top_level(scope.options, ","):
-            match = _TEMP_RE.match(option)
-            if match is not None:
-                unit = match.group(1).upper()
+        unit = _temperature_unit(scope.options) or "C"
         return unit if unit != self.main_unit else None
 
     def _with_unit(self, scope: _Model, number: int, rest: str, unit: str) -> str:

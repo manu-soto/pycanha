@@ -337,6 +337,12 @@ def test_a_submodel_in_another_temperature_unit() -> None:
     sub = _SUB.replace("$MODEL SUB", "$MODEL SUB, TEMP = K").replace("T = 2.0", "T = 280.0")
     flat = flatten(_model(_MAIN_NODES, submodels=sub))
     assert "D12='b',T=280.0[K],C=1.0" in _definitions(flat)
+    # A submodel without TEMP is in Celsius whatever the main model's unit.
+    flat = flatten(
+        _model(_MAIN_NODES, submodels=_SUB).replace("$MODEL TOP", "$MODEL TOP, TEMP = K")
+    )
+    assert "D12='b',T=2.0[C],C=1.0" in _definitions(flat)
+    assert "D1='m',T=3.0,C=1.0" in _definitions(flat)
 
 
 def test_aliases_keep_their_case() -> None:
