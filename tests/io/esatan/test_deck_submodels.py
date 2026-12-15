@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import pycanha as pc
+from pycanha.io.diagnostics import Severity
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan_reader import ESATANReader
 
@@ -425,7 +426,8 @@ def test_a_model_of_submodels_reads_as_its_one_model_equivalent(tmp_path: Path) 
     assert reader.submodel_nodes["BOX:4"] == 1
     assert reader.supernodes == {1: ("PANEL:3", "BOX:4")}
     assert reader.submodel_names["BOX:QP"] == "BOX__QP"
-    assert reader.diagnostics.codes() <= {"DECK_SUBMODELS_JOINED", "DECK_STEFAN"}
+    assert "DECK_SUBMODELS_JOINED" in reader.diagnostics.codes()
+    assert not [d.code for d in reader.diagnostics if d.severity != Severity.INFO]
 
 
 def test_entities_and_constants_of_submodels_in_expressions(tmp_path: Path) -> None:

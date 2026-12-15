@@ -452,12 +452,13 @@ class TestOperationsBlocks:
 class TestModelHeader:
     _BODY = "$NODES\nD1 = 'a', T = 1.0, C = 1.0;\n"
 
-    def test_second_model_raises(self, reader: ESATANReader, tmp_path: Path) -> None:
+    def test_submodel_after_the_blocks_raises(self, reader: ESATANReader, tmp_path: Path) -> None:
+        # A submodel comes before the blocks of the model that holds it (test_deck_submodels).
         deck = tmp_path / "two.d"
         deck.write_text(
             f"$MODEL MAIN\n{self._BODY}$MODEL SUBA\n{self._BODY}$ENDMODEL SUBA\n$ENDMODEL MAIN\n"
         )
-        with pytest.raises(EsatanParseError, match="more than one \\$MODEL"):
+        with pytest.raises(EsatanParseError, match="SUBA comes after the blocks of MAIN"):
             reader.parse_analysis_file(deck)
 
     @pytest.mark.parametrize(
@@ -474,7 +475,9 @@ class TestModelHeader:
     ) -> None:
         deck = tmp_path / "copy.d"
         deck.write_text(f"$MODEL MAIN\n{copy}$ENDMODEL MAIN\n")
-        with pytest.raises(EsatanParseError, match=f"\\${keyword} defines the model as a copy"):
+        with pytest.raises(
+            EsatanParseError, match=f"\\${keyword} defines the main model as a copy"
+        ):
             reader.parse_analysis_file(deck)
 
     def test_commented_copy_keyword_is_ignored(self, reader: ESATANReader, tmp_path: Path) -> None:
