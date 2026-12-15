@@ -17,6 +17,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.orbit
    pycanha.parameters
    pycanha.solvers
+   pycanha.uq
    pycanha.io
    pycanha.log
 
