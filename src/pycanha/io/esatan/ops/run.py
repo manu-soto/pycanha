@@ -56,6 +56,11 @@ Stefan-Boltzmann constant.  With a pycanha-core whose model sets it
 5.6686E-8) is set there; with an older core, a model with radiative
 conductors whose ``STEFAN`` differs from the solver's CODATA value is refused
 by name.  The other transient solvers are refused by name for now.
+
+The model's native heaters (``HEATER_DEFINE``, :mod:`.heaters`) are evaluated
+by the solver in its own calls; before the ``$VARIABLES1`` calls the run makes
+itself (the first of a solution, the last of a steady state) the run evaluates
+them, as ESATAN does at the top of every ``$VARIABLES1``.
 """
 
 from __future__ import annotations
@@ -174,6 +179,7 @@ class OpsRun:
         self._set("SOLVER", "SSTH")
         self._set("MODULE", "SOLVFM")
         self._set("LOOPCT", 0)
+        self._heaters_now(steady=True, start=True)
         self._block("$VARIABLES1")
         callbacks = self.model.callbacks
         previous = (callbacks.solver_loop, callbacks.active)
@@ -197,11 +203,30 @@ class OpsRun:
             callbacks.solver_loop = previous[0] if previous[0] is not None else _nothing
             callbacks.active = previous[1]
         self._set("LOOPCT", done)
+        self._heaters_now(steady=True, start=False)
         self._block("$VARIABLES1")
         self._set("STEPCT", self._integer("STEPCT") + 1)
         self._block("$VARIABLES2")
         self._outputs()
         self._set("SOLVER", " ")
+
+    def _heaters_now(self, *, steady: bool, start: bool) -> None:
+        """Evaluate the model's native heaters before a ``$VARIABLES1`` run outside the solver.
+
+        ESATAN updates its heaters at the top of every ``$VARIABLES1``; the
+        solver does it in the calls it makes, this the ones the run makes
+        itself: before a solution (``start``) and after a steady one, at
+        ``TIMEM``.
+        """
+        tmm = self.view.tmm
+        heaters = getattr(tmm, "heaters", None)
+        if heaters is None or len(heaters) == 0:
+            return
+        tmm.time = float(self.view.control.get("TIMEM", tmm.time))
+        if start:
+            heaters.begin_solve(tmm, steady)
+        if not (start and steady):  # begin_solve evaluates a steady state's heaters
+            heaters.update(tmm)
 
     def _iteration_settings(self, solver: Any) -> None:
         """``NLOOP`` and ``RELXCA`` of the deck, when it sets them."""
@@ -227,6 +252,7 @@ class OpsRun:
         self._set("TIMEO", start)
         self._set("TIMEN", start + step)
         self._set("TIMEM", start)
+        self._heaters_now(steady=False, start=True)
         self._block("$VARIABLES1")
         self._set("TIMEN", start)
         self._outputs()

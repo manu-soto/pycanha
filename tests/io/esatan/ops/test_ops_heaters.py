@@ -95,11 +95,19 @@ def _status(name: str = "H1") -> str:
     return f"CALL HEATER_STATUS('{name}', CURRENT, HTM, HST, HPW, HNS, HTO, HDC)"
 
 
-def _run_deck(tm: ThermalModel, view: ThermalModelView, initial: str, *execution: str) -> None:
+def _run_deck(
+    tm: ThermalModel,
+    view: ThermalModelView,
+    initial: str,
+    *execution: str,
+    variables1: tuple[str, ...] = (),
+) -> None:
     blocks = {
         "$INITIAL": parse_block(fixed_form(initial), name="$INITIAL"),
         "$EXECUTION": parse_block(fixed_form(*execution), name="$EXECUTION"),
     }
+    if variables1:
+        blocks["$VARIABLES1"] = parse_block(fixed_form(*variables1), name="$VARIABLES1")
     OpsRun(tm, view, blocks, diagnostics=DiagnosticCollector(strict=True)).run()
 
 
@@ -232,6 +240,29 @@ def test_a_proportional_heater_through_slcrnc() -> None:
     # Off until the node cools from 20 deg C into the band, about 46 s.
     assert status.switch_ons == 1
     assert 0.95 < status.duty_cycle < 1.0
+
+
+@pytest.mark.parametrize("solver", ["SOLVFM", "SLCRNC"])
+def test_the_first_variables1_sees_the_evaluated_heater(solver: str) -> None:
+    """ESATAN updates its heaters at the top of every $VARIABLES1, the first of a solution too."""
+    tm, view = _model()
+    tm.tmm.nodes.set_T(1, 2.0 + TABS)  # below the on temperature: on, 40 W
+    tm.tmm.parameters.add_parameter("NCALL", 0)
+    transient = ("TIMEO = 0.0D0", "TIMEND = 10.0D0", "DTIMEI = 10.0D0", "OUTINT = 10.0D0")
+    _run_deck(
+        tm,
+        view,
+        _define(mode_ss="1", frac="1.0D0"),
+        *(transient if solver == "SLCRNC" else ()),
+        "RELXCA = 1.0D-10",
+        "NLOOP = 500",
+        f"CALL {solver}",
+        variables1=("IF (NCALL .EQ. 0) " + _status(), "NCALL = NCALL + 1"),
+    )
+    parameters = tm.tmm.parameters
+    assert parameters.get_parameter("HPW") == 40.0
+    assert parameters.get_parameter("HST") == 1
+    assert parameters.get_parameter("HTM") == pytest.approx(2.0)
 
 
 def test_heater_reset_zeroes_the_totals() -> None:
