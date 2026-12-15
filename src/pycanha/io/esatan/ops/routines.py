@@ -7,7 +7,8 @@ node numbers of :mod:`.nodes`, the conductors by node reference of
 :mod:`.conductors`, the small functions of :mod:`.utilities`, the sink
 temperatures of :mod:`.sink`, the nodal extremes of :mod:`.extremes`, the
 listing reports of :mod:`.reports`, the files of :mod:`.files` and
-:mod:`.tmd`, and the thermostat below.
+:mod:`.tmd`, the thermostatic heaters of :mod:`.heaters`, and the thermostat
+below.
 
 ``THRMST(T, TH, TL, STATE)`` is a thermostat: ``STATE`` becomes 1 when ``T``
 is below ``TL``, 0 when it is above ``TH``, and keeps its value in between;
@@ -24,6 +25,7 @@ from . import (
     files,
     fluxes,
     groups,
+    heaters,
     interpolation,
     nodes,
     reports,
@@ -81,6 +83,7 @@ _ROUTINES = (
     *reports.ROUTINES,
     *files.ROUTINES,
     *tmd.ROUTINES,
+    *heaters.ROUTINES,
     Routine("THRMST", (_D, _D, _D, _I), _thrmst, doc="Thermostat"),
 )
 
