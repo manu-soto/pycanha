@@ -6,7 +6,8 @@
 Readers and writers for the model formats pycanha exchanges with. The geometry
 formats are reached through ``model.gmm.io``, documented below as
 :class:`~pycanha.gmm.io.GeometryIo`. The ESATAN-TMS result and analysis files
-are read by :class:`ESATANReader`.
+are read by :class:`ESATANReader`. pycanha's own results are saved to HDF5 and
+read back by :func:`save_results` and :func:`load_results`.
 
 :doc:`/import_export/index` describes what each format carries and what a
 conversion costs.
@@ -28,6 +29,17 @@ Results and analysis files
 .. autoclass:: ESATANReader
    :members:
    :exclude-members: __dict__, __weakref__, __module__
+
+pycanha results (HDF5)
+----------------------
+
+.. currentmodule:: pycanha.io
+
+.. autofunction:: save_results
+
+.. autofunction:: load_results
+
+The file layout is described in :doc:`/import_export/results_hdf5`.
 
 Reports
 -------

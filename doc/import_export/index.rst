@@ -3,7 +3,9 @@ Import / export
 
 pycanha reads and writes the model formats used by the tools it has to exchange
 data with. Geometry goes through ``model.gmm.io``, results and analysis source
-through the reader on :class:`~pycanha.ThermalModel`.
+through the reader on :class:`~pycanha.ThermalModel`. Its own results are saved
+to HDF5 and read back by :meth:`~pycanha.ThermalModel.save_results` and
+:meth:`~pycanha.ThermalModel.load_results`.
 
 .. list-table::
    :header-rows: 1
@@ -34,6 +36,11 @@ through the reader on :class:`~pycanha.ThermalModel`.
      - yes
      - GMM, node numbers
      - :doc:`steptas_geometry`
+   * - pycanha results ``.h5``
+     - yes
+     - yes
+     - Results: data models, node temperatures
+     - :doc:`results_hdf5`
 
 .. important::
 
@@ -142,3 +149,4 @@ code works for both. See :doc:`/user_guide/conduction`.
    esatan_geometry
    esatan_results
    steptas_geometry
+   results_hdf5

@@ -1,0 +1,419 @@
+"""Save the results of a run to an HDF5 file and read them back.
+
+A run leaves its results in two places. A transient solver writes a
+``DataModel`` into ``tmm.thermal_data.models``, named after the solver unless
+told otherwise; a TMD file read with ``read_tmd_transient`` lands there too. A
+steady-state solver writes nothing there: its result is the temperature it
+leaves on every node.
+
+:func:`save_results` writes both to one HDF5 file, and :func:`load_results`
+puts them back into a model. The file is plain HDF5, so it can also be read
+without pycanha::
+
+    /                         format = "pycanha-results", format_version = 1,
+                              model_name, pycanha_version, pycanha_core_version
+    /state/node_numbers       (n,)            int64
+    /state/T                  (n,)            float64, K
+    /models/<name>/node_numbers                   (n,)               int64
+    /models/<name>                stefan_boltzmann (when the core has one)
+    /models/<name>/<attr>/times                   (steps,)           float64, s
+    /models/<name>/<attr>/values  T, C, QS ...    (steps, n)         kind = "dense"
+    /models/<name>/<attr>/values  JAC             (steps, rows, cols) kind = "matrix"
+    /models/<name>/<attr>/indptr, indices, data   KL, KR             kind = "sparse"
+
+``<attr>`` is the :class:`~pycanha.tmm.DataModelAttribute` name. Each column of
+a dense series is the node at the same position of ``node_numbers``. The
+coupling histories are CSR matrices of ``shape`` (an attribute of their group)
+that share one sparsity pattern, so ``indptr`` and ``indices`` are stored once
+and ``data`` holds one row of values per step.
+"""
+
+# pyright: reportMissingTypeStubs=false
+
+from __future__ import annotations
+
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+import h5py
+import numpy as np
+import pycanha_core as pcc
+from scipy.sparse import csr_matrix
+
+from pycanha import log
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+FORMAT_NAME: Final[str] = "pycanha-results"
+FORMAT_VERSION: Final[int] = 1
+
+_STATE_GROUP: Final[str] = "state"
+_MODELS_GROUP: Final[str] = "models"
+_DENSE: Final[str] = "dense"
+_SPARSE: Final[str] = "sparse"
+_MATRIX: Final[str] = "matrix"
+
+# The constant flow_radiative applies to a data model's radiative couplings,
+# carried by the data model itself from pycanha-core 0.25 on. Saved when the
+# core has it, so the flows of a loaded run are those of the run; a core without
+# it ignores it on reading.
+_STEFAN_BOLTZMANN: Final[str] = "stefan_boltzmann"
+
+_ATTRIBUTES: Final = pcc.tmm.DataModelAttribute.__members__
+_SPARSE_ATTRIBUTES: Final[frozenset[str]] = frozenset({"KL", "KR"})
+_MATRIX_ATTRIBUTES: Final[frozenset[str]] = frozenset({"JAC"})
+
+
+def save_results(
+    model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel,
+    filepath: str | Path,
+    *,
+    models: Sequence[str] | None = None,
+    state: bool = True,
+    compression: str | int | None = None,
+) -> list[str]:
+    """Write the results held by ``model`` to the HDF5 file ``filepath``.
+
+    Parameters
+    ----------
+    model
+        A :class:`~pycanha.ThermalModel` or its TMM.
+    filepath
+        The file to write. An existing file is replaced.
+    models
+        Names of the data models in ``tmm.thermal_data.models`` to write. All
+        of them by default; an empty sequence writes none.
+    state
+        Also write the temperature of every node: the result of a
+        steady-state run, or the last step of a transient one.
+    compression
+        HDF5 filter for the result arrays, as h5py takes it (``"gzip"``,
+        ``"lzf"`` or a gzip level 0-9). Uncompressed by default.
+
+    Returns
+    -------
+    list[str]
+        The names of the data models written.
+
+    Raises
+    ------
+    KeyError
+        If a name in ``models`` is not a data model of ``model``.
+    ValueError
+        If a data model name cannot be an HDF5 group name (empty, ``"."`` or
+        containing ``"/"``).
+    """
+    tmm = _tmm_of(model)
+    store = tmm.thermal_data.models
+    names = list(store.model_names) if models is None else list(dict.fromkeys(models))
+
+    missing = [name for name in names if not store.has_model(name)]
+    if missing:
+        msg = f"No data model named {missing} in the model; it has {list(store.model_names)}"
+        raise KeyError(msg)
+    for name in names:
+        _check_group_name(name)
+
+    with h5py.File(Path(filepath), "w") as handle:
+        handle.attrs["format"] = FORMAT_NAME
+        handle.attrs["format_version"] = FORMAT_VERSION
+        handle.attrs["model_name"] = tmm.name
+        handle.attrs["pycanha_version"] = _package_version("pycanha")
+        handle.attrs["pycanha_core_version"] = _package_version("pycanha-core")
+
+        if state:
+            _write_state(handle.create_group(_STATE_GROUP), tmm.nodes)
+
+        models_group = handle.create_group(_MODELS_GROUP)
+        for name in names:
+            _write_data_model(
+                models_group.create_group(name), name, store.get_model(name), compression
+            )
+
+    return names
+
+
+def load_results(
+    model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel,
+    filepath: str | Path,
+    *,
+    models: Sequence[str] | None = None,
+    state: bool = True,
+    overwrite: bool = False,
+) -> list[str]:
+    """Read a file written by :func:`save_results` into ``model``.
+
+    Each data model of the file is added to ``tmm.thermal_data.models`` under
+    its own name. The model does not have to hold the same nodes as the one
+    that was saved: a data model carries its own node numbers.
+
+    The names, the node numbers and the file are checked before anything is
+    changed, so any of the errors below leaves ``model`` as it was.
+
+    Parameters
+    ----------
+    model
+        A :class:`~pycanha.ThermalModel` or its TMM.
+    filepath
+        A file written by :func:`save_results`.
+    models
+        Names of the data models to read. All of them by default; an empty
+        sequence reads none.
+    state
+        Set the temperature of every node saved in the file, when the file has
+        them. Every one of those nodes has to exist in ``model``.
+    overwrite
+        Replace a data model of the same name already in ``model``. Without
+        it, a name clash is an error.
+
+    Returns
+    -------
+    list[str]
+        The names of the data models read.
+
+    Raises
+    ------
+    KeyError
+        If a name in ``models`` is not in the file.
+    ValueError
+        If the file is not a pycanha results file, or is of a newer format
+        version; if a data model name is already taken and ``overwrite`` is
+        false; or if ``state`` is true and a saved node is not in ``model``.
+    """
+    tmm = _tmm_of(model)
+    store = tmm.thermal_data.models
+
+    with h5py.File(Path(filepath), "r") as handle:
+        _check_format(handle, filepath)
+
+        models_group: Any = handle[_MODELS_GROUP]
+        available = list(models_group.keys())
+        names = available if models is None else list(dict.fromkeys(models))
+
+        missing = [name for name in names if name not in available]
+        if missing:
+            msg = f"No data model named {missing} in {filepath!s}; it has {available}"
+            raise KeyError(msg)
+        if not overwrite:
+            taken = [name for name in names if store.has_model(name)]
+            if taken:
+                msg = (
+                    f"The model already has data models named {taken}; "
+                    "pass overwrite=True to replace them"
+                )
+                raise ValueError(msg)
+        for name in names:
+            _check_data_model_group(models_group[name], name)
+
+        state_group: Any = handle[_STATE_GROUP] if state and _STATE_GROUP in handle else None
+        if state_group is not None:
+            node_numbers = np.asarray(state_group["node_numbers"], dtype=np.int64)
+            absent = [int(number) for number in node_numbers if not tmm.nodes.is_node(int(number))]
+            if absent:
+                msg = (
+                    f"Nodes {absent} of the saved state are not in the model; "
+                    "pass state=False to read the data models alone"
+                )
+                raise ValueError(msg)
+
+        started: list[str] = []
+        try:
+            for name in names:
+                started.append(name)
+                _read_data_model(models_group[name], store.add_model(name, pcc.tmm.DataModel()))
+        except Exception:
+            # A file that passes the checks above but cannot be read to the end
+            # (truncated, or edited by hand) must not leave half a data model
+            # behind. One it was replacing under ``overwrite`` is gone already.
+            for name in started:
+                store.remove_model(name)
+            raise
+
+        if state_group is not None:
+            _read_state(state_group, tmm.nodes)
+
+    return names
+
+
+# --------------------------------------------------------------------- writing
+
+
+def _write_state(group: Any, nodes: pcc.tmm.Nodes) -> None:
+    node_numbers = np.array(
+        [nodes.get_node_num_from_idx(index) for index in range(nodes.num_nodes)],
+        dtype=np.int64,
+    )
+    temperatures = np.array([nodes.get_T(int(number)) for number in node_numbers], dtype=float)
+    group.create_dataset("node_numbers", data=node_numbers)
+    group.create_dataset("T", data=temperatures)
+
+
+def _write_data_model(
+    group: Any, name: str, data_model: pcc.tmm.DataModel, compression: str | int | None
+) -> None:
+    group.create_dataset("node_numbers", data=np.asarray(data_model.node_numbers, dtype=np.int64))
+    stefan_boltzmann = getattr(data_model, _STEFAN_BOLTZMANN, None)
+    if stefan_boltzmann is not None:
+        group.attrs[_STEFAN_BOLTZMANN] = float(stefan_boltzmann)
+
+    for attribute in data_model.populated_attributes:
+        attribute_group = group.create_group(attribute.name)
+        if attribute.name in _SPARSE_ATTRIBUTES:
+            _write_sparse(attribute_group, data_model.get_sparse_attribute(attribute), compression)
+        elif attribute.name in _MATRIX_ATTRIBUTES:
+            _write_matrix(attribute_group, data_model.get_matrix_attribute(attribute), compression)
+        else:
+            _write_dense(attribute_group, data_model.get_dense_attribute(attribute), compression)
+
+    if data_model.constants.num_timesteps > 0:
+        log.warning(
+            f"Data model {name!r}: its ESATAN named constants are not written to the results file"
+        )
+
+
+def _write_dense(
+    group: Any, series: pcc.tmm.DenseTimeSeries, compression: str | int | None
+) -> None:
+    group.attrs["kind"] = _DENSE
+    group.create_dataset("times", data=np.asarray(series.times))
+    group.create_dataset("values", data=np.asarray(series.values), compression=compression)
+
+
+def _write_sparse(
+    group: Any, series: pcc.tmm.SparseTimeSeries, compression: str | int | None
+) -> None:
+    first = csr_matrix(series.at(0))
+    data = np.empty((series.num_timesteps, first.nnz), dtype=np.float64)
+    for step in range(series.num_timesteps):
+        data[step] = csr_matrix(series.at(step)).data
+
+    group.attrs["kind"] = _SPARSE
+    group.attrs["shape"] = np.array([series.rows, series.cols], dtype=np.int64)
+    group.create_dataset("times", data=np.asarray(series.times))
+    group.create_dataset("indptr", data=np.asarray(first.indptr, dtype=np.int64))
+    group.create_dataset("indices", data=np.asarray(first.indices, dtype=np.int64))
+    group.create_dataset("data", data=data, compression=compression)
+
+
+def _write_matrix(
+    group: Any, series: pcc.tmm.DenseMatrixTimeSeries, compression: str | int | None
+) -> None:
+    values = np.empty((series.num_timesteps, series.rows, series.cols), dtype=np.float64)
+    for step in range(series.num_timesteps):
+        values[step] = series.at(step)
+
+    group.attrs["kind"] = _MATRIX
+    group.create_dataset("times", data=np.asarray(series.times))
+    group.create_dataset("values", data=values, compression=compression)
+
+
+# --------------------------------------------------------------------- reading
+
+
+def _read_state(group: Any, nodes: pcc.tmm.Nodes) -> None:
+    node_numbers = np.asarray(group["node_numbers"], dtype=np.int64)
+    temperatures = np.asarray(group["T"], dtype=np.float64)
+    for number, temperature in zip(node_numbers, temperatures, strict=True):
+        nodes.set_T(int(number), float(temperature))
+
+
+def _read_data_model(group: Any, data_model: pcc.tmm.DataModel) -> None:
+    data_model.node_numbers = [int(number) for number in group["node_numbers"]]
+    if _STEFAN_BOLTZMANN in group.attrs and hasattr(data_model, _STEFAN_BOLTZMANN):
+        setattr(data_model, _STEFAN_BOLTZMANN, float(group.attrs[_STEFAN_BOLTZMANN]))
+
+    for attribute_name in _attribute_names(group):
+        attribute_group = group[attribute_name]
+        attribute = _ATTRIBUTES[attribute_name]
+        if attribute_name in _SPARSE_ATTRIBUTES:
+            _read_sparse(attribute_group, data_model.get_sparse_attribute(attribute))
+        elif attribute_name in _MATRIX_ATTRIBUTES:
+            _read_matrix(attribute_group, data_model.get_matrix_attribute(attribute))
+        else:
+            _read_dense(attribute_group, data_model.get_dense_attribute(attribute))
+
+
+def _read_dense(group: Any, series: pcc.tmm.DenseTimeSeries) -> None:
+    values_dataset = group["values"]
+    series.resize(*values_dataset.shape)
+    # Straight into the series' own buffers: a result can be large, and a
+    # temporary array would double the memory it takes to read it.
+    group["times"].read_direct(series.times)
+    values_dataset.read_direct(series.values)
+
+
+def _read_sparse(group: Any, series: pcc.tmm.SparseTimeSeries) -> None:
+    times = np.asarray(group["times"], dtype=np.float64)
+    shape = tuple(int(size) for size in group.attrs["shape"])
+    indptr = np.asarray(group["indptr"])
+    indices = np.asarray(group["indices"])
+    data_dataset = group["data"]
+
+    series.reserve(times.size)
+    for step, time in enumerate(times):
+        values = np.asarray(data_dataset[step], dtype=np.float64)
+        series.push_back(float(time), csr_matrix((values, indices, indptr), shape=shape))
+
+
+def _read_matrix(group: Any, series: pcc.tmm.DenseMatrixTimeSeries) -> None:
+    times = np.asarray(group["times"], dtype=np.float64)
+    values_dataset = group["values"]
+
+    series.reserve(times.size)
+    for step, time in enumerate(times):
+        series.push_back(float(time), np.asarray(values_dataset[step], dtype=np.float64))
+
+
+# ---------------------------------------------------------------------- checks
+
+
+def _tmm_of(
+    model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel,
+) -> pcc.tmm.ThermalMathematicalModel:
+    if isinstance(model, pcc.tmm.ThermalModel):
+        return model.tmm
+    return model
+
+
+def _check_group_name(name: str) -> None:
+    if not name or name == "." or "/" in name:
+        msg = f"Data model name {name!r} cannot be written: it must be non-empty, not '.', no '/'"
+        raise ValueError(msg)
+
+
+def _check_format(handle: Any, filepath: str | Path) -> None:
+    file_format = handle.attrs.get("format")
+    if file_format != FORMAT_NAME or _MODELS_GROUP not in handle:
+        msg = f"{filepath!s} is not a pycanha results file"
+        raise ValueError(msg)
+    file_version = int(handle.attrs.get("format_version", 0))
+    if file_version > FORMAT_VERSION:
+        msg = (
+            f"{filepath!s} is format version {file_version}; this pycanha reads up to "
+            f"{FORMAT_VERSION}"
+        )
+        raise ValueError(msg)
+
+
+def _check_data_model_group(group: Any, name: str) -> None:
+    unknown = [
+        attribute_name
+        for attribute_name in _attribute_names(group)
+        if attribute_name not in _ATTRIBUTES
+    ]
+    if unknown:
+        msg = f"Data model {name!r} has attributes this pycanha does not know: {unknown}"
+        raise ValueError(msg)
+
+
+def _attribute_names(group: Any) -> list[str]:
+    return [key for key in group if isinstance(group[key], h5py.Group)]
+
+
+def _package_version(distribution: str) -> str:
+    try:
+        return version(distribution)
+    except PackageNotFoundError:
+        return "unknown"

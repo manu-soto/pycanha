@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import pycanha_core as pcc
 
 from pycanha.gmm import GeometryModel
+from pycanha.io.results import load_results, save_results
 from pycanha.tmm.thermalmathematicalmodel import ThermalMathematicalModel
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
 
 
 class ThermalModel(pcc.tmm.ThermalModel):
@@ -89,3 +94,35 @@ class ThermalModel(pcc.tmm.ThermalModel):
     ) -> Self:
         model = cls(name=name)
         return model.load_tmd(filepath, engine=engine, verbose=verbose)
+
+    def save_results(
+        self,
+        filepath: str | Path,
+        *,
+        models: Sequence[str] | None = None,
+        state: bool = True,
+        compression: str | int | None = None,
+    ) -> list[str]:
+        """Write the results of this model to an HDF5 file.
+
+        The data models in ``tmm.thermal_data.models`` (what the transient
+        solvers wrote) and the temperature of every node (the result of a
+        steady-state run). Returns the names of the data models written. See
+        :func:`pycanha.io.save_results`.
+        """
+        return save_results(self, filepath, models=models, state=state, compression=compression)
+
+    def load_results(
+        self,
+        filepath: str | Path,
+        *,
+        models: Sequence[str] | None = None,
+        state: bool = True,
+        overwrite: bool = False,
+    ) -> list[str]:
+        """Read results written by :meth:`save_results` back into this model.
+
+        Returns the names of the data models read. See
+        :func:`pycanha.io.load_results`.
+        """
+        return load_results(self, filepath, models=models, state=state, overwrite=overwrite)
