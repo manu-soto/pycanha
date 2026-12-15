@@ -248,6 +248,7 @@ def test_the_first_variables1_sees_the_evaluated_heater(solver: str) -> None:
     tm, view = _model()
     tm.tmm.nodes.set_T(1, 2.0 + TABS)  # below the on temperature: on, 40 W
     tm.tmm.parameters.add_parameter("NCALL", 0)
+    view.refresh()
     transient = ("TIMEO = 0.0D0", "TIMEND = 10.0D0", "DTIMEI = 10.0D0", "OUTINT = 10.0D0")
     _run_deck(
         tm,
