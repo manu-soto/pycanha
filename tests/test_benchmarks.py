@@ -34,8 +34,8 @@ SMOKE_NODES = 4**3 + 1
 # Couplings of the 4 x 4 x 4 lattice: 3 * 16 * 3 conductive, 3 * 16 * 2 two cells
 # away, 3 * 4 * 9 face diagonals, 56 outer nodes to space.
 SMOKE_COUPLINGS = 144 + 96 + 108 + 56
-NETWORK_CASES = ("network.build", "network.build_bulk", "network.steady", "network.transient")
-SCENE_CASES = ("scene.build", "scene.vf", "scene.exchange_ir", "scene.solar")
+# 2 d^2 (5 + fins) faces, d = 2 divisions and 1 fin, as the C++ suite counts them.
+SMOKE_FACES = 2 * 2**2 * (5 + 1)
 
 
 def _load(name: str) -> ModuleType:
@@ -187,40 +187,39 @@ def test_no_case_failed(smoke_report: dict[str, Any]) -> None:
     assert failed == {}
 
 
-def test_the_network_cases_ran(smoke_report: dict[str, Any]) -> None:
-    cases = _cases(smoke_report)
-    for name in NETWORK_CASES:
-        case = cases[name]
-        assert case["status"] == "ok", (name, case["note"])
-        assert len(case["times"]) == 1
-        assert case["size"] == SMOKE_NODES
-    assert cases["network.build"]["result"] == SMOKE_COUPLINGS
-    assert cases["network.build_bulk"]["result"] == SMOKE_COUPLINGS
-    for name in ("network.steady", "network.transient"):
-        assert 3.0 < cases[name]["result"] < 2000.0
+def _skip_reason(name: str) -> str | None:
+    """Why the case cannot run here, or None when it must run."""
+    if name == "orbit.loads" and (reason := bench.orbit_missing()) is not None:
+        return str(reason)
+    if not name.startswith("network.") and not rad.is_available():
+        return "no ray-tracing device"
+    return None
 
 
-def test_the_radiative_cases_ran_or_were_skipped_for_a_reason(
-    smoke_report: dict[str, Any],
+@pytest.mark.parametrize("name", [case.name for case in bench.CASES])
+def test_each_case_ran_or_was_skipped_for_its_reason(
+    smoke_report: dict[str, Any], name: str
 ) -> None:
-    cases = _cases(smoke_report)
-    gpu = rad.is_available()
-    for name in SCENE_CASES:
-        case = cases[name]
-        if gpu:
-            assert case["status"] == "ok", (name, case["note"])
-            assert case["size"] > 0
-        else:
-            assert (case["status"], case["note"]) == ("skipped", "no ray-tracing device")
-    orbit = cases["orbit.loads"]
-    reason = bench.orbit_missing()
-    if reason is None and gpu:
-        assert orbit["status"] == "ok", orbit["note"]
-        assert orbit["size"] == 2
-        assert orbit["result"] > 0.0
+    case = _cases(smoke_report)[name]
+    reason = _skip_reason(name)
+    if reason is not None:
+        assert (case["status"], case["note"]) == ("skipped", reason)
+        pytest.skip(f"{name}: {reason}")
+    assert case["status"] == "ok", case["note"]
+    assert len(case["times"]) == 1
+    assert math.isfinite(case["result"])
+    if name.startswith("network."):
+        assert case["size"] == SMOKE_NODES
+    elif name == "orbit.loads":
+        assert case["size"] == 2
     else:
-        assert orbit["status"] == "skipped"
-        assert orbit["note"] == (reason or "no ray-tracing device")
+        assert case["size"] == SMOKE_FACES
+    if name in ("network.build", "network.build_bulk"):
+        assert case["result"] == SMOKE_COUPLINGS
+    elif name in ("network.steady", "network.transient"):
+        assert 3.0 < case["result"] < 2000.0
+    else:
+        assert case["result"] > 0.0
 
 
 # ---------------------------------------------------------------------------- compare.py
