@@ -65,9 +65,17 @@ class TestStripDataComments:
         assert "D1 = 5;" in out
         assert "D2 = 6;" in out
 
+    def test_assignment_and_continuation_in_column_one_are_data(self) -> None:
+        text = "D1 = 'a', T = 1.0,\nC = 2.0\n* K;\nc\t= 3.0;\n"
+        skipped: list[str] = []
+        assert strip_data_comments(text, skipped) == text.rstrip("\n")
+        assert not skipped
+
     def test_fortran_column_one_c(self) -> None:
-        text = "C this is a Fortran comment\nD1 = 5;\n"
-        out = strip_data_comments(text)
+        text = "C this is a Fortran comment\n! another\nC =========\nD1 = 5;\n"
+        skipped: list[str] = []
+        out = strip_data_comments(text, skipped)
+        assert skipped == ["C this is a Fortran comment", "! another", "C ========="]
         assert "Fortran comment" not in out
         assert "D1 = 5;" in out
 

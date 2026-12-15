@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -14,24 +15,31 @@ import numpy as np
 import pycanha_core as pcc
 
 from pycanha import log
+from pycanha.io.esatan import arrays as deck_arrays
+from pycanha.io.esatan import control, fortran, initial
+from pycanha.io.esatan.acd import AcdData, AcdError, acd_path, read_acd
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.expressions import SafeEvalError, safe_arithmetic
+from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
 from pycanha.io.esatan.preprocessor import (
+    STRING_RE,
     esatan_float,
     expand_includes,
+    map_outside_strings,
     sanitise_d_notation,
     strip_data_comments,
 )
 from pycanha.io.esatan.statement_translator import count_statements, translate_block
+from pycanha.io.esatan.units import UNITS, convert_designators, has_designators, to_celsius
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
+    from pycanha.io.diagnostics import Diagnostic
     from pycanha.thermalmodel import ThermalModel
 
-_KELVIN_OFFSET: Final[float] = 273.15
 _ANALYSIS_GROUP: Final[str] = "AnalysisSet1"
 _DATA_GROUP: Final[str] = "DataGroup1"
 _NODE_ATTRIBUTE_INDICES: Final[dict[str, int]] = {
@@ -87,6 +95,7 @@ def _tmd_node_columns(analysis_group: Any) -> dict[str, int]:
 _BLOCK_KEYWORDS: Final[tuple[str, ...]] = (
     "$LOCALS",
     "$NODES",
+    "$ALIAS",
     "$CONDUCTORS",
     "$CONSTANTS",
     "$ARRAYS",
@@ -100,20 +109,74 @@ _BLOCK_KEYWORDS: Final[tuple[str, ...]] = (
 )
 
 _DATA_BLOCKS: Final[frozenset[str]] = frozenset(
-    {"$LOCALS", "$NODES", "$CONDUCTORS", "$CONSTANTS", "$ARRAYS"}
+    {"$LOCALS", "$NODES", "$ALIAS", "$CONDUCTORS", "$CONSTANTS", "$ARRAYS"}
 )
+# Blocks a model may hold several of: $CONSTANTS and $ARRAYS (ESATAN User
+# Manual, data format rules), each read from its own start, and the
+# operations blocks, joined in order.
+_REPEATABLE_BLOCKS: Final[frozenset[str]] = frozenset(
+    {
+        "$CONSTANTS",
+        "$ARRAYS",
+        "$SUBROUTINES",
+        "$INITIAL",
+        "$EXECUTION",
+        "$VARIABLES1",
+        "$VARIABLES2",
+        "$OUTPUTS",
+    }
+)
+# Keywords that open a section inside a block rather than a block.
+_SECTION_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {"$REAL", "$INTEGER", "$CHARACTER", "$TABLE", "$CONTROL", "$TIMESTEP", "$OUTPUT"}
+)
+# An alias definition: ``name = D|F n``.
+_ALIAS_DEF_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*([DF])\s*(\d+)\s*$")
+# A conductor's node pair, in a definition or a reference.
+_CONDUCTOR_PAIR_RE = re.compile(
+    r"\b(GL|GR|GF|GV|GP|M)(\s*\(\s*)([A-Za-z0-9_]+)(\s*,\s*)([A-Za-z0-9_]+)(\s*[,)])"
+)
+# A node entity referenced through an alias: ``T:probe``.
+_ALIAS_ENTITY_RE = re.compile(r"\b([A-Z]{1,3})\s*:\s*([A-Za-z][A-Za-z0-9_]*)\b")
+# The node entities an alias may stand in for.
+_ALIAS_ENTITIES: Final[frozenset[str]] = frozenset({*ESATAN_NODE_ATTRS, "QAI", "QEI", "QSI"})
+# An obsolete block ESATAN-TMS still accepts with a warning.
+_OBSOLETE_BLOCKS: Final[frozenset[str]] = frozenset({"$PARAMETERS"})
+# Keywords of the other inputs of ESATAN-TMS: global and fluid-property files.
+_FOREIGN_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {"$USER_LIBRARY", "$USER_NODE_ENTITIES", "$USER_ELEMENTS", "$FLUID", "$END_FLUID"}
+)
+# A line whose first non-blank character is '$' holds a keyword.
+_ANY_KEYWORD_RE = re.compile(r"^[ \t]*(\$[A-Za-z][A-Za-z0-9_]*)", re.MULTILINE)
+# Options on the $EXECUTION line (``$EXECUTION, DYSTOR = 5000``).
+_LINE_OPTIONS_RE = re.compile(r"\A[ \t]*,([^\n]*)")
 
 _MODEL_RE = re.compile(r"\$MODEL\s+([A-Za-z_][A-Za-z0-9_]*)([^\n]*)")
 _ENDMODEL_RE = re.compile(r"\$ENDMODEL\b[^\n]*")
+# The name an $ENDMODEL line gives (in text with its comments removed).
+_ENDMODEL_NAME_RE = re.compile(r"\$ENDMODEL[ \t]+([A-Za-z_][A-Za-z0-9_]*)")
+# The width of an input line ESATAN-TMS reads.
+_LINE_WIDTH: Final[int] = 255
+# A one-line function definition of a data block: [type*]FUNCTION*name(args) = ...;
+_FUNCTION_DEF_RE = re.compile(
+    r"(?:\b[A-Z][A-Z ]*(?:\*\s*\d+\s*)?\*\s*)?\bFUNCTION\s*\*\s*[A-Za-z]\w*[^=;]*=[^;]*;",
+    re.IGNORECASE,
+)
+# A character string continued on the next line with '//'.
+_STRING_CONTINUATION_RE = re.compile(r"//[ \t]*$|^[ \t]*//", re.MULTILINE)
 # Keywords that make a model a copy of another one (a template, a preprocessed
 # model file, an earlier submodel or a virtual model) instead of defining it.
 _IMPLICIT_MODEL_RE = re.compile(
     r"^\s*\$(ELEMENT|EXTERNAL|REPEAT|VIRTUAL)\b", re.MULTILINE | re.IGNORECASE
 )
 _TYPE_HEADER_RE = re.compile(r"^\s*\$(REAL|INTEGER|CHARACTER|TABLE|CONTROL)\b", re.MULTILINE)
-_DEFINITION_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?);", re.DOTALL)
-# A $CONSTANTS definition, with its optional own type (``CHARACTER*NAME = 'x';``,
-# ESATAN User Manual, $CONSTANTS); a ';' inside a character string is kept.
+# A value that replaces a reference without parentheses: an unsigned number,
+# a name or a character string.
+_PLAIN_VALUE_RE = re.compile(
+    r"(?:\d+\.?\d*|\.\d+)(?:[EeDd][+-]?\d+)?|[A-Za-z_][A-Za-z0-9_]*|'(?:[^']|'')*'"
+)
+# A $CONSTANTS or $LOCALS definition, with its optional own type
+# (``CHARACTER*NAME = 'x';``); a ';' inside a character string is kept.
 _CONSTANT_DEF_RE = re.compile(
     r"(?:\b(REAL|INTEGER|CHARACTER)\s*\*\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
     r"((?:'(?:[^']|'')*'|[^;'])+?)\s*;",
@@ -142,19 +205,73 @@ _POSITIONAL_NODE_ATTRS: Final[tuple[str, ...]] = (
 )
 _GL_RE = re.compile(r"\bGL\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
 _GR_RE = re.compile(r"\bGR\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL)
+# A signed numeric literal, a D exponent allowed.
+_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[EeDd][-+]?\d+)?"
+_NUMBER_RE = re.compile(_NUMBER)
+# Numbers multiplied and divided, ``9.5E-06 * 900.0 * 2700.0``, and its tokens.
+_PRODUCT_RE = re.compile(_NUMBER + r"(?:\s*[*/]\s*" + _NUMBER + r")+")
+_PRODUCT_TOKEN_RE = re.compile(_NUMBER + r"|[*/]")
+# A conductor given by a number, the common case.
+_LITERAL_CONDUCTOR_RE = re.compile(
+    r"(GL|GR)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(" + _NUMBER + r")"
+)
+# A conductor given by a number or by numbers multiplied and divided (what a
+# product of constants becomes once their values are in).
+_NUMERIC_CONDUCTOR_RE = re.compile(
+    r"(GL|GR)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(" + _NUMBER + r"(?:\s*[*/]\s*" + _NUMBER + r")*)"
+)
 _OTHER_COND_RE = re.compile(r"\b(GL|GR|GF|GV|GP|M)\s*\([^)]*\)\s*=", re.IGNORECASE)
+# A statement that is only a call of VFAC.
+_VFAC_ALONE_RE = re.compile(
+    r"^(?![Cc*!](?:\s|$))[ \t]*CALL[ \t]+VFAC[ \t]*(?:\([ \t]*\))?[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_GV_RE = re.compile(r"\bGV\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL | re.IGNORECASE)
 # A geometric node entity in an expression (``A12``, ``EPS3``): the formula
 # engine has no entity for it, but in a deck its value is fixed data.
 _NODE_ATTR_REF_RE = re.compile(r"\b(ALP|EPS|FX|FY|FZ|A)(\d+)\b", re.IGNORECASE)
-_ARRAY_DEF_RE = re.compile(
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.*?);",
-    re.DOTALL,
+# Any entity of a node in an expression (``T12``, ``QI3``), for inactive nodes.
+_INACTIVE_ENTITY_REF_RE = re.compile(
+    r"\b(ALP|EPS|FX|FY|FZ|QA|QE|QI|QS|QR|A|C|T)(\d+)\b", re.IGNORECASE
 )
-_ARRAY_1D_RE = re.compile(
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(\d+)\s*\)\s*=\s*(.*?);",
-    re.DOTALL,
+# A fluid node (ESATAN-TMS fluid loops): F, J, K, R or H and its number.
+_FLUID_NODE_HEAD_RE = re.compile(r"([FJKRH])\s*(\d+)\b", re.IGNORECASE)
+# Incident fluxes: node entities that do not enter the heat balance.
+_INCIDENT_FLUXES: Final[frozenset[str]] = frozenset({"QAI", "QEI", "QSI"})
+# Node entities that do not enter the solution of the network (area, optical
+# properties, position).
+_GEOMETRIC_ENTITIES: Final[frozenset[str]] = frozenset({"A", "ALP", "EPS", "FX", "FY", "FZ"})
+# A call of VFAC, which turns GV conductors into GR ones, outside a comment.
+_VFAC_CALL_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*\bCALL\s+VFAC\b", re.MULTILINE)
+# An assignment to TABS in an operations block (a comment line excluded).
+_OPERATIONS_TABS_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bTABS\s*=", re.MULTILINE)
+# An assignment to STEFAN in an operations block (a comment line excluded).
+_OPERATIONS_STEFAN_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bSTEFAN\s*=", re.MULTILINE)
+# A node temperature read in an expression (``T12``), not part of a longer name.
+_NODE_T_REF_RE = re.compile(r"(?<![A-Za-z0-9_.:])T(\d+)\b")
+# ``TEMP = unit`` on the $MODEL line.
+_TEMP_OPTION_RE = re.compile(r"^TEMP\s*=\s*([A-Za-z])$", re.IGNORECASE)
+# A signed numeric literal and nothing else.
+_SIGNED_LITERAL_RE = re.compile(r"^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?$")
+# The TABS of a $CONTROL section (up to the next keyword).
+_CONTROL_TABS_RE = re.compile(r"^\s*\$CONTROL\b[^$]*?\bTABS\s*=", re.MULTILINE | re.IGNORECASE)
+# A name followed by a parenthesised list without parentheses inside: an
+# array element when the name is an array's (``KVEC(2)``, ``CX(1, N)``).
+_ARRAY_ELEMENT_RE = re.compile(r"(?<![A-Za-z0-9_.])([A-Za-z_]\w*)\s*\(([^()]*)\)")
+# How deep an element may be nested in the index of another one.
+_MAX_ELEMENT_NESTING: Final[int] = 8
+# A STEFAN within this relative difference of pycanha's is the same one.
+_STEFAN_REL_TOL: Final[float] = 1e-9
+# A name of :data:`control.DEFAULTS` read in an expression.
+_CONTROL_REF_RE = re.compile(r"\b(TABS|STEFAN)\b")
+_OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
+    "$SUBROUTINES",
+    "$INITIAL",
+    "$EXECUTION",
+    "$VARIABLES1",
+    "$VARIABLES2",
+    "$OUTPUTS",
 )
-_TABLE_KEYWORD_RE = re.compile(r"^\s*\$TABLE\b", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -196,14 +313,28 @@ class ESATANReader:
 
         reader = ESATANReader(tm)
         reader.parse_constants("$CONSTANTS\\n$REAL\\n  k = 0.5;\\n")
+        reader.parse_nodes("D1 = 'a', T = 20.0; D2 = 'b', T = 30.0;")
         reader.parse_conductors("GL(1,2) = k * 2;", conductor_type="GL")
 
     or in one shot::
 
         reader.parse_analysis_file("model.d")
+
+    What a ``.d`` file expresses and the model does not hold is reported as a
+    :class:`~pycanha.io.diagnostics.Diagnostic` with a stable code, collected
+    on :attr:`diagnostics`.  ``strict=True`` raises
+    :class:`~pycanha.io.esatan.errors.EsatanParseError` on the first one of
+    severity ``unsupported`` or ``error``; ``on_diagnostic`` receives each one
+    as it is produced.
     """
 
-    def __init__(self, tm: ThermalModel | Any) -> None:
+    def __init__(
+        self,
+        tm: ThermalModel | Any,
+        *,
+        strict: bool = False,
+        on_diagnostic: Callable[[Diagnostic], None] | None = None,
+    ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
         self._tm = tm
@@ -211,15 +342,31 @@ class ESATANReader:
             self._tmm: Any = tm.tmm
         else:
             self._tmm = tm
+        self._strict = strict
+        self._on_diagnostic = on_diagnostic
+        self._reset("")
 
+    def _reset(self, source: str) -> None:
+        """Forget what an earlier file left: everything below is per file."""
+        self._diagnostics = DiagnosticCollector(
+            source=source,
+            strict=self._strict,
+            operation="Read ESATAN analysis file",
+            on_diagnostic=self._on_diagnostic,
+        )
         # Block text cache populated by parse_analysis_file.
         self._block_texts: dict[str, str] = {}
+        # The lines between $MODEL and the first block keyword.
+        self._title = ""
         # Locals dict from the most recent parse_locals call.
         self._locals: dict[str, str] = {}
         # Initial node temperatures (recorded as nodes are parsed).
         self._initial_temps: dict[int, float] = {}
-        # Parsed $ARRAYS (currently informational; see intrinsics.py).
+        # Parsed $ARRAYS: as numpy arrays, and as written (for their elements).
         self._arrays: dict[str, np.ndarray] = {}
+        self._array_definitions: dict[str, deck_arrays.DeckArray] = {}
+        # $TABLE arrays of $ARRAYS.
+        self._tables: dict[str, deck_arrays.DeckTable] = {}
         # Non-numeric NODE/CONDUCTOR expressions, attached as formulas only
         # after the whole network is built (entities need their nodes /
         # couplings to exist).
@@ -237,8 +384,61 @@ class ESATANReader:
         # Best-effort Python translation of the imperative blocks, keyed by
         # block keyword (e.g. "$INITIAL"); emitted to <basename>.py on request.
         self._translated_blocks: dict[str, list[str]] = {}
+        # $ALIAS: node names usable wherever a node number is.
+        self._aliases: dict[str, int] = {}
+        # Fluid nodes met in $NODES: not in the model, so neither are the
+        # conductors that reach them.
+        self._fluid_nodes: set[int] = set()
+        # Inactive (X) nodes and the conductors that reach them: outside the
+        # network, as ESATAN-TMS leaves them out of the solution.
+        self._inactive_nodes: dict[int, Any] = {}
+        self._inactive_conductors: list[tuple[str, int, int, float | str]] = []
+        # INTEGER constants folded into a node or conductor expression.
+        self._folded_constants: set[str] = set()
+        # TABS of the model: a temperature is stored as the written one plus
+        # TABS (pycanha works in kelvin). A $CONTROL TABS resets it.
+        self._tabs: float = control.TABS
+        self._tabs_prescanned = False
+        # The D-node temperatures given by an expression: initial values,
+        # computed once the nodes are read (ESATAN-TMS does not re-evaluate them).
+        self._initial_temperature_exprs: list[tuple[int, str]] = []
+        # Unit of the literal temperatures of $NODES ($MODEL ..., TEMP = unit).
+        self._temperature_unit = "C"
+        # Whether a designator in a model with another TABS was reported.
+        self._designator_tabs_reported = False
+        # Whether the $MODEL line announces an analysis case definition file.
+        self._acd_announced = False
+        # $CONTROL constants of $CONSTANTS, by name.
+        self._control: dict[str, float | int | str] = {}
+        # Whether a radiative conductor was read.
+        self._radiative_read = False
+        # Node labels of $NODES: node number -> label.
+        self._node_labels: dict[int, str] = {}
+        # View factors (GV) of a model whose operations call VFAC: node pair, expression.
+        self._view_factors: list[tuple[int, int, str]] = []
+        # Couplings set and not yet written into the model, per kind: pair -> value.
+        self._coupling_buffer: dict[str, dict[tuple[int, int], float]] = {"GL": {}, "GR": {}}
+        # The node numbers of the model while conductors are read.
+        self._known_nodes: set[int] | None = None
+        # The conductors of each pair, in order: the value, None for an expression.
+        self._conductor_parts: dict[tuple[str, int, int], list[float | None]] = {}
+        # How many of a pair's conductors come from the analysis case definition file.
+        self._acd_parts: dict[tuple[str, int, int], int] = {}
+        # Node entities given by a data-block expression: (entity, node).
+        self._formula_targets: set[tuple[str, int]] = set()
+        # Whether a straight-line $INITIAL was applied to the model.
+        self._initial_applied = False
 
     # --------------------------------------------------- public accessors
+
+    @property
+    def diagnostics(self) -> DiagnosticCollector:
+        """What the file expressed that the model does not hold, one coded record each.
+
+        Started afresh by every :meth:`parse_analysis_file`; the block parsers
+        add to it.
+        """
+        return self._diagnostics
 
     @property
     def locals(self) -> dict[str, str]:
@@ -259,6 +459,53 @@ class ESATANReader:
         entries on ``tm.thermal_data.tables``.
         """
         return dict(self._arrays)
+
+    @property
+    def node_labels(self) -> dict[int, str]:
+        """The label of every node of ``$NODES`` that has one, by node number.
+
+        ESATAN-TMS uses labels to name nodes in its outputs and to select
+        them in group strings; the model has no place for them.
+        """
+        return dict(self._node_labels)
+
+    @property
+    def tables(self) -> dict[str, deck_arrays.DeckTable]:
+        """``$TABLE`` arrays keyed by name: their variables and tabulated points."""
+        return dict(self._tables)
+
+    @property
+    def tabs(self) -> float:
+        """The model's ``TABS``: a temperature is stored as the written one plus this.
+
+        273.15 (temperatures written in degC) unless ``$CONSTANTS`` resets it
+        in a ``$CONTROL`` section; 0.0 means the file is written in kelvin.
+        """
+        return self._tabs
+
+    @property
+    def aliases(self) -> dict[str, int]:
+        """Node aliases of the ``$ALIAS`` block: name -> node number."""
+        return dict(self._aliases)
+
+    @property
+    def title(self) -> str:
+        """The title block: the lines between ``$MODEL`` and the first block, comments removed."""
+        return self._title
+
+    @property
+    def inactive_nodes(self) -> dict[int, Any]:
+        """Inactive (``X``) nodes by number, as :class:`pycanha_core.tmm.Node` objects.
+
+        Not in the model's network: ESATAN-TMS leaves them out of the
+        solution, but their entities hold what the file gave them.
+        """
+        return dict(self._inactive_nodes)
+
+    @property
+    def inactive_conductors(self) -> list[tuple[str, int, int, float | str]]:
+        """Conductors that reach an inactive node: ``(kind, n1, n2, value or expression)``."""
+        return list(self._inactive_conductors)
 
     @property
     def block_texts(self) -> dict[str, str]:
@@ -331,7 +578,7 @@ class ESATANReader:
                 )
 
             # Temperatures are stored relative to the file's TAbs.
-            t_abs = float(analysis_group.attrs.get("TAbs", _KELVIN_OFFSET))
+            t_abs = float(analysis_group.attrs.get("TAbs", control.TABS))
             self._add_tmd_nodes(
                 active_node_numbers,
                 active_node_types,
@@ -419,21 +666,34 @@ class ESATANReader:
         emit_python_script: bool = False,
         python_script_path: str | Path | None = None,
         relocate_includes: bool = False,
-    ) -> None:
+        apply_initial: bool = False,
+    ) -> DiagnosticCollector:
         """Parse a complete ESATAN ``.d`` file end-to-end.
 
         The declarative blocks populate the model.  The imperative blocks
         (``$INITIAL``/``$EXECUTION``/``$VARIABLES1``/``$VARIABLES2``/
         ``$SUBROUTINES``) are translated best-effort to Python; pass
         ``emit_python_script=True`` to write them to ``<basename>.py`` next
-        to the source file (or to ``python_script_path`` if given).  The
-        model is never mutated by the imperative blocks.
+        to the source file (or to ``python_script_path`` if given).  By
+        default the model is never mutated by the imperative blocks;
+        ``apply_initial=True`` applies a straight-line ``$INITIAL`` block,
+        which runs once before the solution (see :meth:`apply_initial`).
+
+        Temperatures are stored in kelvin, as the written value plus the
+        model's ``TABS`` (:attr:`tabs`; 273.15 unless ``$CONTROL`` resets it).
+        Readers of earlier versions stored them as written.
 
         An ``$INCLUDE`` that cannot be found raises.  ``relocate_includes=True``
         reads include paths written for another folder from this deck's folder
         (or one above it), with one old -> new folder pair for the whole read.
+
+        Returns the diagnostics of this file (also on :attr:`diagnostics`); one
+        log line sums them up, at the level of the worst, and names the file
+        that lists them all.  What an earlier file left on this reader is
+        forgotten first.
         """
         path = Path(filepath)
+        self._reset(str(path))
         raw = expand_includes(path, relocate_includes=relocate_includes)
         sanitised = sanitise_d_notation(raw)
 
@@ -451,7 +711,12 @@ class ESATANReader:
             raise EsatanParseError(msg)
         # A model copied from elsewhere has no blocks of its own: refused,
         # rather than read as an empty model.
-        implicit = _IMPLICIT_MODEL_RE.search(uncommented)
+        upper = uncommented.upper()
+        implicit = (
+            _IMPLICIT_MODEL_RE.search(uncommented)
+            if any(f"${word}" in upper for word in ("ELEMENT", "EXTERNAL", "REPEAT", "VIRTUAL"))
+            else None
+        )
         if implicit is not None:
             msg = (
                 f"{path.name}: ${implicit.group(1).upper()} defines the model as a copy "
@@ -461,34 +726,38 @@ class ESATANReader:
         model_match = _MODEL_RE.search(sanitised)
         if model_match is not None:
             options = (model_match.group(2) or "").strip().lstrip(",").strip()
+            options = self._read_model_options(model_match.group(1), options)
             if options:
-                log.warning(f"$MODEL {model_match.group(1)}: options {options!r} are not applied")
+                self._diagnostics.warning(
+                    "DECK_MODEL_OPTION",
+                    f"$MODEL {model_match.group(1)}: options {options!r} are not applied",
+                )
             # ThermalModel.name is a read-only property that proxies the owned
             # TMM, so set the name on the TMM (which always has a setter).
             self._tmm.name = model_match.group(1)
+            self._read_envelope(raw, sanitised, uncommented, model_match)
 
         # Strip the $MODEL/$ENDMODEL envelope before splitting blocks.
         body = _ENDMODEL_RE.sub("", _MODEL_RE.sub("", sanitised))
 
-        self._block_texts = self._split_into_blocks(body)
-
-        # Process in fixed order regardless of file order.
-        if "$LOCALS" in self._block_texts:
-            self.parse_locals(self._block_texts["$LOCALS"])
-        if "$CONSTANTS" in self._block_texts:
-            self.parse_constants(self._block_texts["$CONSTANTS"])
-        if "$ARRAYS" in self._block_texts:
-            self.parse_arrays(self._block_texts["$ARRAYS"])
-        if "$NODES" in self._block_texts:
-            self.parse_nodes(self._block_texts["$NODES"])
-        if "$CONDUCTORS" in self._block_texts:
-            self.parse_conductors(self._block_texts["$CONDUCTORS"])
+        parts = self._split_into_blocks(body)
+        self._block_texts = {keyword: "\n".join(texts) for keyword, texts in parts.items()}
+        self._parse_data_blocks(parts)
+        self._check_designator_order(body)
+        if self._acd_announced:
+            self._read_model_acd(path, self._tmm.name)
+        self._apply_vfac()
 
         # Now that every node and coupling exists, attach the formulas that
         # were deferred because their entities reference them.
         self._apply_pending_formulas()
+        if apply_initial and "$INITIAL" in self._block_texts:
+            # As written: a D exponent makes a literal double precision.
+            self.apply_initial(_block_as_written(raw, "$INITIAL"))
+        # After $INITIAL, which may set a control constant.
+        self._report_control_constants()
 
-        # Imperative blocks: translate best-effort to Python (no model change).
+        # Imperative blocks: translate best-effort to Python.
         for block in (
             "$EVENTS",
             "$SUBROUTINES",
@@ -501,6 +770,7 @@ class ESATANReader:
             if block in self._block_texts:
                 method = getattr(self, "parse_" + block.lstrip("$").lower())
                 method(self._block_texts[block])
+        self._check_operations_tabs()
 
         if emit_python_script:
             target = (
@@ -509,44 +779,481 @@ class ESATANReader:
                 else path.with_suffix(".py")
             )
             emit_script(target, path.stem, self._translated_blocks)
+        self._diagnostics.report()
+        return self._diagnostics
 
-    @staticmethod
-    def _split_into_blocks(text: str) -> dict[str, str]:
-        """Split a model body into ``{$BLOCK: text}`` pairs.
+    def _report_control_constants(self) -> None:
+        """Say what becomes of the control constants: none is applied to a solver.
+
+        TABS is applied when the temperatures are read.  The others with a
+        counterpart in pycanha's solvers are on :attr:`solver_settings`; the
+        rest are only stored.  STEFAN, the file's or ESATAN-TMS's default,
+        differs from pycanha's constant: a model with radiative conductors
+        gets a warning with the factor that reproduces the file.
+        """
+        settings = self.solver_settings
+        unmapped = sorted(settings.others)
+        if unmapped:
+            self._diagnostics.warning(
+                "DECK_CONTROL_NOT_APPLIED",
+                f"$CONTROL {', '.join(unmapped)}: no counterpart in pycanha's solvers; stored "
+                "as parameters, not applied",
+            )
+        mapped = sorted(set(self._control) & set(control.CONTROL_NAMES) - {"TABS"})
+        if mapped:
+            self._diagnostics.info(
+                "DECK_SOLVER_SETTINGS",
+                f"$CONTROL {', '.join(mapped)}: on reader.solver_settings, not applied to a solver",
+            )
+        scale = settings.stefan_scale()
+        if self._radiative_read and abs(scale - 1.0) > _STEFAN_REL_TOL:
+            origin = "the file's" if "STEFAN" in self._control else "ESATAN-TMS's default"
+            assigned = [
+                block
+                for block in _OPERATIONS_BLOCKS
+                if _OPERATIONS_STEFAN_RE.search(self._block_texts.get(block, ""))
+                and not (block == "$INITIAL" and self._initial_applied)
+            ]
+            later = (
+                f"; {', '.join(assigned)} assigns another, which is not applied" if assigned else ""
+            )
+            self._diagnostics.warning(
+                "DECK_STEFAN",
+                f"STEFAN = {settings.stefan!r} ({origin}{later}) is not pycanha's "
+                f"Stefan-Boltzmann constant {control.PYCANHA_STEFAN!r}: multiply the radiative "
+                f"conductors by {scale!r} to exchange as the file does "
+                "(reader.solver_settings.stefan_scale())",
+            )
+
+    @property
+    def control_constants(self) -> dict[str, float | int | str]:
+        """The control constants of ``$CONTROL``, by name."""
+        return dict(self._control)
+
+    @property
+    def solver_settings(self) -> control.SolverSettings:
+        """The control constants that have a counterpart in pycanha's solvers.
+
+        Not applied to any solver: see :class:`~pycanha.io.esatan.control.SolverSettings`.
+        """
+        return control.SolverSettings.from_constants(self._control)
+
+    def _read_model_acd(self, deck: Path, model: str) -> None:
+        """Read the analysis case definition file that ``$MODEL ..., ACDFILE`` announces."""
+        acd = acd_path(deck, model)
+        if acd is None:
+            # As ESATAN-TMS reads a skeleton file without data.
+            self._diagnostics.warning(
+                "DECK_ACD_MISSING",
+                f"$MODEL {model}, ACDFILE: {model.upper()}.acd is not beside {deck.name}; "
+                "the radiative conductors and fluxes it would hold are missing",
+            )
+            return
+        self.parse_acd(acd)
+
+    def parse_acd(self, filepath: str | Path) -> None:
+        """Read the static radiative results of an analysis case definition file.
+
+        Its radiative conductors join those of ``$CONDUCTORS``, a conductor of
+        the same pair as a parallel one, and its solar fluxes replace the QS
+        of the nodes, as ESATAN-TMS does; its albedo and planet fluxes replace
+        their QA and QE likewise.
+        Call it after the nodes and conductors are read
+        (:meth:`parse_analysis_file` does, for a ``$MODEL`` line with
+        ``ACDFILE``).  A file that holds anything else -- time-dependent
+        results, deferred arrays, submodels, another layout -- is an error
+        and nothing of it is used.
+        """
+        path = Path(filepath)
+        try:
+            data = read_acd(path)
+        except (AcdError, OSError, KeyError, ValueError) as exc:
+            self._diagnostics.error("DECK_ACD_NOT_READ", f"{path.name}: {exc}; nothing read")
+            return
+        self._apply_acd_fluxes(path.name, data)
+        self._parallel_counts = {}
+        unknown = 0
+        known = set(self._tmm.nodes.node_numbers().tolist())
+        for (n1, n2), value in zip(data.gr_pairs.tolist(), data.gr_values.tolist(), strict=True):
+            if n1 in self._inactive_nodes or n2 in self._inactive_nodes:
+                self._inactive_conductors.append(("GR", n1, n2, value))
+                continue
+            if n1 not in known or n2 not in known:
+                unknown += 1
+                continue
+            self._add_conductor("GR", n1, n2, repr(value), value, from_acd=True)
+        self._flush_couplings()
+        self._report_parallel(path.name)
+        if unknown:
+            self._diagnostics.error(
+                "DECK_ACD_UNKNOWN_NODE",
+                f"{path.name}: {unknown} radiative conductors reach nodes the file does not "
+                "define; not read",
+            )
+        self._diagnostics.info(
+            "DECK_ACD_READ",
+            f"{path.name}: {len(data.gr_values) - unknown} radiative conductors and the "
+            f"fluxes of {len(data.node_numbers)} nodes read",
+        )
+
+    def _apply_acd_fluxes(self, source: str, data: AcdData) -> None:
+        """Set the fluxes of an analysis case definition file, replacing those of ``$NODES``."""
+        nodes = self._tmm.nodes
+        unknown: set[int] = set()
+        for entity, values in data.fluxes.items():
+            attr = ESATAN_NODE_ATTRS[entity]
+            for number, value in zip(data.node_numbers.tolist(), values.tolist(), strict=True):
+                if nodes.is_node(number):
+                    getattr(nodes, "set_" + attr)(number, value)
+                elif number in self._inactive_nodes:
+                    setattr(self._inactive_nodes[number], attr, value)
+                else:
+                    unknown.add(number)
+        # A formula of $NODES for an entity the file sets would overwrite it.
+        listed = set(data.node_numbers.tolist())
+        replaced = [
+            p
+            for p in self._pending_formulas
+            if p.node2 is None and p.kind in data.fluxes and p.node1 in listed
+        ]
+        for pending in replaced:
+            self._pending_formulas.remove(pending)
+            self._diagnostics.info(
+                "DECK_ACD_REPLACES",
+                f"{pending.label} = {pending.expr!r}: replaced by the value of {source}",
+            )
+        if unknown:
+            self._diagnostics.error(
+                "DECK_ACD_UNKNOWN_NODE",
+                f"{source}: fluxes of {len(unknown)} nodes the file does not define; not read",
+            )
+
+    def _read_model_options(self, model: str, options: str) -> str:
+        """Apply the ``$MODEL`` options the reader knows; return the others.
+
+        ``TEMP = unit`` sets the unit of the literal temperatures of ``$NODES``;
+        ``ACDFILE`` announces the analysis case definition file.
+        """
+        rest: list[str] = []
+        for option in (part.strip() for part in options.split(",")):
+            if option.upper() == "ACDFILE":
+                self._acd_announced = True
+                continue
+            temp = _TEMP_OPTION_RE.match(option)
+            if temp is None:
+                if option:
+                    rest.append(option)
+                continue
+            unit = temp.group(1).upper()
+            if unit not in UNITS:
+                self._diagnostics.error(
+                    "DECK_TEMP_UNIT",
+                    f"$MODEL {model}: TEMP = {unit} is not a temperature unit (C, K, F, R); "
+                    "not applied",
+                )
+                continue
+            self._temperature_unit = unit
+        return ", ".join(rest)
+
+    def _convert_designators(
+        self, text: str, temperature_axes: dict[str, tuple[bool, bool]] | None = None
+    ) -> str:
+        """Convert the unit-designated literals of a data block to degrees Celsius."""
+        if not has_designators(text):
+            return text
+        self._report_designator_tabs()
+        errors: list[str] = []
+        text = convert_designators(text, errors, temperature_axes)
+        for error in errors:
+            self._diagnostics.error("DECK_DESIGNATOR_NOT_READ", f"{error}; left as written")
+        return text
+
+    def _report_designator_tabs(self) -> None:
+        """Warn, once, of a designated temperature in a model whose TABS is reset.
+
+        ESATAN-TMS converts it to degrees Celsius all the same, and the
+        model then reads that number in its own unit (300.0[K] is 26.85 K
+        with TABS = 0); the reader does the same.
+        """
+        if self._tabs == control.TABS or self._designator_tabs_reported:
+            return
+        self._designator_tabs_reported = True
+        self._diagnostics.warning(
+            "DECK_DESIGNATOR_WITH_TABS",
+            f"a designated temperature in a model with TABS = {self._tabs!r}: converted to "
+            "degrees Celsius and read in the model's unit, as ESATAN-TMS does",
+        )
+
+    def _check_designator_order(self, body: str) -> None:
+        """Report a TABS reset that follows a unit designator, which ESATAN-TMS refuses."""
+        if self._tabs == control.TABS:
+            return
+        text = _data_block_text(body)
+        reset = _CONTROL_TABS_RE.search(text)
+        if reset is not None and has_designators(text[: reset.start()]):
+            self._diagnostics.error(
+                "DECK_TABS_AFTER_DESIGNATOR",
+                "$CONTROL resets TABS after a unit designator is used, which ESATAN-TMS "
+                "refuses; the designated values are read in degrees Celsius",
+            )
+
+    def _literal_temperature(self, node_num: int, expr: str) -> float | None:
+        """A node's literal temperature in the unit of ``$MODEL ..., TEMP =``, in degC.
+
+        ``None`` without a ``TEMP`` option, or for an expression, which the
+        option does not concern.
+        """
+        if self._temperature_unit == "C":
+            return None
+        clean = sanitise_d_notation(expr).strip()
+        if _SIGNED_LITERAL_RE.match(clean) is None:
+            self._diagnostics.info(
+                "DECK_TEMP_OPTION_EXPRESSION",
+                f"T{node_num} = {clean!r}: TEMP = {self._temperature_unit} concerns literal "
+                "temperatures only; the expression is read in the model's unit",
+            )
+            return None
+        self._report_designator_tabs()
+        return to_celsius(esatan_float(clean.replace(" ", "")), self._temperature_unit)
+
+    def _read_envelope(
+        self, raw: str, sanitised: str, uncommented: str, model: re.Match[str]
+    ) -> None:
+        """The title block, the ``$ENDMODEL`` name and the line widths of the file."""
+        following = _ANY_KEYWORD_RE.search(sanitised, model.end())
+        title = sanitised[model.end() : following.start() if following else len(sanitised)]
+        self._title = strip_data_comments(title).strip()
+        end = _ENDMODEL_NAME_RE.search(uncommented)
+        if end is not None and end.group(1).upper() != model.group(1).upper():
+            self._diagnostics.warning(
+                "DECK_ENDMODEL_NAME",
+                f"$ENDMODEL {end.group(1)} does not name the model, {model.group(1)}",
+            )
+        long_lines = sum(len(line) > _LINE_WIDTH for line in raw.splitlines())
+        if long_lines:
+            self._diagnostics.warning(
+                "DECK_LONG_LINE",
+                f"{long_lines} lines are longer than the {_LINE_WIDTH} characters ESATAN-TMS "
+                "reads; they were read whole",
+            )
+
+    def _strip_comments(self, text: str) -> str:
+        """A data block's ``text`` without its comments; a Fortran comment line is reported."""
+        skipped: list[str] = []
+        text = strip_data_comments(text, skipped)
+        for line in skipped:
+            self._diagnostics.warning(
+                "DECK_COLUMN1_COMMENT",
+                f"{line.strip()[:40]!r}: only '#' starts a comment in an ESATAN-TMS data "
+                "block; the line is skipped as a Fortran comment",
+            )
+        return text
+
+    def _drop_functions(self, text: str) -> str:
+        """``text`` without its one-line FUNCTION definitions, each reported."""
+
+        def drop(match: re.Match[str]) -> str:
+            self._diagnostics.error(
+                "DECK_FUNCTION_NOT_READ",
+                f"{match.group(0).split('=', 1)[0].strip()}: one-line functions are not read; "
+                "an expression that calls it gets no formula",
+            )
+            return ""
+
+        if "FUNCTION" not in text.upper():
+            return text
+        return _FUNCTION_DEF_RE.sub(drop, text)
+
+    def _parse_data_blocks(self, parts: dict[str, list[str]]) -> None:
+        """Parse the data blocks in a fixed order, whatever order the file uses.
+
+        Repeated ``$CONSTANTS`` and ``$ARRAYS`` blocks are read one by one,
+        each from its own start (its own default type).
+        """
+        if "$LOCALS" in parts:
+            self.parse_locals(parts["$LOCALS"][-1])
+        # TABS from whichever $CONSTANTS block sets it, before any is read.
+        for part in parts.get("$CONSTANTS", []):
+            self._read_tabs(_apply_substitutions(part, self._locals))
+        for part in parts.get("$CONSTANTS", []):
+            self.parse_constants(part)
+        for part in parts.get("$ARRAYS", []):
+            self.parse_arrays(part)
+        # $ALIAS before $NODES: the aliases are read wherever a node number is.
+        if "$ALIAS" in parts:
+            self.parse_alias(parts["$ALIAS"][-1])
+        if "$NODES" in parts:
+            self.parse_nodes(parts["$NODES"][-1])
+        if "$CONDUCTORS" in parts:
+            self.parse_conductors(parts["$CONDUCTORS"][-1])
+
+    def _split_into_blocks(self, text: str) -> dict[str, list[str]]:
+        """Split a model body into ``{$BLOCK: [text, ...]}``, one text per occurrence.
 
         Keeps the original text per block so operations blocks can be
-        retained verbatim for later phases.
+        retained verbatim for later phases.  A line whose first non-blank
+        character is ``$`` holds a keyword, as in ESATAN-TMS.  One the reader
+        does not know, or knows but does not read, gets a diagnostic and its
+        text is skipped, rather than read as part of the block before it.
         """
-        # Find all block-keyword positions at line start.
-        block_re = re.compile(
-            r"(?m)^\s*(" + "|".join(re.escape(k) for k in _BLOCK_KEYWORDS) + r")\b"
-        )
-        matches = list(block_re.finditer(text))
-        out: dict[str, str] = {}
-        for i, match in enumerate(matches):
-            keyword = match.group(1)
-            start = match.end()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            block_text = text[start:end]
+        found = [
+            (match.group(1).upper(), match)
+            for match in _ANY_KEYWORD_RE.finditer(text)
+            if match.group(1).upper() not in _SECTION_KEYWORDS
+            and match.group(1).upper() != "$INCLUDE"
+        ]
+        out: dict[str, list[str]] = {}
+        for i, (keyword, match) in enumerate(found):
+            end = found[i + 1][1].start() if i + 1 < len(found) else len(text)
+            block_text = text[match.end() : end]
+            if not self._is_read(keyword, text, match):
+                continue
             if keyword in _DATA_BLOCKS:
-                block_text = strip_data_comments(block_text)
-            out[keyword] = block_text
+                block_text = self._strip_comments(block_text)
+                if "//" in block_text and _STRING_CONTINUATION_RE.search(block_text):
+                    self._diagnostics.warning(
+                        "DECK_STRING_CONTINUATION",
+                        f"{keyword}: a character string continued with '//' is read as "
+                        "written, not joined",
+                    )
+            if keyword == "$EXECUTION":
+                block_text = self._without_line_options(keyword, block_text)
+            if keyword in out and keyword not in _REPEATABLE_BLOCKS:
+                self._diagnostics.error(
+                    "DECK_REPEATED_BLOCK",
+                    f"{keyword} appears more than once, which ESATAN-TMS refuses; the last "
+                    "one is read",
+                )
+            out.setdefault(keyword, []).append(block_text)
+        for keyword, texts in out.items():
+            if len(texts) > 1 and keyword not in _DATA_BLOCKS:
+                self._diagnostics.info(
+                    "DECK_OPERATIONS_JOINED",
+                    f"{keyword} appears {len(texts)} times; the blocks are joined in order",
+                )
+        self._check_block_order([keyword for keyword, _ in found])
         return out
+
+    def _is_read(self, keyword: str, text: str, match: re.Match[str]) -> bool:
+        """Whether the block a keyword opens is read; a diagnostic says why when not."""
+        if keyword in _BLOCK_KEYWORDS:
+            return True
+        line_end = text.find("\n", match.start())
+        line = text[match.start() : line_end if line_end != -1 else len(text)].strip()
+        if keyword in _OBSOLETE_BLOCKS:
+            self._diagnostics.warning(
+                "DECK_OBSOLETE_BLOCK", f"{line!r}: an obsolete block; its content is skipped"
+            )
+        elif keyword in _FOREIGN_KEYWORDS:
+            self._diagnostics.error(
+                "DECK_FOREIGN_KEYWORD",
+                f"{line!r}: a keyword of another ESATAN-TMS input, not of an analysis file; "
+                "its text is skipped",
+            )
+        else:
+            self._diagnostics.error(
+                "DECK_UNKNOWN_KEYWORD", f"{line!r}: unknown keyword; its text is skipped"
+            )
+        return False
+
+    def _check_block_order(self, keywords: list[str]) -> None:
+        """Report a $CONDUCTORS or $ALIAS before $NODES, which ESATAN-TMS refuses."""
+        if "$NODES" not in keywords:
+            return
+        for block in ("$ALIAS", "$CONDUCTORS"):
+            if block in keywords and keywords.index(block) < keywords.index("$NODES"):
+                self._diagnostics.error(
+                    "DECK_BLOCK_ORDER",
+                    f"{block} comes before $NODES, which ESATAN-TMS refuses; both are read",
+                )
+
+    def _without_line_options(self, keyword: str, block_text: str) -> str:
+        """``block_text`` without the options written on its keyword's line.
+
+        ``$EXECUTION, DYSTOR = n`` sizes ESATAN-TMS's dynamic storage, which
+        has no counterpart here; it is reported, not taken for a statement.
+        """
+        match = _LINE_OPTIONS_RE.match(block_text)
+        if match is None:
+            return block_text
+        self._diagnostics.info(
+            "DECK_EXECUTION_OPTION",
+            f"{keyword}: options {match.group(1).strip()!r} have no effect here",
+        )
+        return block_text[match.end() :]
 
     # -------------------------------------------------------- block parsers
 
     def parse_locals(self, text: str) -> dict[str, str]:
-        """Parse a ``$LOCALS`` block; returns and caches the substitution dict."""
-        text = strip_data_comments(text)
-        # Drop any $REAL/$INTEGER/$CHARACTER subheaders.
-        text = _TYPE_HEADER_RE.sub("", text)
-        result: dict[str, str] = {}
-        for match in _DEFINITION_RE.finditer(text):
-            name = match.group(1)
-            value_text = match.group(2).strip()
-            result[name] = value_text
-        self._locals = result
-        return result
+        """Parse a ``$LOCALS`` block; returns and caches the substitution dict.
+
+        As in ESATAN-TMS, each local constant is computed in order, from
+        literals and the locals defined before it, with Fortran's arithmetic
+        (with INTEGER locals ``I1 = 16`` and ``I2 = 19``, ``(I1 + I2) / 2`` is
+        17; literals only are computed in real arithmetic, as in the data
+        blocks), and takes its declared type -- or the type of its value when
+        it has none.  A reference in another
+        block is replaced by the value, so ``2 * L`` with ``L = 1 + 2`` is 6.
+        The dictionary maps each name to the text of its value.
+        """
+        text = self._strip_comments(text)
+        values: dict[str, fortran.Value | str] = {}
+        for type_name, section in self._split_by_type_header(text, default=""):
+            for match in _CONSTANT_DEF_RE.finditer(section):
+                kind = (match.group(1) or type_name).upper()
+                name = match.group(2)
+                value = self._local_value(name, kind, match.group(3).strip(), values)
+                if value is not None:
+                    values[name] = value
+        self._locals = {name: _local_text(value) for name, value in values.items()}
+        return dict(self._locals)
+
+    def _local_value(
+        self, name: str, kind: str, expr: str, known: dict[str, fortran.Value | str]
+    ) -> fortran.Value | str | None:
+        """The value of one local constant, or None (reported)."""
+        if kind == "CHARACTER" or (not kind and expr.startswith("'")):
+            known_string = known.get(expr)
+            string = known_string if isinstance(known_string, str) else _character_literal(expr)
+            if string is None:
+                self._diagnostics.error(
+                    "DECK_LOCAL_NOT_READ",
+                    f"$LOCALS '{name}': {expr!r} is not a character literal; not defined",
+                )
+            return string
+
+        def local(reference: str) -> fortran.Value:
+            value = known.get(reference)
+            if not isinstance(value, fortran.Value):
+                msg = f"{reference} is not a numeric local constant defined before {name}"
+                raise fortran.FortranError(msg)
+            return value
+
+        # A definition may run over several lines.
+        expr = " ".join(expr.split())
+        try:
+            value = fortran.evaluate(expr, local)
+            if not fortran.has_names(expr) and fortran.truncating_literal_division(expr):
+                # Literals only: real arithmetic, as for the data blocks (7 / 2 is 3.5).
+                value = fortran.Value("R8", safe_arithmetic(expr))
+        except (fortran.FortranError, SafeEvalError) as exc:
+            self._diagnostics.error(
+                "DECK_LOCAL_NOT_READ", f"$LOCALS '{name}': {expr!r} cannot be computed ({exc})"
+            )
+            return None
+        wanted = {"INTEGER": "I", "REAL": "R8"}.get(kind, value.kind)
+        if wanted != value.kind:
+            # ESATAN-TMS takes the declared type, with a warning of its own.
+            self._diagnostics.info(
+                "DECK_LOCAL_TYPE_MISMATCH",
+                f"$LOCALS '{name}': {kind} given a value of another type; converted",
+            )
+            value = (
+                fortran.Value("I", int(value.value))
+                if wanted == "I"
+                else fortran.Value("R8", float(value.value))
+            )
+        return value
 
     def parse_constants(
         self,
@@ -554,36 +1261,79 @@ class ESATANReader:
         subs: dict[str, str] | None = None,
     ) -> None:
         """Parse a ``$CONSTANTS`` block into ``tm.parameters``."""
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        text = self._drop_functions(_apply_substitutions(text, substitutions))
 
         # Walk type sections; default to REAL. A definition's own type
         # (``INTEGER*N = 9;``) overrides its section's.
         sections = self._split_by_type_header(text)
         params = self._tmm.parameters
-        for type_name, section_text in sections:
+        for type_name, written in sections:
+            section_text = self._convert_designators(written)
             for match in _CONSTANT_DEF_RE.finditer(section_text):
                 kind = (match.group(1) or type_name).upper()
                 name = match.group(2)
                 expr = match.group(3).strip()
+                if params.contains(name):
+                    self._diagnostics.warning(
+                        "DECK_REPEATED_CONSTANT",
+                        f"$CONSTANTS '{name}': defined again; the first value is kept",
+                    )
+                    continue
                 if kind == "CHARACTER":
                     # Character constants are literal strings only.
                     string = _character_literal(expr)
                     if string is None:
-                        log.warning(
-                            f"$CONSTANTS '{name}': {expr!r} is not a character literal; skipping"
+                        self._diagnostics.error(
+                            "DECK_CONSTANT_NOT_READ",
+                            f"$CONSTANTS '{name}': {expr!r} is not a character literal; skipped",
                         )
                         continue
                     params.add_parameter(name, string)
                     continue
+                if type_name == "CONTROL" and _character_literal(expr) is not None:
+                    # A character control (HEADER, FORMAT...): kept, not applied.
+                    self._control[name] = expr
+                    params.add_parameter(name, _character_literal(expr))
+                    continue
                 value = self._safe_constant_value(name, expr)
                 if value is None:
                     continue
+                if type_name == "CONTROL" and not params.contains(name):
+                    self._control[name] = value
+                    if name.upper() == "TABS":
+                        self._set_tabs(float(value))
                 if kind == "INTEGER":
                     params.add_parameter(name, int(value))
                 else:
                     params.add_parameter(name, float(value))
+
+    def _read_tabs(self, text: str) -> None:
+        """Take a literal TABS from the ``$CONTROL`` sections of a ``$CONSTANTS`` block.
+
+        Run over every block before any is read, so a temperature is read
+        with the model's TABS whichever block sets it.  The first definition
+        counts, as for any constant.
+        """
+        for type_name, section in self._split_by_type_header(strip_data_comments(text)):
+            for match in _CONSTANT_DEF_RE.finditer(section):
+                if type_name != "CONTROL" or match.group(2).upper() != "TABS":
+                    continue
+                try:
+                    tabs = float(fortran.evaluate(match.group(3).strip()).value)
+                except fortran.FortranError:
+                    continue  # Reported when the block is read.
+                if not self._tabs_prescanned:
+                    self._tabs, self._tabs_prescanned = tabs, True
+
+    def _set_tabs(self, tabs: float) -> None:
+        self._tabs = tabs
+        if tabs != control.TABS:
+            self._diagnostics.info(
+                "DECK_TABS",
+                f"$CONTROL TABS = {tabs!r}: temperatures are stored as the written value plus TABS",
+            )
 
     def parse_arrays(
         self,
@@ -592,52 +1342,84 @@ class ESATANReader:
     ) -> None:
         """Parse a ``$ARRAYS`` block.
 
-        Each 2-D array (``Name(cols, rows)``) is stored both as a numpy
-        array on ``self._arrays`` (used for parse-time snapshot intrinsic
-        evaluation) and as a :class:`pycanha_core.tmm.LookupTableVec1D` in
-        ``tm.thermal_data.tables``.  Higher-dim and 1-D arrays are skipped
-        with a log entry.
+        Every array -- of any number of dimensions, REAL, INTEGER or
+        CHARACTER, with or without ``/SIZE = n/`` -- is stored as a numpy array
+        on ``reader.arrays``: ``NAME(i, j)`` is ``arrays[NAME][j-1, i-1]``, an
+        element no value reaches is NaN (REAL), 0 (INTEGER) or ``''``.  Each
+        numeric two-dimensional array with two or more rows of x, y values
+        (``Name(cols, rows)``) is also registered as a
+        :class:`pycanha_core.tmm.LookupTableVec1D` in ``tm.thermal_data.tables``.
+        ``$TABLE`` arrays of one or two independent variables are stored on
+        ``reader.tables``.  What cannot be read -- a ``/DEFERRED/`` array, whose
+        values are in the analysis case definition file, or a table of three
+        variables -- is reported.
         """
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        temperature_axes: dict[str, tuple[bool, bool]] = {}
+        text = self._convert_designators(
+            _apply_substitutions(text, substitutions), temperature_axes
+        )
+        for section_type, section_text in self._split_by_type_header(text, default=""):
+            for definition in _split_top_level(section_text, ";"):
+                if section_type == "TABLE":
+                    self._parse_one_table(definition)
+                else:
+                    self._parse_one_array(definition, section_type or None, temperature_axes)
 
-        if _TABLE_KEYWORD_RE.search(text):
-            log.error(
-                "$TABLE blocks are not supported yet; skipping. "
-                "# TODO: support $TABLE multi-axis arrays."
+    def _parse_one_table(self, definition: str) -> None:
+        try:
+            parsed = deck_arrays.parse_table(definition)
+        except deck_arrays.ArrayDefinitionError as exc:
+            self._diagnostics.error("DECK_ARRAY_NOT_READ", f"$ARRAYS $TABLE: {exc}; skipped")
+            return
+        if isinstance(parsed, str):
+            self._diagnostics.error(
+                "DECK_ARRAY_DEFERRED",
+                f"$ARRAYS: {parsed} is /DEFERRED/: its values are in the analysis case "
+                "definition file; skipped",
             )
+            return
+        self._tables[parsed.name] = parsed
 
-        for match in _ARRAY_DEF_RE.finditer(text):
-            name = match.group(1)
-            cols = int(match.group(2))
-            rows = int(match.group(3))
-            body = match.group(4)
-            try:
-                values = _parse_array_values(body, cols * rows)
-            except ValueError as exc:
-                log.warning(f"$ARRAYS '{name}': could not parse values ({exc}); skipping")
-                continue
-            if cols < 2:
-                log.warning(
-                    f"$ARRAYS '{name}': only 2-D+ arrays are supported in this phase; skipping"
+    def _parse_one_array(
+        self,
+        definition: str,
+        section_type: str | None,
+        temperature_axes: dict[str, tuple[bool, bool]],
+    ) -> None:
+        try:
+            parsed = deck_arrays.parse_definition(definition, section_type)
+        except deck_arrays.ArrayDefinitionError as exc:
+            self._diagnostics.error("DECK_ARRAY_NOT_READ", f"$ARRAYS: {exc}; skipped")
+            return
+        if isinstance(parsed, str):
+            self._diagnostics.error(
+                "DECK_ARRAY_DEFERRED",
+                f"$ARRAYS: {parsed} is /DEFERRED/: its values are in the analysis case "
+                "definition file; skipped",
+            )
+            return
+        array = parsed.as_array()
+        self._arrays[parsed.name] = array
+        self._array_definitions[parsed.name] = parsed
+        if parsed.type != "CHARACTER" and array.ndim == 2 and array.shape[1] >= 2:
+            # A lookup table of the complete x, y rows; two points make a table.
+            rows = array[~np.isnan(array.astype(float)).any(axis=1)]
+            if len(rows) >= 2:
+                self._register_array_table(
+                    parsed.name, rows, temperature_axes.get(parsed.name, (False, False))
                 )
-                continue
-            try:
-                table = np.array(values, dtype=float).reshape((rows, cols))
-            except ValueError as exc:
-                log.warning(f"$ARRAYS '{name}': shape {(rows, cols)} mismatch ({exc}); skipping")
-                continue
-            self._arrays[name] = table
-            self._register_array_table(name, table)
 
-        # 1-D-only arrays: log and ignore (no snapshot use).
-        for match in _ARRAY_1D_RE.finditer(text):
-            name = match.group(1)
-            log.warning(f"$ARRAYS '{name}': 1-D-only arrays are skipped in this phase")
+    def _register_array_table(
+        self, name: str, table: np.ndarray, temperatures: tuple[bool, bool] = (False, False)
+    ) -> None:
+        """Register a 2-D array as a LookupTableVec1D in ThermalData.
 
-    def _register_array_table(self, name: str, table: np.ndarray) -> None:
-        """Register a 2-D array as a LookupTableVec1D in ThermalData."""
+        ``temperatures`` says whether its x and y values are temperatures (a
+        ``[K, .]`` designator): those are in kelvin in the table, as the
+        node temperatures are, while :attr:`arrays` keeps the file's unit.
+        """
         thermal_data = getattr(self._tmm, "thermal_data", None)
         if thermal_data is None:
             return
@@ -645,13 +1427,19 @@ class ESATANReader:
         lookup_cls = getattr(pcc.tmm, "LookupTableVec1D", None)
         if tables_attr is None or lookup_cls is None:
             return
+        x_offset, y_offset = (
+            self._tabs if is_temperature else 0.0 for is_temperature in temperatures
+        )
         try:
-            x = np.ascontiguousarray(table[:, 0], dtype=float)
-            y = np.ascontiguousarray(table[:, 1:], dtype=float)
+            x = np.ascontiguousarray(table[:, 0] + x_offset, dtype=float)
+            y = np.ascontiguousarray(table[:, 1:] + y_offset, dtype=float)
             lookup = lookup_cls(x, y)
             tables_attr.add_table(name, lookup)
         except Exception as exc:
-            log.warning(f"$ARRAYS '{name}': could not register LookupTableVec1D ({exc})")
+            self._diagnostics.warning(
+                "DECK_LOOKUP_TABLE",
+                f"$ARRAYS '{name}': could not register LookupTableVec1D ({exc})",
+            )
 
     def parse_nodes(
         self,
@@ -659,12 +1447,65 @@ class ESATANReader:
         subs: dict[str, str] | None = None,
     ) -> None:
         """Parse a ``$NODES`` block."""
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        text = self._drop_functions(_apply_substitutions(text, substitutions))
+        text = self._resolve_aliases(text)
 
         for definition in _split_top_level(text, ";"):
             self._parse_one_node(definition)
+        self._compute_initial_temperatures()
+
+    def parse_alias(self, text: str, subs: dict[str, str] | None = None) -> dict[str, int]:
+        """Parse an ``$ALIAS`` block: ``name = D|F n;`` definitions.
+
+        An alias stands for its node number in the node pairs of conductors
+        (``GL(5, probe)``) and in node entity references (``T:probe``) of the
+        ``$NODES`` and ``$CONDUCTORS`` blocks.  Returns every alias known so far.
+        """
+        text = self._strip_comments(text)
+        text = _apply_substitutions(text, self._effective_subs(subs))
+        for definition in _split_top_level(text, ";"):
+            match = _ALIAS_DEF_RE.match(definition)
+            if match is None:
+                self._diagnostics.error(
+                    "DECK_ALIAS_NOT_READ", f"$ALIAS: cannot read {definition!r} as 'name = D|F n'"
+                )
+                continue
+            self._aliases[match.group(1)] = int(match.group(3))
+        return dict(self._aliases)
+
+    def _resolve_aliases(self, text: str) -> str:
+        """``text`` with every alias in a node pair or entity reference made a number.
+
+        Character strings (node labels) are left alone.
+        """
+        if not self._aliases:
+            return text
+        aliases = self._aliases
+
+        def pair(match: re.Match[str]) -> str:
+            first, second = match.group(3), match.group(5)
+            return "".join(
+                (
+                    match.group(1),
+                    match.group(2),
+                    str(aliases.get(first, first)),
+                    match.group(4),
+                    str(aliases.get(second, second)),
+                    match.group(6),
+                )
+            )
+
+        def entity(match: re.Match[str]) -> str:
+            name, alias = match.group(1), match.group(2)
+            if alias in aliases and name in _ALIAS_ENTITIES:
+                return f"{name}{aliases[alias]}"
+            return match.group(0)
+
+        return map_outside_strings(
+            text, lambda code: _ALIAS_ENTITY_RE.sub(entity, _CONDUCTOR_PAIR_RE.sub(pair, code))
+        )
 
     def parse_conductors(
         self,
@@ -676,21 +1517,140 @@ class ESATANReader:
 
         ``conductor_type`` filters which conductor kinds to ingest.  Pass a
         single string (``"GL"``, ``"GR"``) or a sequence (``("GL", "GR")``).
-        Conductors of types not listed are silently dropped.
+        A conductor it leaves out gets an info diagnostic.  One the model
+        cannot hold -- GF, GV, M, GP, one to a fluid node, a definition that
+        cannot be read -- gets an error (a GV is only info when no operations
+        block calls VFAC, as it then carries no heat in ESATAN-TMS either).
         """
         if isinstance(conductor_type, str):
             wanted = {conductor_type.upper()}
         else:
             wanted = {ct.upper() for ct in conductor_type}
 
-        text = strip_data_comments(text)
+        text = self._strip_comments(text)
         substitutions = self._effective_subs(subs)
-        text = _apply_substitutions(text, substitutions)
+        text = self._drop_functions(_apply_substitutions(text, substitutions))
+        text = self._convert_designators(self._resolve_aliases(text))
 
         self._parallel_counts = {}
-        for definition in _split_top_level(text, ";"):
-            self._parse_one_conductor(definition, wanted)
-        _log_parallel_conductors("$CONDUCTORS", self._parallel_counts)
+        self._known_nodes = set(self._tmm.nodes.node_numbers().tolist())
+        try:
+            definitions = _split_top_level(text, ";")
+            for definition in self._add_literal_conductors(definitions, wanted):
+                self._parse_one_conductor(definition, wanted)
+        finally:
+            self._known_nodes = None
+            self._flush_couplings()
+        self._report_parallel("$CONDUCTORS")
+
+    def _add_literal_conductors(self, definitions: list[str], wanted: set[str]) -> list[str]:
+        """Add the conductors given by a number together; return the others, in order.
+
+        A conductor is added here when it is a GL or GR the caller wants,
+        given by a number (or by numbers multiplied and divided, which the
+        one-by-one way reads as a number too), between two nodes of the
+        model, and of a pair no other definition of the block (and no earlier
+        one) gives by an expression: then the order of the pair's conductors
+        among the other definitions does not matter.  Its pair gets the sum of
+        its conductors, as one by one, in one insertion per kind.  Everything
+        else -- and its diagnostics, a refusal by the model included -- goes
+        the one-by-one way.
+        """
+        matches = [_NUMERIC_CONDUCTOR_RE.fullmatch(text) for text in definitions]
+        rows = [match.groups() for match in matches if match is not None]
+        known = self._known_nodes
+        if not rows or known is None:
+            return definitions
+        kinds = np.array([row[0] for row in rows])
+        first = np.fromiter(map(int, (row[1] for row in rows)), dtype=np.int64, count=len(rows))
+        second = np.fromiter(map(int, (row[2] for row in rows)), dtype=np.int64, count=len(rows))
+        values = _written_values([row[3] for row in rows])
+        low, high = np.minimum(first, second), np.maximum(first, second)
+        # What has no value (a quotient by zero, NaN here) or what the model
+        # refuses (a pair of one node, a value that is negative or not finite)
+        # goes one by one with its pair: it is then read, and refused in one
+        # record with the block's other refusals, as before.
+        refused = (first == second) | ~np.isfinite(values) | (values < 0.0)
+        read = matches
+        if refused.any():
+            flags = iter(refused.tolist())
+            read = [None if match is not None and next(flags) else match for match in matches]
+
+        nodes = np.fromiter(known, dtype=np.int64, count=len(known))
+        bulk = np.isin(kinds, sorted(wanted)) & np.isin(first, nodes) & np.isin(second, nodes)
+        bulk &= ~refused
+        held = self._pairs_held(definitions, read)
+        if held:
+            bulk &= np.array(
+                [
+                    (k, a, b) not in held
+                    for k, a, b in zip(kinds.tolist(), low.tolist(), high.tolist(), strict=True)
+                ]
+            )
+        self._add_conductor_groups(kinds[bulk], low[bulk], high[bulk], values[bulk])
+
+        added = iter(bulk.tolist())
+        return [
+            text
+            for text, match in zip(definitions, matches, strict=True)
+            if match is None or not next(added)
+        ]
+
+    def _pairs_held(
+        self, definitions: list[str], matches: list[re.Match[str] | None]
+    ) -> set[tuple[str, int, int]]:
+        """The pairs whose conductors go one by one: met before, or one given by an expression."""
+        held = set(self._conductor_sums) | set(self._conductor_formula_idx)
+        for text, match in zip(definitions, matches, strict=True):
+            if match is None:
+                head = _GL_RE.match(text) or _GR_RE.match(text)
+                if head is not None:
+                    n1, n2 = int(head.group(1)), int(head.group(2))
+                    held.add((text[:2], min(n1, n2), max(n1, n2)))
+        return held
+
+    def _add_conductor_groups(
+        self, kinds: np.ndarray, low: np.ndarray, high: np.ndarray, values: np.ndarray
+    ) -> None:
+        """Add conductors of pairs met for the first time: each pair gets their sum."""
+        if values.size == 0:
+            return
+        radiative = kinds == "GR"
+        order = np.lexsort((high, low, radiative))
+        radiative, low, high, values = radiative[order], low[order], high[order], values[order]
+        starts = np.flatnonzero(
+            np.r_[True, (np.diff(low) != 0) | (np.diff(high) != 0) | (np.diff(radiative) != 0)]
+        )
+        counts = np.diff(np.r_[starts, values.size])
+        group_kind = np.where(radiative[starts], "GR", "GL").tolist()
+        group_low, group_high = low[starts].tolist(), high[starts].tolist()
+        keys = list(zip(group_kind, group_low, group_high, strict=True))
+        totals = values[starts] + 0.0
+        # A pair of parallel conductors keeps each, in order (the sort is
+        # stable), and their sum is made in that order, as one by one: numpy's
+        # reduction adds in another order, which can change the last bit. One
+        # of a single conductor is its sum (see _parts).
+        for k in np.flatnonzero(counts > 1).tolist():
+            start = int(starts[k])
+            parts = values[start : start + int(counts[k])].tolist()
+            total = 0.0
+            for part in parts:
+                total += part
+            totals[k] = total
+            self._conductor_parts[keys[k]] = parts
+            self._parallel_counts[keys[k]] = int(counts[k])
+        self._conductor_sums.update(zip(keys, totals.tolist(), strict=True))
+        for kind, mask in (("GL", ~radiative[starts]), ("GR", radiative[starts])):
+            if np.any(mask):
+                if kind == "GR":
+                    self._radiative_read = True
+                self._add_coupling_arrays(kind, low[starts][mask], high[starts][mask], totals[mask])
+
+    def _report_parallel(self, source: str) -> None:
+        """One info record for the parallel conductors ``source`` added."""
+        summary = _parallel_summary(source, self._parallel_counts)
+        if summary:
+            self._diagnostics.info("DECK_PARALLEL_CONDUCTORS", summary)
 
     # ------------------------------------------- stubs for later phases
 
@@ -699,7 +1659,9 @@ class ESATANReader:
         self._block_texts["$EVENTS"] = text
         # The block is kept but nothing is built from it, and the method
         # returns None either way, so this record is the caller's only signal.
-        log.warning("$EVENTS parsing is not implemented yet; the block was stored, not applied")
+        self._diagnostics.warning(
+            "DECK_BLOCK_NOT_APPLIED", "$EVENTS is not implemented yet; stored, not applied"
+        )
 
     def parse_subroutines(self, text: str, subs: dict[str, str] | None = None) -> None:
         _ = subs
@@ -707,7 +1669,223 @@ class ESATANReader:
 
     def parse_initial(self, text: str, subs: dict[str, str] | None = None) -> None:
         _ = subs
+        if self._initial_applied:
+            # Applied already: translated for the script, not reported as lost.
+            self._block_texts["$INITIAL"] = text
+            self._translated_blocks["$INITIAL"] = translate_block("$INITIAL", text)
+            return
         self._translate_operations("$INITIAL", text)
+
+    def apply_initial(self, text: str) -> bool:
+        """Apply a straight-line ``$INITIAL`` block to the model; return whether it was.
+
+        Its assignments -- to node entities (``T12``, ``QI5``), conductors
+        (``GL(1, 2)``, the first of the pair as in ESATAN-TMS; ``GL(1, 2, 2)``
+        the second), user constants and control constants -- are evaluated in
+        order with Fortran's arithmetic, a real literal without a ``D``
+        exponent in single precision, as the solution program compiles them.
+        ``CALL STATST('Nn', 'B')`` / ``'D'`` makes a node boundary or
+        diffusive.  As in ESATAN-TMS, an entity whose data-block value is an
+        expression keeps it (the expression is evaluated again before the
+        solution, and wins); one whose value is a literal takes the
+        assignment.  A user constant changed here reaches the formulas that
+        read it.
+
+        A block holding anything else -- control flow, another call, a label,
+        a name the model does not know -- is not applied at all: a warning
+        names the first statement in the way.  ``text`` is the block as
+        written, with its ``D`` exponents.
+        """
+        try:
+            changes = self._initial_changes(text)
+        except (initial.InitialNotSupportedError, fortran.FortranError) as exc:
+            self._diagnostics.warning(
+                "DECK_INITIAL_NOT_APPLIED", f"$INITIAL not applied to the model: {exc}"
+            )
+            return False
+        for change in changes:
+            change()
+        if changes and list(self._tmm.formulas.formulas):
+            # Changed constants reach the formulas, as before the solution.
+            self._tmm.formulas.apply_formulas()
+        self._initial_applied = True
+        self._diagnostics.info(
+            "DECK_INITIAL_APPLIED",
+            f"$INITIAL applied to the model; statements that change it: {len(changes)}",
+        )
+        return True
+
+    def _initial_changes(self, text: str) -> list[Callable[[], object]]:
+        """The model changes of a straight-line ``$INITIAL``, worked out before any is made.
+
+        Every statement is evaluated against the model as the earlier ones
+        left it (a shadow of the changes), so that a statement in the way
+        raises before the model is touched.  Local constants, aliases and
+        unit designators are read as in the data blocks.
+        """
+        shadow: dict[str, fortran.Value] = {}
+        changes: list[Callable[[], object]] = []
+        text = _apply_substitutions(text, self._locals)
+        text = self._convert_designators(self._resolve_aliases(text))
+
+        def name(identifier: str) -> fortran.Value:
+            return shadow[identifier] if identifier in shadow else self._initial_name(identifier)
+
+        def call(function: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
+            if function in ("GL", "GR"):
+                key = _conductor_key(function, args)
+                return shadow[key] if key in shadow else self._conductor_part(function, args)
+            return self._element_value(function, args)
+
+        for statement in initial.statements(text):
+            parsed = initial.parse_statement(statement)
+            if isinstance(parsed, initial.StatusChange):
+                changes.append(self._status_change(statement, parsed))
+                continue
+            value = fortran.evaluate(parsed.expr, name, call, single_precision=True)
+            target = initial.conductor(parsed.target)
+            if target is not None:
+                indices = (target.node1, target.node2, target.sequence)
+                shadow[
+                    _conductor_key(target.kind, tuple(fortran.Value("I", i) for i in indices))
+                ] = value
+                change = self._initial_conductor_change(statement, target, value)
+            else:
+                shadow[parsed.target] = value
+                change = self._initial_change(statement, parsed.target, value)
+            if change is not None:
+                changes.append(change)
+        return changes
+
+    def _initial_name(self, name: str) -> fortran.Value:
+        """The value of an identifier ``$INITIAL`` reads: a node entity or a constant."""
+        value = self._control.get(name)
+        if isinstance(value, int | float):
+            return fortran.Value("I" if isinstance(value, int) else "R8", value)
+        try:
+            return self._entity_value(name)
+        except fortran.FortranError as exc:
+            raise initial.InitialNotSupportedError(str(exc)) from exc
+
+    def _parts(self, key: tuple[str, int, int]) -> list[float | None]:
+        """The conductors of a pair, in order (None for an expression).
+
+        A pair of one conductor added with others in one insertion keeps no
+        list of its own: its one conductor is its sum.
+        """
+        parts: list[float | None] | None = self._conductor_parts.get(key)
+        if parts is None and key in self._conductor_sums and key not in self._conductor_formula_idx:
+            parts = [self._conductor_sums[key]]
+            self._conductor_parts[key] = parts
+        return parts if parts is not None else []
+
+    def _conductor_part(self, kind: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
+        """The value of one conductor of a pair, the first unless a sequence number says."""
+        if len(args) not in (2, 3) or any(arg.kind != "I" for arg in args):
+            msg = f"{kind}{tuple(a.value for a in args)}: not a conductor"
+            raise initial.InitialNotSupportedError(msg)
+        n1, n2, sequence = (int(a.value) for a in (*args, fortran.Value("I", 1))[:3])
+        parts = self._parts((kind, min(n1, n2), max(n1, n2)))
+        if not 1 <= sequence <= len(parts):
+            msg = f"{kind}({n1},{n2}) has no conductor {sequence}"
+            raise initial.InitialNotSupportedError(msg)
+        part = parts[sequence - 1]
+        if part is None:
+            if len(parts) != 1:
+                msg = f"{kind}({n1},{n2}): a conductor given by an expression beside others"
+                raise initial.InitialNotSupportedError(msg)
+            couplings = self._couplings(kind)
+            return fortran.Value("R8", float(couplings.get_coupling_value(n1, n2)))
+        return fortran.Value("R8", part)
+
+    def _initial_conductor_change(
+        self, statement: str, target: initial.Conductor, value: fortran.Value
+    ) -> Callable[[], object] | None:
+        """The change an assignment to one conductor of a pair makes, not made yet."""
+        key = (target.kind, min(target.node1, target.node2), max(target.node1, target.node2))
+        parts = self._parts(key)
+        if not 1 <= target.sequence <= len(parts):
+            msg = f"{statement!r}: the pair has no conductor {target.sequence}"
+            raise initial.InitialNotSupportedError(msg)
+        if parts[target.sequence - 1] is None:
+            self._diagnostics.info(
+                "DECK_INITIAL_OVERWRITTEN",
+                f"{statement!r}: the conductor's data-block expression is evaluated again "
+                "before the solution and wins, as in ESATAN-TMS",
+            )
+            return None
+        if None in parts:
+            msg = f"{statement!r}: another conductor of the pair is given by an expression"
+            raise initial.InitialNotSupportedError(msg)
+        new_parts = list(parts)
+        new_parts[target.sequence - 1] = float(value)
+        total = float(sum(part for part in new_parts if part is not None))
+
+        def change() -> None:
+            self._conductor_parts[key] = new_parts
+            self._couplings(target.kind).set_coupling_value(target.node1, target.node2, total)
+
+        return change
+
+    def _initial_change(
+        self, statement: str, target: str, value: fortran.Value
+    ) -> Callable[[], object] | None:
+        """The change ``target = value`` makes to the model, not made yet."""
+        entity = _INACTIVE_ENTITY_REF_RE.fullmatch(target)
+        params = self._tmm.parameters
+        if entity is not None and not params.contains(target):
+            attr = ESATAN_NODE_ATTRS[entity.group(1).upper()]
+            node = int(entity.group(2))
+            number = float(value) + (self._tabs if attr == "T" else 0.0)
+            if (entity.group(1).upper(), node) in self._formula_targets:
+                self._diagnostics.info(
+                    "DECK_INITIAL_OVERWRITTEN",
+                    f"{statement!r}: the entity's data-block expression is evaluated again "
+                    "before the solution and wins, as in ESATAN-TMS",
+                )
+                return None
+            if self._tmm.nodes.is_node(node):
+                return partial(getattr(self._tmm.nodes, "set_" + attr), node, number)
+            if node in self._inactive_nodes:
+                return partial(setattr, self._inactive_nodes[node], attr, number)
+            msg = f"{statement!r}: node {node} is not in the model"
+            raise initial.InitialNotSupportedError(msg)
+        if target == "TABS":
+            msg = f"{statement!r}: TABS would give the stored temperatures another meaning"
+            raise initial.InitialNotSupportedError(msg)
+        if target in self._folded_constants:
+            msg = f"{statement!r}: {target} is folded into the expressions that read it"
+            raise initial.InitialNotSupportedError(msg)
+        if target in self._control or target in control.CONTROL_NAMES:
+            number = int(value.value) if value.kind == "I" else float(value)
+
+            def change() -> None:
+                self._control[target] = number
+                if params.contains(target):
+                    # The formulas that read it see the new value too.
+                    params.set_parameter(target, float(number))
+
+            return change
+        if params.contains(target):
+            current = params.get_parameter(target)
+            if isinstance(current, int) and not isinstance(current, bool):
+                # Fortran assignment to an INTEGER truncates.
+                return partial(params.set_parameter, target, int(value.value))
+            if isinstance(current, float):
+                return partial(params.set_parameter, target, float(value))
+        msg = f"{statement!r}: {target} is not a node entity, conductor or constant of the model"
+        raise initial.InitialNotSupportedError(msg)
+
+    def _status_change(self, statement: str, parsed: initial.StatusChange) -> Callable[[], object]:
+        nodes = self._tmm.nodes
+        if not nodes.is_node(parsed.node):
+            msg = f"{statement!r}: node {parsed.node} is not in the model"
+            raise initial.InitialNotSupportedError(msg)
+        node_type = pcc.NodeType.BOUNDARY if parsed.boundary else pcc.NodeType.DIFFUSIVE
+        return partial(nodes.set_type, parsed.node, node_type)
+
+    def _couplings(self, kind: str) -> Any:
+        return self._tmm.conductive_couplings if kind == "GL" else self._tmm.radiative_couplings
 
     def parse_execution(self, text: str, subs: dict[str, str] | None = None) -> None:
         _ = subs
@@ -725,14 +1903,16 @@ class ESATANReader:
         """Keep and translate an operations block; say that it is not applied."""
         self._block_texts[block] = text
         self._translated_blocks[block] = translate_block(block, text)
-        count = count_statements(text)
-        if count:
+        # A call of VFAC is applied when the view factors are read.
+        count = count_statements(text) - len(_VFAC_ALONE_RE.findall(text))
+        if count > 0:
             # The model is built without these statements (loads, boundary
             # temperatures, case switches...), so its results can differ.
             statements = "1 statement" if count == 1 else f"{count} statements"
-            log.warning(
+            self._diagnostics.warning(
+                "DECK_OPERATIONS_NOT_APPLIED",
                 f"{block}: {statements} not applied to the model "
-                "(translated to a Python sketch only)"
+                "(translated to a Python sketch only)",
             )
 
     def parse_outputs(self, text: str, subs: dict[str, str] | None = None) -> None:
@@ -740,57 +1920,230 @@ class ESATANReader:
         self._block_texts["$OUTPUTS"] = text
         # As for $EVENTS: stored, not applied, and nothing in the return value
         # says so.
-        log.warning("$OUTPUTS parsing is not implemented yet; the block was stored, not applied")
+        self._diagnostics.warning(
+            "DECK_BLOCK_NOT_APPLIED", "$OUTPUTS is not implemented yet; stored, not applied"
+        )
 
     # -------------------------------------------------- internal helpers
 
     def _effective_subs(self, subs: dict[str, str] | None) -> dict[str, str]:
         return self._locals if subs is None else subs
 
-    def _safe_constant_value(self, name: str, expr: str) -> float | None:
+    def _safe_constant_value(self, name: str, expr: str) -> float | int | None:
+        """The value of a constant's expression, or None (reported).
+
+        Literals only are folded in real arithmetic, as ESATAN-TMS's
+        preprocessor does; an expression of constants follows Fortran 77,
+        INTEGER constants dividing as integers.
+        """
+        # A definition may run over several lines.
+        expr = " ".join(expr.split())
         try:
             return esatan_float(expr)
         except ValueError:
             pass
-        # Allow simple arithmetic over already-registered parameters.
         try:
-            return safe_arithmetic(expr, parameters=self._parameter_values())
-        except SafeEvalError as exc:
-            log.warning(
+            if fortran.has_names(expr):
+                self._note_literal_division(f"$CONSTANTS '{name}'", expr)
+                return fortran.evaluate(expr, self._constant_value, self._element_value).value
+            return safe_arithmetic(expr)
+        except (SafeEvalError, fortran.FortranError) as exc:
+            self._diagnostics.error(
+                "DECK_CONSTANT_NOT_READ",
                 f"$CONSTANTS '{name}': expression {expr!r} cannot be evaluated as a "
-                f"plain constant ({exc}); skipping"
+                f"plain constant ({exc}); skipped",
             )
             return None
 
-    def _parameter_values(self) -> dict[str, float]:
+    def _constant_value(self, name: str) -> fortran.Value:
+        """A constant as a Fortran value: an INTEGER one is an integer.
+
+        TABS and STEFAN are known with ESATAN-TMS's defaults when the file
+        does not set them.
+        """
         params = self._tmm.parameters
-        # ``data`` exposes the underlying mapping (per pycanha-core API).
+        if not params.contains(name) and name in control.DEFAULTS:
+            return fortran.Value("R8", self._control_value(name))
+        value = params.get_parameter(name) if params.contains(name) else None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            msg = f"{name} is not a numeric constant"
+            raise fortran.FortranError(msg)
+        return fortran.Value("I", value) if isinstance(value, int) else fortran.Value("R8", value)
+
+    def _control_value(self, name: str) -> float:
+        """The value of the control constant ``name`` of :data:`control.DEFAULTS`."""
+        return self._tabs if name == "TABS" else control.DEFAULTS[name]
+
+    def _entity_value(self, name: str) -> fortran.Value:
+        """A constant or a node entity (``T5``, ``QI5``) as a Fortran value.
+
+        A temperature is given in the model's unit, kelvin minus TABS, as the
+        file's expressions read it.
+        """
         try:
-            data = params.data
-        except AttributeError:
-            return {}
-        out: dict[str, float] = {}
-        for key, value in data.items():
-            if isinstance(value, str):  # $CHARACTER constants
-                continue
+            return self._constant_value(name)
+        except fortran.FortranError:
+            pass
+        match = _INACTIVE_ENTITY_REF_RE.fullmatch(name)
+        if match is None:
+            msg = f"{name} is neither a constant nor a node entity"
+            raise fortran.FortranError(msg)
+        attr = ESATAN_NODE_ATTRS[match.group(1).upper()]
+        num = int(match.group(2))
+        nodes = self._tmm.nodes
+        if nodes.is_node(num):
+            value = float(getattr(nodes, "get_" + attr)(num))
+        elif num in self._inactive_nodes:
+            value = float(getattr(self._inactive_nodes[num], attr))
+        else:
+            msg = f"{name}: node {num} is not defined"
+            raise fortran.FortranError(msg)
+        return fortran.Value("R8", value - self._tabs if attr == "T" else value)
+
+    def _compute_initial_temperatures(self) -> None:
+        """Set the D-node temperatures given by an expression, once.
+
+        ESATAN-TMS takes such a temperature as the node's initial value and
+        does not re-evaluate it, unlike the other entities' expressions.
+        """
+        nodes = self._tmm.nodes
+        exprs, self._initial_temperature_exprs = self._initial_temperature_exprs, []
+        for num, expr in exprs:
             try:
-                out[key] = float(value)
-            except (TypeError, ValueError):
+                value = float(fortran.evaluate(expr, self._entity_value).value) + self._tabs
+            except fortran.FortranError as exc:
+                self._diagnostics.error(
+                    "DECK_FORMULA_NOT_BUILT",
+                    f"T{num} = {expr!r}: the initial temperature cannot be computed ({exc}); "
+                    "left at its default",
+                )
                 continue
-        return out
+            if num in self._inactive_nodes:
+                self._inactive_nodes[num].T = value
+            else:
+                nodes.set_T(num, value)
+            self._initial_temps[num] = value
+
+    def _integer_constant(self, name: str) -> int | None:
+        """The value of an INTEGER user constant, or None."""
+        params = self._tmm.parameters
+        value = params.get_parameter(name) if params.contains(name) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _note_literal_division(self, label: str, expr: str) -> None:
+        """Note an integer division of literals beside a name, which truncates here.
+
+        ESATAN-TMS compiles an expression that reads a name, so ``K + 1 / 2``
+        is taken to add 0, as compiled Fortran does; no ESATAN-TMS run has
+        settled it (an info record).
+        """
+        if fortran.truncating_literal_division(expr):
+            self._diagnostics.info(
+                "DECK_LITERAL_INTEGER_DIVISION",
+                f"{label}: {expr!r} divides integer literals beside a name; read with "
+                "Fortran's integer division, as compiled",
+            )
+
+    def _fold_integers(self, label: str, expr: str) -> str:
+        """``expr`` with its integer parts folded, for the core's real-valued formulas.
+
+        ESATAN-TMS computes a data-block expression that reads an INTEGER
+        constant or an element of an INTEGER array with Fortran's integer
+        division; the core's formulas compute in doubles and take no integer
+        parameter, so those parts are folded into their values here (an info
+        diagnostic names the constants).  The elements of the other numeric
+        arrays then enter by value.  An expression of literals only is left to
+        real arithmetic.
+        """
+        if not fortran.has_names(expr):
+            return expr
+        self._note_literal_division(label, expr)
+        folded, names = fortran.fold_integers(expr, self._integer_constant, self._integer_element)
+        if names:
+            self._folded_constants.update(names)
+            self._diagnostics.info(
+                "DECK_INTEGER_FOLDED",
+                f"{label}: the INTEGER constants {sorted(names)} are folded into the "
+                "expression at reading",
+            )
+        return self._inline_array_elements(label, folded)
+
+    def _integer_element(self, name: str, indices: tuple[int, ...]) -> int | None:
+        """The element of an INTEGER array, or None."""
+        array = self._array_definitions.get(name)
+        if array is None or array.type != "INTEGER":
+            return None
+        try:
+            element = array.element(indices)
+        except deck_arrays.ArrayDefinitionError:
+            return None
+        return element if isinstance(element, int) else None
+
+    def _element_value(self, name: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
+        """An array element as a Fortran value, for :func:`fortran.evaluate`."""
+        array = self._array_definitions.get(name)
+        if array is None or array.type == "CHARACTER":
+            msg = f"{name}(...) is not an element of a numeric array"
+            raise fortran.FortranError(msg)
+        if any(arg.kind != "I" for arg in args):
+            msg = f"{name}: an index is not an integer"
+            raise fortran.FortranError(msg)
+        try:
+            element = array.element(tuple(int(arg.value) for arg in args))
+        except deck_arrays.ArrayDefinitionError as exc:
+            raise fortran.FortranError(str(exc)) from exc
+        if element is None or isinstance(element, str):
+            msg = f"{name}{tuple(int(a.value) for a in args)} is undefined"
+            raise fortran.FortranError(msg)
+        return fortran.Value("I" if array.type == "INTEGER" else "R8", element)
+
+    def _inline_array_elements(self, label: str, expr: str) -> str:
+        """``expr`` with every element of a numeric array replaced by its value.
+
+        ``KVEC(2)`` and ``CX(1, 3)`` -- indices made of integers and INTEGER
+        constants -- read the array as written: the operations blocks that
+        could change it are not applied either.  An element out of bounds or
+        undefined is an error diagnostic and is left as written.
+        """
+        if not self._array_definitions:
+            return expr
+
+        def value(match: re.Match[str]) -> str:
+            name = match.group(1)
+            if name not in self._array_definitions:
+                return match.group(0)
+            try:
+                element = fortran.evaluate(
+                    match.group(0), self._constant_value, self._element_value
+                )
+            except fortran.FortranError as exc:
+                self._diagnostics.error(
+                    "DECK_ARRAY_ELEMENT", f"{label}: {match.group(0)}: {exc}; left as written"
+                )
+                return match.group(0)
+            number = float(element.value)
+            return f"({number!r})" if number < 0 else repr(number)
+
+        # Innermost first, so an index may itself be an element.
+        for _ in range(_MAX_ELEMENT_NESTING):
+            replaced = map_outside_strings(expr, lambda s: _ARRAY_ELEMENT_RE.sub(value, s))
+            if replaced == expr:
+                break
+            expr = replaced
+        return expr
 
     @staticmethod
-    def _split_by_type_header(text: str) -> list[tuple[str, str]]:
+    def _split_by_type_header(text: str, default: str = "REAL") -> list[tuple[str, str]]:
         """Split text into ``[(type_name, section_text), ...]`` chunks."""
         positions = list(_TYPE_HEADER_RE.finditer(text))
         if not positions:
-            return [("REAL", text)]
+            return [(default, text)]
         result: list[tuple[str, str]] = []
-        # Anything before the first header gets the default REAL type.
+        # Anything before the first header gets the default type.
         if positions[0].start() > 0:
             head = text[: positions[0].start()].strip()
             if head:
-                result.append(("REAL", head))
+                result.append((default, head))
         for i, match in enumerate(positions):
             type_name = match.group(1).upper()
             start = match.end()
@@ -804,48 +2157,116 @@ class ESATANReader:
             return
         head_match = _NODE_HEAD_RE.match(text)
         if head_match is None:
-            log.error(f"$NODES: cannot parse node head in {text!r}; skipping")
-            return
-        prefix = head_match.group(1).upper()
-        if prefix == "X":
-            log.error(
-                f"$NODES: inactive (X) nodes not supported yet; skipping {head_match.group(0)!r}. "
-                "# TODO: support inactive nodes."
+            fluid = _FLUID_NODE_HEAD_RE.match(text)
+            if fluid is not None:
+                number = int(fluid.group(2))
+                self._fluid_nodes.add(number)
+                self._diagnostics.error(
+                    "DECK_FLUID_NODE",
+                    f"{fluid.group(1)}{number}: fluid nodes are not supported; dropped, with "
+                    "the conductors that reach it",
+                )
+                return
+            self._diagnostics.error(
+                "DECK_NODE_NOT_READ", f"$NODES: cannot parse node head in {text[:60]!r}; skipped"
             )
             return
+        prefix = head_match.group(1).upper()
         node_num = int(head_match.group(2))
 
         rest = text[head_match.end() :]
         # Detect supernode merge syntax: "= A:5 + B:12" or any colon path. A
         # colon inside the label is not one ('<model>:<shell>').
-        if ":" in _without_strings(text):
-            log.error(
-                f"$NODES: submodel/supernode references not supported yet in {text!r}; "
-                "skipping. # TODO: support submodels."
+        if ":" in text and ":" in _without_strings(text):
+            self._diagnostics.error(
+                "DECK_SUBMODEL_REFERENCE",
+                f"$NODES: submodel/supernode references not supported yet in {text[:60]!r}; "
+                "skipped",
             )
             return
 
+        if self._tmm.nodes.is_node(node_num) or node_num in self._inactive_nodes:
+            self._diagnostics.error(
+                "DECK_REPEATED_NODE",
+                f"{prefix}{node_num}: defined twice, which ESATAN-TMS refuses; the first "
+                "definition is kept",
+            )
+            return
         node = pcc.tmm.Node(node_num)
         if prefix == "B":
             node.type = pcc.NodeType.BOUNDARY
+        if head_match.group(3) is not None:
+            self._node_labels[node_num] = head_match.group(3).replace("''", "'")
 
-        for attr_name, expr in _node_entity_assignments(node_num, rest):
+        pending = len(self._pending_formulas)
+        self._read_node_entities(node, rest)
+        if prefix == "X":
+            self._keep_inactive(node, pending)
+            return
+        self._tmm.add_node(node)
+
+    def _keep_inactive(self, node: Any, pending: int) -> None:
+        """Keep an inactive node aside, without the formulas recorded for it since ``pending``.
+
+        ESATAN-TMS leaves an inactive node out of the solution, while its
+        entities may still be read; outside the network there is no entity a
+        formula could set.
+        """
+        for formula in self._pending_formulas[pending:]:
+            self._diagnostics.warning(
+                "DECK_INACTIVE_FORMULA",
+                f"{formula.label} = {formula.expr!r}: node {formula.node1} is inactive; the "
+                "expression is not evaluated and the entity keeps its default",
+            )
+        del self._pending_formulas[pending:]
+        self._inactive_nodes[node.node_num] = node
+        self._diagnostics.info(
+            "DECK_INACTIVE_NODE",
+            f"X{node.node_num}: inactive, kept aside on reader.inactive_nodes, outside the network",
+        )
+
+    def _read_node_entities(self, node: Any, rest: str) -> None:
+        """Set the entities of a node definition, after its head, on ``node``."""
+        node_num = node.node_num
+        for attr_name, written in _node_entity_assignments(node_num, rest, self._diagnostics):
+            if attr_name in _INCIDENT_FLUXES:
+                self._diagnostics.warning(
+                    "DECK_INCIDENT_FLUX",
+                    f"{attr_name}{node_num}: incident fluxes have no place in the model "
+                    "(they do not enter the heat balance); dropped",
+                )
+                continue
             if attr_name not in ESATAN_NODE_ATTRS:
+                self._diagnostics.error(
+                    "DECK_UNKNOWN_ENTITY",
+                    f"{attr_name}{node_num}: not a thermal-node entity the model holds; dropped",
+                )
                 continue
             python_attr = ESATAN_NODE_ATTRS[attr_name]
-            value = self._resolve_node_attribute_value(node_num, attr_name, expr)
+            # Per entity: a designator gives the unit of its own literal, and
+            # the $MODEL unit applies only to a temperature that has none.
+            expr = self._convert_designators(written)
+            value = None
+            if attr_name == "T" and expr == written:
+                value = self._literal_temperature(node_num, expr)
+            if value is None:
+                value = self._resolve_node_attribute_value(
+                    node_num, attr_name, expr, boundary=node.type == pcc.NodeType.BOUNDARY
+                )
             if value is not None:
-                setattr(node, python_attr, value)
                 if attr_name == "T":
+                    # Written in the model's unit, stored in kelvin.
+                    value += self._tabs
                     self._initial_temps[node_num] = value
-
-        self._tmm.add_node(node)
+                setattr(node, python_attr, value)
 
     def _resolve_node_attribute_value(
         self,
         node_num: int,
         attr_name: str,
         expr: str,
+        *,
+        boundary: bool = False,
     ) -> float | None:
         """Return a numeric value for a node attribute, or ``None``.
 
@@ -853,23 +2274,55 @@ class ESATANReader:
         directly.  Anything referencing a symbol is recorded as a pending
         formula (attached once the network is fully built) and ``None`` is
         returned so the attribute keeps its default until the formula is
-        applied.
+        applied.  The temperature of a node that is not a ``boundary`` one is
+        an initial value: its expression is computed once the nodes are read.
         """
-        clean = sanitise_d_notation(expr).strip().rstrip(";").strip()
-        try:
-            return esatan_float(clean)
-        except ValueError:
-            pass
-        try:
-            return safe_arithmetic(clean)
-        except SafeEvalError:
-            pass
-        if attr_name in FORMULA_ENTITY_ATTRS:
-            self._pending_formulas.append(_PendingFormula(clean, attr_name, node_num))
+        clean = expr.strip().rstrip(";").strip()
+        if _NUMBER_RE.fullmatch(clean):
+            # A number, the common case.
+            return _literal_float(clean)
+        if ("*" in clean or "/" in clean) and _PRODUCT_RE.fullmatch(clean):
+            # Numbers multiplied and divided (constants with their values in):
+            # what the way below gives, without its look for names.
+            value = _product_value(clean)
+            if value is not None:
+                return value
+        clean = sanitise_d_notation(clean)
+        if clean.upper() == "U":
+            # ESATAN-TMS's undefined value: the entity keeps its default here.
+            # Area, optical and position entities do not enter the network's
+            # solution (an info record); the others do (a warning).
+            report = (
+                self._diagnostics.info
+                if attr_name in _GEOMETRIC_ENTITIES
+                else self._diagnostics.warning
+            )
+            report(
+                "DECK_UNDEFINED_VALUE", f"{attr_name}{node_num} = U (undefined): left at default"
+            )
+            return None
+        folded = self._fold_integers(f"{attr_name}{node_num}", clean)
+        if folded != clean and (attr_name != "T" or boundary):
+            # Still an expression for $INITIAL, which it wins over (folded
+            # only for the core's formulas).
+            self._formula_targets.add((attr_name, node_num))
+        clean = folded
+        value = _arithmetic_value(clean)
+        if value is not None:
+            return value
+        if attr_name == "T" and not boundary:
+            self._initial_temperature_exprs.append((node_num, clean))
+        elif attr_name in FORMULA_ENTITY_ATTRS:
+            formula = self._in_user_temperatures(clean)
+            if attr_name == "T" and self._tabs != 0.0:
+                # The expression gives the temperature in the model's unit.
+                formula = f"({formula}) + {self._tabs!r}"
+            self._pending_formulas.append(_PendingFormula(formula, attr_name, node_num))
         else:
-            log.warning(
+            self._diagnostics.error(
+                "DECK_FORMULA_NOT_BUILT",
                 f"{attr_name}{node_num}: attribute {attr_name!r} cannot carry a "
-                f"formula ({clean!r}); no formula attached."
+                f"formula ({clean!r}); no formula attached",
             )
         return None
 
@@ -882,50 +2335,230 @@ class ESATANReader:
         if not text:
             return
 
-        gl_match = _GL_RE.match(text)
-        gr_match = _GR_RE.match(text)
-        if gl_match is None and gr_match is None:
-            other = _OTHER_COND_RE.match(text)
-            if other is not None:
-                kind = other.group(1).upper()
-                if kind in wanted:
-                    log.error(
-                        f"$CONDUCTORS: unsupported syntax {text[:60]!r}; skipping. "
-                        f"# TODO: support {kind} parallel-sequence form."
-                    )
+        # Most conductors of a deck are a number: one match reads them.
+        literal = _LITERAL_CONDUCTOR_RE.fullmatch(text)
+        if literal is not None:
+            kind, first, second, expr = literal.groups()
+            n1, n2 = int(first), int(second)
+        else:
+            match = _GL_RE.match(text) or _GR_RE.match(text)
+            if match is None:
+                self._report_unread_conductor(text)
+                return
+            kind = text[:2]
+            n1, n2, expr = int(match.group(1)), int(match.group(2)), match.group(3)
+
+        label = f"{kind}({n1},{n2})"
+        if kind not in wanted:
+            self._diagnostics.info(
+                "DECK_CONDUCTOR_TYPE_FILTER", f"{label}: left out by conductor_type"
+            )
+            return
+        if self._reaches_unread_node(label, n1, n2):
             return
 
-        if gl_match is not None:
-            kind = "GL"
-            n1, n2, expr = (
-                int(gl_match.group(1)),
-                int(gl_match.group(2)),
-                gl_match.group(3),
+        value: float | None
+        if literal is not None:
+            written = clean_expr = expr
+            value = _literal_float(expr)
+        else:
+            # Pure number or constant arithmetic -> set value directly.
+            written = sanitise_d_notation(expr).rstrip(";").strip()
+            clean_expr = self._fold_integers(label, written)
+            value = _arithmetic_value(clean_expr)
+
+        if n1 in self._inactive_nodes or n2 in self._inactive_nodes:
+            # Out of the solution with its inactive node; kept as written.
+            self._inactive_conductors.append((kind, n1, n2, clean_expr if value is None else value))
+            self._diagnostics.info(
+                "DECK_INACTIVE_CONDUCTOR",
+                f"{kind}({n1},{n2}): reaches an inactive node; kept aside on "
+                "reader.inactive_conductors",
             )
-        elif gr_match is not None:
-            kind = "GR"
-            n1, n2, expr = (
-                int(gr_match.group(1)),
-                int(gr_match.group(2)),
-                gr_match.group(3),
+            return
+        if value is None:
+            clean_expr = self._in_user_temperatures(clean_expr)
+        self._add_conductor(kind, n1, n2, clean_expr, value, expression=clean_expr != written)
+
+    def _reaches_unread_node(self, label: str, n1: int, n2: int) -> bool:
+        """Report a conductor to a fluid node or to an undefined one; whether it does."""
+        if n1 in self._fluid_nodes or n2 in self._fluid_nodes:
+            self._diagnostics.error("DECK_FLUID_NODE", f"{label}: reaches a fluid node; dropped")
+            return True
+        known = self._known_nodes
+        if known is not None and n1 in known and n2 in known:
+            return False
+        undefined = [
+            n
+            for n in (n1, n2)
+            if not (n in known if known is not None else self._tmm.nodes.is_node(n))
+            and n not in self._inactive_nodes
+        ]
+        if undefined:
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_UNKNOWN_NODE",
+                f"{label}: node {undefined[0]} is not defined, which ESATAN-TMS refuses; dropped",
+            )
+        return bool(undefined)
+
+    def _report_unread_conductor(self, text: str) -> None:
+        """Report a ``$CONDUCTORS`` definition that is not a GL or GR of two node numbers."""
+        label = text.split("=", 1)[0].strip()[:40]
+        other = _OTHER_COND_RE.match(text)
+        kind = other.group(1).upper() if other is not None else ""
+        if kind == "GF":
+            self._diagnostics.error(
+                "DECK_GF_CONDUCTOR", f"{label}: one-way (fluidic) conductors are not supported"
+            )
+        elif kind == "GV" and self._vfac_called():
+            view_factor = _GV_RE.match(text)
+            if view_factor is None:
+                self._diagnostics.error(
+                    "DECK_CONDUCTOR_NOT_READ", f"{label}: the node pair is not two node numbers"
+                )
+            else:
+                n1, n2, expr = view_factor.groups()
+                self._view_factors.append((int(n1), int(n2), expr.rstrip(";").strip()))
+        elif kind == "GV":
+            self._diagnostics.info(
+                "DECK_GV_NO_VFAC",
+                f"{label}: no operations block calls VFAC, so it carries no heat; dropped",
+            )
+        elif kind in ("M", "GP"):
+            self._diagnostics.error(
+                "DECK_FLUID_CONDUCTOR", f"{label}: fluid networks are not supported"
+            )
+        elif kind:
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_NOT_READ",
+                f"{label}: the node pair is not two node numbers (submodel references are "
+                "not supported)",
             )
         else:
-            return
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_NOT_READ", f"{label}: not a conductor definition"
+            )
 
-        if kind not in wanted:
-            return
+    def _in_user_temperatures(self, expr: str) -> str:
+        """``expr`` with every node temperature ``Tn`` read in the model's unit.
 
-        # Fast path: pure number or constant arithmetic -> set value directly.
-        clean_expr = sanitise_d_notation(expr).rstrip(";").strip()
+        Node temperatures are stored in kelvin; an expression of the file reads
+        them in the model's unit, which is kelvin minus TABS.  A user constant
+        of the same name is left alone.
+        """
+        if self._tabs == 0.0:
+            return expr
+        params = self._tmm.parameters
+
+        def user(match: re.Match[str]) -> str:
+            name = match.group(0)
+            return name if params.contains(name) else f"({name} - {self._tabs!r})"
+
+        return _NODE_T_REF_RE.sub(user, expr)
+
+    def _register_control_constants(self, exprs: Iterable[str]) -> None:
+        """Add TABS and STEFAN as parameters, at their values, when ``exprs`` read them.
+
+        ESATAN-TMS defines both whether or not the file sets them.
+        """
+        params = self._tmm.parameters
+        for expr in exprs:
+            for name in _CONTROL_REF_RE.findall(expr):
+                if not params.contains(name):
+                    params.add_parameter(name, self._control_value(name))
+
+    def _check_operations_tabs(self) -> None:
+        """Warn when an operations block assigns TABS.
+
+        The stored temperatures were read with the TABS of ``$CONSTANTS``; a
+        later assignment would give the same numbers another meaning, and the
+        operations blocks are not applied.
+        """
+        for block in _OPERATIONS_BLOCKS:
+            if _OPERATIONS_TABS_RE.search(self._block_texts.get(block, "")):
+                self._diagnostics.warning(
+                    "DECK_OPERATIONS_TABS",
+                    f"{block}: TABS is assigned, which is not applied; the temperatures "
+                    f"were read with TABS = {self._tabs!r} and stored in kelvin",
+                )
+
+    def _vfac_called(self) -> bool:
+        """Whether an operations block of the file calls VFAC."""
+        return any(
+            _VFAC_CALL_RE.search(self._block_texts.get(block, "")) for block in _OPERATIONS_BLOCKS
+        )
+
+    def _apply_vfac(self) -> None:
+        """Turn the view factors (GV) into radiative conductors, as VFAC does.
+
+        Every surface is a grey diffuse emitter and reflector of its node's
+        area A and emissivity EPS.  A view factor given in one direction gives
+        the other by reciprocity (A_i F_ij = A_j F_ji).  With reflections, the
+        exchange factors are B = (I - F diag(1 - EPS))^-1 F diag(EPS), and
+        GR(i, j) = A_i EPS_i B_ij for every pair that exchanges.  The model
+        is read with them once: an emissivity changed by an operations block
+        is not seen.
+        """
+        if not self._view_factors:
+            return
+        nodes = self._tmm.nodes
+        pairs: list[tuple[int, int, float]] = []
+        for n1, n2, expr in self._view_factors:
+            label = f"GV({n1},{n2})"
+            outside = [n for n in (n1, n2) if not nodes.is_node(n)]
+            value = self._numeric_value(label, expr)
+            if outside:
+                self._diagnostics.error(
+                    "DECK_GV_CONDUCTOR",
+                    f"{label}: node {outside[0]} is not an active node of the model; dropped",
+                )
+            elif value is not None:
+                pairs.append((n1, n2, value))
+        numbers = sorted({n for n1, n2, _ in pairs for n in (n1, n2)})
+        index = {number: k for k, number in enumerate(numbers)}
+        area = np.array([float(nodes.get_a(n)) for n in numbers])
+        eps = np.array([float(nodes.get_eps(n)) for n in numbers])
+        if np.any(area <= 0.0):
+            self._diagnostics.error(
+                "DECK_GV_CONDUCTOR",
+                "VFAC: a node with view factors has no area; no radiative conductor computed",
+            )
+            return
+        view = np.zeros((len(numbers), len(numbers)))
+        given = np.zeros(view.shape, dtype=bool)
+        for n1, n2, value in pairs:
+            view[index[n1], index[n2]] = value
+            given[index[n1], index[n2]] = True
+        rows, cols = np.nonzero(given & ~given.T)
+        view[cols, rows] = area[rows] * view[rows, cols] / area[cols]
+        exchange = np.linalg.solve(
+            np.eye(len(numbers)) - view * (1.0 - eps)[None, :], view * eps[None, :]
+        )
+        conductance = area[:, None] * eps[:, None] * exchange
+        conductance = 0.5 * (conductance + conductance.T)
+        first, second = np.nonzero(np.triu(conductance, k=1) > 0.0)
+        for a, b in zip(first.tolist(), second.tolist(), strict=True):
+            value = float(conductance[a, b])
+            self._add_conductor("GR", numbers[a], numbers[b], repr(value), value)
+        self._flush_couplings()
+        self._diagnostics.info(
+            "DECK_GV_VFAC",
+            f"VFAC: {len(pairs)} view factors give {len(first)} radiative conductors, with "
+            "the reflections",
+        )
+
+    def _numeric_value(self, label: str, expr: str) -> float | None:
+        """The value of an expression of literals and constants, or None (reported)."""
+        clean = " ".join(sanitise_d_notation(expr).split())
         try:
-            value: float | None = esatan_float(clean_expr)
-        except ValueError:
-            try:
-                value = safe_arithmetic(clean_expr)
-            except SafeEvalError:
-                value = None
-
-        self._add_conductor(kind, n1, n2, clean_expr, value)
+            if fortran.has_names(clean):
+                return float(fortran.evaluate(clean, self._constant_value, self._element_value))
+            return float(safe_arithmetic(clean))
+        except (SafeEvalError, fortran.FortranError) as exc:
+            self._diagnostics.error(
+                "DECK_CONDUCTOR_NOT_READ", f"{label} = {expr!r} cannot be computed ({exc})"
+            )
+            return None
 
     def _add_conductor(
         self,
@@ -934,16 +2567,31 @@ class ESATANReader:
         n2: int,
         clean_expr: str,
         value: float | None,
+        *,
+        expression: bool = False,
+        from_acd: bool = False,
     ) -> None:
         """Add one conductor, summed with any declared before for the pair.
 
         ``value`` is the conductor's number, or ``None`` when ``clean_expr``
-        is symbolic.
+        is symbolic; ``expression`` says that a number was an expression
+        folded at reading.  ``from_acd`` marks a conductor of the analysis
+        case definition file.
         """
         key = (kind, min(n1, n2), max(n1, n2))
         idx = self._conductor_formula_idx.get(key)
         if idx is not None or key in self._conductor_sums:
             self._parallel_counts[key] = self._parallel_counts.get(key, 1) + 1
+        # Each conductor of the pair, in order (None for an expression). As
+        # in ESATAN-TMS, the file's conductors of a pair come before the deck's.
+        parts = self._conductor_parts[key] = self._parts(key)
+        part = None if expression else value
+        if from_acd:
+            position = self._acd_parts.get(key, 0)
+            parts.insert(position, part)
+            self._acd_parts[key] = position + 1
+        else:
+            parts.append(part)
 
         if value is not None:
             total = self._conductor_sums.get(key, 0.0) + value
@@ -983,20 +2631,53 @@ class ESATANReader:
         n2: int,
         value: float,
     ) -> None:
-        if kind == "GL":
-            self._tmm.conductive_couplings.add_coupling(n1, n2, value)
-        else:
-            self._tmm.radiative_couplings.add_coupling(n1, n2, value)
+        """Set the coupling of a pair; the model gets it at the next :meth:`_flush_couplings`."""
+        if kind == "GR":
+            self._radiative_read = True
+        self._coupling_buffer[kind][(n1, n2) if n1 < n2 else (n2, n1)] = value
+
+    def _flush_couplings(self) -> None:
+        """Write the couplings set since the last flush into the model, one call per kind.
+
+        A pair set again takes its last value, as ``add_coupling`` does.
+        """
+        for kind, buffer in self._coupling_buffer.items():
+            if not buffer:
+                continue
+            pairs = np.array(list(buffer), dtype=np.int64)
+            values = np.fromiter(buffer.values(), dtype=np.float64, count=len(buffer))
+            buffer.clear()
+            self._add_coupling_arrays(kind, pairs[:, 0], pairs[:, 1], values)
+
+    def _add_coupling_arrays(
+        self, kind: str, first: np.ndarray, second: np.ndarray, values: np.ndarray
+    ) -> None:
+        """Set couplings of one kind in the model in one call; report what it refuses."""
+        couplings = (
+            self._tmm.conductive_couplings if kind == "GL" else self._tmm.radiative_couplings
+        )
+        report = couplings.add_couplings(
+            np.ascontiguousarray(first, dtype=np.int64),
+            np.ascontiguousarray(second, dtype=np.int64),
+            np.ascontiguousarray(values, dtype=np.float64),
+            pcc.tmm.CouplingMerge.OVERWRITE,
+        )
+        if report.rejected:
+            self._diagnostics.error(
+                "DECK_COUPLINGS_REJECTED",
+                f"{kind}: {report.rejected} couplings refused by the model "
+                f"({'; '.join(report.first_rejections)})",
+            )
 
     def _apply_pending_formulas(self) -> None:
         """Attach deferred NODE/CONDUCTOR formulas now the network is built.
 
         Each non-numeric expression is handed to the pycanha-core formula
         engine via ``Formulas.create_formula(entity, expr)``, which parses it
-        and auto-builds the right formula:
+        into an ``ExpressionFormula``:
 
-        * parameter-only expressions (``k1*7.0+5.3``) -> ``ParameterFormula``
-        * expressions referencing model entities (``3.0*C25``) -> ``ExpressionFormula``
+        * parameter-only expressions (``k1*7.0+5.3``) -> kind ``PARAMETERS``
+        * expressions referencing model entities (``3.0*C25``) -> kind ``ENTITIES``
         * expressions with ESATAN intrinsics (``CNDFN1(...)``) are rejected
           with ``ValueError``; for now they are logged as warnings and left
           without a formula.
@@ -1005,18 +2686,22 @@ class ESATANReader:
         # (``CNDFN1``/``NODFN1``/``INTRP1``/...) to a Python ``GeneralFormula``
         # backend (later moved to C++).
         """
+        self._flush_couplings()
         if not self._pending_formulas:
             return
+        self._register_control_constants(pending.expr for pending in self._pending_formulas)
         network = self._tmm.network
         formulas = self._tmm.formulas
         attached = 0
         for pending in self._pending_formulas:
+            if pending.node2 is None:
+                self._formula_targets.add((pending.kind, pending.node1))
             try:
                 entity = pending.entity(network)
             except Exception as exc:
-                log.warning(
-                    f"{pending.label}: could not build entity for "
-                    f"{pending.expr!r} ({exc}); skipping"
+                self._diagnostics.error(
+                    "DECK_FORMULA_NOT_BUILT",
+                    f"{pending.label}: could not build entity for {pending.expr!r} ({exc})",
                 )
                 continue
             try:
@@ -1024,10 +2709,10 @@ class ESATANReader:
                     entity, self._inline_node_attributes(pending.expr)
                 )
             except (ValueError, RuntimeError) as exc:
-                log.warning(
-                    f"{pending.label} = {pending.expr!r}: cannot create formula "
-                    f"(likely an ESATAN intrinsic not yet supported: {exc}); "
-                    "no formula attached. # TODO: GeneralFormula (Python backend)."
+                # An ESATAN intrinsic, most often. TODO: GeneralFormula backend.
+                self._diagnostics.error(
+                    "DECK_FORMULA_NOT_BUILT",
+                    f"{pending.label} = {pending.expr!r}: no formula attached ({exc})",
                 )
                 continue
             formulas.add_formula(formula)
@@ -1037,9 +2722,10 @@ class ESATANReader:
             try:
                 formulas.apply_formulas()
             except Exception as exc:
-                log.warning(
-                    f"apply_formulas() failed after parsing ({exc}); call it "
-                    "manually before solving."
+                self._diagnostics.error(
+                    "DECK_FORMULAS_NOT_APPLIED",
+                    f"apply_formulas() failed after parsing ({exc}); call it manually "
+                    "before solving",
                 )
 
     def _inline_node_attributes(self, expr: str) -> str:
@@ -1047,8 +2733,9 @@ class ESATANReader:
 
         The formula engine has entities for T, C, the heat sources and the
         conductors only. These geometric entities are fixed data in a deck,
-        so their value can stand in for them. A user constant of the same
-        name is left alone.
+        so their value can stand in for them; so is every entity of an
+        inactive node, which is not in the network. A user constant of the
+        same name is left alone.
         """
         nodes = self._tmm.nodes
         params = self._tmm.parameters
@@ -1062,18 +2749,128 @@ class ESATANReader:
             # In parentheses: a negative value must stay one operand (-0.5**2).
             return f"({float(getter(num))!r})"
 
-        return _NODE_ATTR_REF_RE.sub(value, expr)
+        def inactive(match: re.Match[str]) -> str:
+            # Every entity of an inactive node is fixed data: it is not solved.
+            node = self._inactive_nodes.get(int(match.group(2)))
+            if node is None or params.contains(match.group(0)):
+                return match.group(0)
+            entity = getattr(node, ESATAN_NODE_ATTRS[match.group(1).upper()])
+            return f"({float(entity)!r})"
+
+        return _NODE_ATTR_REF_RE.sub(value, _INACTIVE_ENTITY_REF_RE.sub(inactive, expr))
 
 
 # ---------------------------------------------------------- module helpers
 
 
+def _data_block_text(body: str) -> str:
+    """The data blocks of a model body, in file order, without their comments.
+
+    The title block and the operations blocks are free text or code, not data.
+    """
+    found = [
+        match
+        for match in _ANY_KEYWORD_RE.finditer(body)
+        if match.group(1).upper() not in _SECTION_KEYWORDS and match.group(1).upper() != "$INCLUDE"
+    ]
+    parts = [
+        body[match.start() : found[i + 1].start() if i + 1 < len(found) else len(body)]
+        for i, match in enumerate(found)
+        if match.group(1).upper() in _DATA_BLOCKS
+    ]
+    return strip_data_comments("\n".join(parts))
+
+
+def _conductor_key(kind: str, args: tuple[fortran.Value, ...]) -> str:
+    """``GL(1,2,1)``: one conductor of a pair, as ``$INITIAL`` keeps track of it."""
+    numbers = [int(arg.value) for arg in args] + [1]
+    n1, n2, sequence = numbers[0], numbers[1], numbers[2]
+    return f"{kind}({min(n1, n2)},{max(n1, n2)},{sequence})"
+
+
+def _block_as_written(text: str, keyword: str) -> str:
+    """The text of every ``keyword`` block of ``text``, joined, before any rewriting.
+
+    A block ends at the next line whose first non-blank character is ``$``, as
+    :meth:`ESATANReader._split_into_blocks` splits them.
+    """
+    start_re = re.compile(rf"^[ \t]*{re.escape(keyword)}\b[^\n]*\n?", re.MULTILINE | re.IGNORECASE)
+    keyword_re = re.compile(r"^[ \t]*\$[A-Za-z]", re.MULTILINE)
+    parts = []
+    for match in start_re.finditer(text):
+        end = keyword_re.search(text, match.end())
+        parts.append(text[match.end() : end.start() if end else len(text)])
+    return "\n".join(parts)
+
+
+def _literal_float(text: str) -> float:
+    """The value of a numeric literal, a Fortran D exponent allowed."""
+    return float(text.replace("D", "e").replace("d", "e"))
+
+
+def _product_value(expr: str) -> float | None:
+    """The value of numbers multiplied and divided (``_PRODUCT_RE``); None for a quotient by zero.
+
+    Left to right, as Python computes the same expression.
+    """
+    tokens = _PRODUCT_TOKEN_RE.findall(expr)
+    value = _literal_float(tokens[0])
+    for operator_, operand in zip(tokens[1::2], tokens[2::2], strict=True):
+        number = _literal_float(operand)
+        if operator_ == "/" and number == 0.0:
+            return None
+        value = value * number if operator_ == "*" else value / number
+    return value
+
+
+@lru_cache(maxsize=8192)
+def _arithmetic_value(expr: str) -> float | None:
+    """The value of a number or an expression of literals only, or None.
+
+    A deck repeats such expressions (``9.5E-06 * 900.0 * 2700.0``), so each
+    distinct one is evaluated once.
+    """
+    try:
+        return esatan_float(expr)
+    except ValueError:
+        pass
+    if _PRODUCT_RE.fullmatch(expr):
+        return _product_value(expr)
+    try:
+        return safe_arithmetic(expr)
+    except SafeEvalError:
+        return None
+
+
+def _written_values(written: list[str]) -> np.ndarray:
+    """The values of numbers, or of numbers multiplied and divided; NaN for a quotient by zero."""
+    joined = "".join(written)
+    products: dict[int, float | None] = {}
+    if "*" in joined or "/" in joined:
+        products = {
+            i: _arithmetic_value(value)
+            for i, value in enumerate(written)
+            if "*" in value or "/" in value
+        }
+        written = list(written)
+        for i in products:
+            written[i] = "0"
+    if "D" in joined or "d" in joined:
+        written = [value.replace("D", "e").replace("d", "e") for value in written]
+    values = np.fromiter(map(float, written), dtype=np.float64, count=len(written))
+    for i, value in products.items():
+        values[i] = np.nan if value is None else value
+    return values
+
+
 def _without_strings(text: str) -> str:
     """``text`` with the content of its quoted strings removed."""
-    return re.sub(r"'[^']*'|\"[^\"]*\"", "''", text)
+    return STRING_RE.sub("''", text)
 
 
-def _node_entity_assignments(node_num: int, rest: str) -> list[tuple[str, str]]:
+def _node_entity_assignments(
+    node_num: int, rest: str, diagnostics: DiagnosticCollector
+) -> list[tuple[str, str]]:
     """``(ENTITY, expression)`` pairs of a node definition after its head.
 
     Entities may be given by position, in ESATAN's order, until the first
@@ -1090,9 +2887,10 @@ def _node_entity_assignments(node_num: int, rest: str) -> list[tuple[str, str]]:
         if not raw_assignment:
             # Not legal; taken as "not given", so the later values keep
             # their positions.
-            log.warning(
+            diagnostics.warning(
+                "DECK_EMPTY_VALUE",
                 f"$NODES: empty value at position {position + 1} in the definition "
-                f"of node {node_num}; left unset"
+                f"of node {node_num}; left unset",
             )
             continue
         if "=" in raw_assignment:
@@ -1102,9 +2900,10 @@ def _node_entity_assignments(node_num: int, rest: str) -> list[tuple[str, str]]:
         elif not by_name and position < len(_POSITIONAL_NODE_ATTRS):
             assignments.append((_POSITIONAL_NODE_ATTRS[position], raw_assignment.strip()))
         else:
-            log.warning(
+            diagnostics.error(
+                "DECK_POSITIONAL_AFTER_NAMED",
                 f"$NODES: value {raw_assignment.strip()!r} after an entity given by name "
-                f"in the definition of node {node_num}; ignored"
+                f"in the definition of node {node_num}; ignored",
             )
     return assignments
 
@@ -1117,15 +2916,63 @@ def _character_literal(expr: str) -> str | None:
     return None
 
 
+def _local_text(value: fortran.Value | str) -> str:
+    """The text that replaces a reference to a local constant."""
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    return str(int(value.value)) if value.kind == "I" else repr(float(value.value))
+
+
 def _apply_substitutions(text: str, subs: dict[str, str]) -> str:
-    """Whole-symbol replacement of every ``name`` -> ``value`` in ``subs``."""
+    """Every whole-word reference to a name of ``subs`` replaced by its value, in one pass.
+
+    Character strings are left alone.  A value that is not an unsigned
+    number or a string is put in parentheses unless it stands alone
+    (``T = N;``, ``GL(N, 2)``, ``N[C]``), so ``2 * N`` and ``N ** 2`` keep
+    their meaning when ``N`` is negative or an expression.
+    """
     if not subs:
         return text
-    # Match longest first so e.g. "Cp_Delrin_X" beats "Cp_Delrin".
-    for name, value in sorted(subs.items(), key=lambda kv: len(kv[0]), reverse=True):
-        pattern = re.compile(r"\b" + re.escape(name) + r"\b")
-        text = pattern.sub(value, text)
-    return text
+    # Longest first, so "Cp_Delrin_X" is not read as "Cp_Delrin". A string
+    # matches first and is left as it is: one pass over the whole text.
+    # The lookahead on the first characters lets the scan skip every other
+    # position cheaply.
+    names = list(subs)
+    names.sort(key=len, reverse=True)
+    first = re.escape("".join(sorted({name[0] for name in names} | {"'", '"'})))
+    pattern = re.compile(
+        f"(?=[{first}])(?:({STRING_RE.pattern})|"
+        + r"\b(?:"
+        + "|".join(re.escape(n) for n in names)
+        + r")\b)"
+    )
+
+    def value_of(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            return match.group(0)
+        value = subs[match.group(0)]
+        if _PLAIN_VALUE_RE.fullmatch(value):
+            return value
+        before = _neighbour(text, match.start() - 1, -1)
+        after = _neighbour(text, match.end(), 1)
+        if before in ("", "=", ",", "(") and after in ("", ",", ";", ")", "["):
+            return value
+        return f"({value})"
+
+    return pattern.sub(value_of, text)
+
+
+def _neighbour(text: str, index: int, step: int) -> str:
+    """The first character from ``index`` on, going ``step``, that is not blank.
+
+    A quote (the edge of a character string) and the edge of the text read
+    as nothing.
+    """
+    while 0 <= index < len(text) and text[index].isspace():
+        index += step
+    if not 0 <= index < len(text) or text[index] in "'\"":
+        return ""
+    return text[index]
 
 
 def _split_top_level(text: str, sep: str, *, keep_empty: bool = False) -> list[str]:
@@ -1135,32 +2982,33 @@ def _split_top_level(text: str, sep: str, *, keep_empty: bool = False) -> list[s
     neither a separator nor a parenthesis inside a quoted string counts:
     ``D7 = 'PANEL;A(1', T = 0.0;`` is one definition.  Each fragment is
     stripped and empty fragments are dropped, unless ``keep_empty``.
+
+    The text is cut at every separator, and a piece that leaves a string or
+    a parenthesis open is joined to the next: the string methods do the
+    scanning, so a block of many definitions costs little more than its
+    length.
     """
     parts: list[str] = []
-    buf: list[str] = []
-    depth = 0
-    quote = ""
-    for ch in text:
-        if quote:
-            if ch == quote:
-                quote = ""
-            buf.append(ch)
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        if ch == sep and depth == 0:
-            parts.append("".join(buf).strip())
-            buf = []
-        else:
-            buf.append(ch)
-    parts.append("".join(buf).strip())
+    pending = ""
+    for piece in text.split(sep):
+        pending = f"{pending}{sep}{piece}" if pending else piece
+        if _is_closed(pending):
+            parts.append(pending.strip())
+            pending = ""
+    if pending or not parts:
+        parts.append(pending.strip())
     if keep_empty:
         return parts
     return [p for p in parts if p]
+
+
+def _is_closed(text: str) -> bool:
+    """Whether ``text`` closes every string and parenthesis it opens."""
+    if "'" in text or '"' in text:
+        text = STRING_RE.sub("", text)
+        if "'" in text or '"' in text:
+            return False
+    return text.count("(") == text.count(")")
 
 
 def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int], int]:
@@ -1175,35 +3023,18 @@ def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int],
     }
 
 
-def _log_parallel_conductors(source: str, counts: dict[tuple[str, int, int], int]) -> None:
-    """One INFO record for the parallel conductors added into one coupling."""
+def _parallel_summary(source: str, counts: dict[tuple[str, int, int], int]) -> str:
+    """One line on the parallel conductors added into one coupling ('' when none)."""
     if not counts:
-        return
+        return ""
     shown = ", ".join(f"{k}({a},{b}) x{c}" for (k, a, b), c in list(counts.items())[:5])
     more = ", ..." if len(counts) > 5 else ""
     pairs = "1 node pair has" if len(counts) == 1 else f"{len(counts)} node pairs have"
-    log.info(f"{source}: {pairs} parallel conductors, added into one coupling each: {shown}{more}")
+    return f"{source}: {pairs} parallel conductors, added into one coupling each: {shown}{more}"
 
 
-_ARRAY_SHORTHAND_RE = re.compile(r"(\d+)\s*@\s*(.+)")
-
-
-def _parse_array_values(body: str, expected: int) -> list[float]:
-    """Parse the comma-separated value list of a ``$ARRAYS`` declaration."""
-    raw_tokens = _split_top_level(body, ",")
-    out: list[float] = []
-    for raw_token in raw_tokens:
-        token = raw_token.strip()
-        if not token:
-            continue
-        match = _ARRAY_SHORTHAND_RE.match(token)
-        if match:
-            count = int(match.group(1))
-            value = esatan_float(match.group(2).strip())
-            out.extend([value] * count)
-            continue
-        out.append(esatan_float(token))
-    if len(out) != expected:
-        msg = f"expected {expected} values, parsed {len(out)}"
-        raise ValueError(msg)
-    return out
+def _log_parallel_conductors(source: str, counts: dict[tuple[str, int, int], int]) -> None:
+    """One INFO record for the parallel conductors added into one coupling."""
+    summary = _parallel_summary(source, counts)
+    if summary:
+        log.info(summary)

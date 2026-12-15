@@ -8,7 +8,8 @@ gives access to the solvers and the callbacks.
 
 The subpackages :mod:`pycanha.tmm`, :mod:`pycanha.gmm`,
 :mod:`pycanha.parameters`, :mod:`pycanha.solvers`, :mod:`pycanha.conduction`,
-:mod:`pycanha.io` and :mod:`pycanha.log` are imported on first use.
+:mod:`pycanha.orbit`, :mod:`pycanha.io` and :mod:`pycanha.log` are imported on
+first use.
 
 Thermal model
 -------------

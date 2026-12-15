@@ -1,0 +1,249 @@
+Orbits
+======
+
+:mod:`pycanha.orbit` computes where a spacecraft is, how it is turned and how
+much sunlight reaches it, at every position of an orbit. It is plain Python
+over numpy arrays: no GPU and no thermal model are involved, and a whole orbit
+is evaluated in one call.
+
+Frames and units
+----------------
+
+Angles are in degrees and angular rates in degrees per second; lengths are in
+metres and times in seconds. A name ending in ``_rad`` is in radians. The
+inertial frame is centred on the planet: Z along its rotation axis, X and Y in
+its equatorial plane, X towards a fixed reference direction (for the Earth,
+the vernal equinox). The Sun's direction is given by its right ascension,
+measured in the equatorial plane from X, and its declination, measured from
+that plane.
+
+Planet and Sun
+--------------
+
+.. code-block:: python
+
+   from pycanha import orbit as orb
+
+   earth = orb.Planet.earth()                        # radius, mu, J2
+   planet = orb.Planet(radius=6.371e6, mu=3.986e14, albedo=0.3, ir_temperature=255.0)
+   sun = orb.Sun(right_ascension=90.0, declination=23.44)
+
+A :class:`~pycanha.orbit.Planet` also carries what it radiates: an albedo and
+an infrared temperature (with an emissivity), each a constant or a
+:class:`~pycanha.orbit.SurfaceMap`, a latitude-longitude matrix tied to the
+Sun whose first row is the north end (+90 degrees) and last row the south.
+Both default to zero.
+
+The :class:`~pycanha.orbit.Sun` gives the irradiance ``sigma T^4 (R / d)^2``
+from its temperature, radius and distance, or a fixed ``constant``. Its right
+ascension is the one at ``reference_time`` on the mission clock and may turn
+from there at ``precession_rate``. ``pointing_line`` chooses the line a body
+axis pointed at the Sun follows -- the planet-to-Sun line (default) or the
+spacecraft-to-Sun line -- and ``light_distance`` moves only the source of the
+rays to another distance along the planet-to-Sun line; the shadow is always
+cast by the Sun at its own distance.
+
+Orbits and the clock
+--------------------
+
+A :class:`~pycanha.orbit.Keplerian` orbit is stated by its perigee and apogee
+altitudes, inclination, right ascension of the ascending node (``raan``) and
+argument of periapsis (:meth:`~pycanha.orbit.Keplerian.from_elements` takes
+the semi-major axis and eccentricity instead). Its clock is fixed by an epoch:
+at ``epoch_time`` the spacecraft is at true anomaly ``anomaly_at_epoch``.
+
+.. code-block:: python
+
+   orbit = orb.Keplerian(perigee_altitude=6.0e5, inclination=97.8)
+   orbit.period(earth)
+   orbit.time_at(earth, [0.0, 90.0, 400.0])      # anomalies may run past 360
+   orbit.anomaly_at(earth, [0.0, 1000.0])
+
+With ``secular_j2=True`` the node and the periapsis drift at their mean J2
+rates from the epoch; :func:`~pycanha.orbit.sun_synchronous_inclination`
+gives the inclination that turns the node once a year. An
+:class:`~pycanha.orbit.Ephemeris` gives times, positions and velocities
+directly; between rows it is interpolated with cubic Hermite polynomials.
+:func:`~pycanha.orbit.grid` builds values a step apart, or a number of them,
+from a start to a stop, both always included.
+
+Attitude
+--------
+
+An attitude law gives, at each position, the rotation that takes a body
+vector to the inertial frame: its columns are the body axes in inertial
+coordinates.
+
+:class:`~pycanha.orbit.Pointing` puts a primary body vector exactly on a
+primary direction, then turns the body about it until a secondary body vector
+comes as close as it can to a secondary direction. Body vectors are ``"+X"``
+to ``"-Z"`` or three components; directions are ``nadir``, ``zenith``,
+``sun``, ``anti_sun``, ``velocity``, ``anti_velocity``, ``orbit_normal``
+(along position x velocity), ``anti_orbit_normal`` -- also spelled
+``true_sun``, ``anti_true_sun``, ``normal_to_orbit``, ``anti_normal_to_orbit``
+-- or three components in the inertial frame.
+
+:class:`~pycanha.orbit.LocalFrame` uses a local orbital frame: ``"planet"``
+(Z to the zenith, X along the velocity in the orbital plane), ``"true_sun"``
+(Z to the Sun, Y in the equatorial plane, X on the north side) or ``"sun"``
+(the same with the Sun's declination ignored).
+
+:class:`~pycanha.orbit.Euler` then turns the body about its own axes: ``phi``
+turns Y towards X about Z, ``psi`` turns X towards Z about Y, ``omega`` turns Y
+towards Z about X, each about the axes left by the previous ones, in a
+configurable order. Each angle is a constant, an ``(m, 2)`` table of (clock
+time, angle) read as written, or a function of the clock time, plus a rate
+that counts from ``start_time``.
+
+Missions and time lines
+-----------------------
+
+A :class:`~pycanha.orbit.Mission` joins the planet, the Sun, the orbit, an
+attitude law and an :class:`~pycanha.orbit.EclipseModel`;
+:meth:`~pycanha.orbit.Mission.timeline` evaluates it at every position:
+
+.. code-block:: python
+
+   mission = orb.Mission(
+       planet=earth,
+       sun=sun,
+       orbit=orbit,
+       attitude=orb.Pointing(primary=("+Z", "nadir"), secondary=("+X", "velocity")),
+       eclipse=orb.EclipseModel.PENUMBRA,
+   )
+   tl = mission.timeline(anomalies=orb.grid(0.0, 360.0, step=5.0))
+   tl.time, tl.sun_direction_body, tl.planet_centre_body, tl.sunlit_fraction, tl.events
+
+One clock runs through a mission. ``tl.time`` is the time given (``times=``,
+or an ephemeris's own times) or, for positions given by anomaly, the orbit's
+epoch clock; the Sun's precession, the Euler angles and the J2 drift all read
+it, so arcs computed separately join without restarting anything. The
+mission's ``stefan_boltzmann`` (CODATA by default) is used for the Sun's
+irradiance and the planet's emission.
+
+Shadow
+------
+
+``tl.solar_constant`` is the irradiance without shadow at each position, from
+the spacecraft's distance to the Sun. ``tl.sunlit_fraction`` is the share of
+it that reaches the spacecraft. The planet is a sphere without atmosphere and
+the spacecraft a point:
+
+* ``CYLINDRICAL`` -- a shadow cylinder of the planet's radius along the
+  planet-to-Sun line; 0 or 1.
+* ``SUN_CENTRE`` -- the ray from the Sun's centre to the spacecraft passes
+  through the planet; 0 or 1.
+* ``PENUMBRA`` -- the exact visible fraction of the solar disc, fading from 1
+  to 0 through the penumbra.
+
+``tl.events`` lists each shadow boundary crossed in the arc, located to
+round-off. ``eclipse_offset`` adds two positions around each of them, half the
+given angle of anomaly on either side, so that tabulated loads hold the
+transition.
+
+Planet infrared and albedo
+--------------------------
+
+Seen from the planet, a spacecraft is a point: whether a ray leaving it
+reaches the planet, and where, depends on its direction only. A *direction
+map* records, for each node and each bin of directions in the body frame, the
+power the node absorbs per unit radiosity of a diffuse surface filling that
+bin [m^2]. It depends on the geometry and the optical properties only, so one
+map serves every position, attitude and orbit. At each position the planet's
+radiosity per bin is computed analytically, and the loads are the map times
+that vector:
+
+.. code-block:: python
+
+   grid = orb.DirectionGrid.lat_long(n_longitude=360, n_latitude=180)  # one-degree bins
+   maps = orb.AnalyticMapProvider(
+       grid=grid,
+       elements=[
+           orb.Plate(node=1, normal=(0.0, 0.0, 1.0), area=0.5, absorptance_solar=0.3),
+           orb.Sphere(node=2, radius=0.1),
+       ],
+   ).direction_maps()
+   planet_tl = orb.Mission(
+       planet=planet, sun=sun, orbit=orbit, attitude=mission.attitude
+   ).timeline(anomalies=orb.grid(0.0, 360.0, step=5.0))
+   loads = orb.planet_loads(planet_tl, maps)
+   loads.infrared.values, loads.albedo.mean()
+
+The planet emits as a grey diffuse body (``sigma eps T^4``) and reflects
+sunlight diffusely (``albedo * S * cos`` of the Sun's elevation at the point
+seen). A temperature map is interpolated as emitted flux, ``T^4``. A band is
+``None`` in the result when the maps lack it or the planet gives none.
+
+A :class:`~pycanha.orbit.MapProvider` is anything with a
+``direction_maps(bands)`` method. :class:`~pycanha.orbit.AnalyticMapProvider`
+computes maps in closed form for plates and spheres that neither shade nor see
+each other, which is how the method is checked without a GPU. A ray-traced
+map, which includes the spacecraft's own shadows and reflections, plugs in the
+same way; :meth:`~pycanha.orbit.DirectionGrid.from_binning` builds the grid
+for whatever binning the tracer uses.
+
+Limb samples count with the share of their solid angle the planet covers, so
+the remaining error comes from bins that the limb or the terminator cross,
+where the map's response is not uniform, and it falls with the bin size. With
+one-degree bins the infrared and the albedo of a position stay within a few
+parts in 10^4 of their exact value on the plates and spheres of the test suite.
+Where only a thin lit crescent is in view, near the terminator, the albedo is
+small and its relative error larger: up to a few parts in 10^3 of that
+position's albedo at one-degree bins (under 5e-4 of the orbit's largest
+albedo), about half that at half-degree bins and under 5e-4 at quarter-degree
+bins. From inside the planet's shadow only the night side is in view, so the
+albedo there is zero.
+
+Positions that see the planet from the same place in the body frame (a
+nadir-pointed circular orbit) share one geometric view and cost little each.
+When that place changes at every position (an inertial or Sun-pointed body, an
+eccentric orbit), each position pays for its own view over all the grid's
+samples, and surface maps are read at every position.
+
+Sunlight on the spacecraft
+--------------------------
+
+On a rigid spacecraft the absorbed sunlight changes along an orbit only
+through the direction the light comes from in the body frame; the solar
+constant and the sunlit fraction scale it. :class:`~pycanha.orbit.Sunlight`
+therefore traces once per distinct body direction and keeps the results:
+
+.. code-block:: python
+
+   import numpy as np
+   import pycanha as pc
+
+   model = pc.ThermalModel("craft")       # geometry added and meshed beforehand
+   scene = pc.radiative.RadiativeScene(
+       pc.radiative.Device.create(), model.gmm.mesh_parts(), model.gmm.material_table()
+   )
+   tracer = orb.SceneTracer(
+       scene=scene,
+       settings=pc.radiative.TraceSettings(rays_per_face=20_000),
+       face_nodes=np.asarray(model.gmm.mesh.node_numbers),
+   )
+   sunlight = orb.Sunlight(tracer)
+   qs = sunlight.loads(tl)        # Q = sunlit_fraction * solar_constant * q(direction)
+   sunlight.traces
+
+Positions in full shadow are not traced, and a second time line with the same
+attitude reuses the traces already made. A direction within ``reuse_angle``
+(degrees, 0.01 by default) of a traced one reuses it: the error on a lit face
+is at most about that angle (in radians) times its irradiance, more where a
+shadow edge moves. With the default, a body axis pointed at the Sun in a low
+orbit needs one trace per orbit although the light it receives turns by the
+orbit's parallax; an inertially fixed body sees the same parallax.
+
+Any function that takes the unit vector from the spacecraft towards the Sun
+in the body frame and returns the power each node absorbs at 1 W/m^2 is a
+tracer (:class:`~pycanha.orbit.SunlightTracer`); pass its node numbers with
+``nodes=``.
+
+Out of scope
+------------
+
+Not covered yet: oblate planets and atmospheric refraction, a finite-size Sun
+as a light source (only its effect on the shadow is), planet-surface and
+position-and-orientation ephemerides, Sun-centred missions, planet maps that
+rotate with the planet, a planet temperature computed from a heat balance,
+spinning bodies averaged over a spin, and articulated parts.

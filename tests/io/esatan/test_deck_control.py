@@ -1,0 +1,92 @@
+"""Control constants of a ``.d`` file: solver settings, STEFAN, what is not applied."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import pycanha as pc
+from pycanha.io.esatan import control
+from pycanha.io.esatan_reader import ESATANReader
+
+STEADY = Path(__file__).parents[2] / "data" / "esatan" / "DISC" / "DISCTR_STEADY.d"
+_NODES = "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\nB2 = 'b', T = -100.0;\n"
+
+
+def _read(tmp_path: Path, body: str) -> tuple[ESATANReader, set[str]]:
+    deck = tmp_path / "control.d"
+    deck.write_text(f"$MODEL CTL\n{body}$ENDMODEL CTL\n", encoding="utf-8")
+    reader = ESATANReader(pc.ThermalModel("ctl"))
+    return reader, reader.parse_analysis_file(deck).codes()
+
+
+def test_settings_from_the_control_constants(tmp_path: Path) -> None:
+    reader, codes = _read(
+        tmp_path,
+        "$CONSTANTS\n$CONTROL\nRELXCA = 1.0E-4;\nNLOOP = 250;\nTIMEND = 3600.0;\n"
+        "DTIMEI = 10.0;\nOUTINT = 60.0;\nTIMEO = 0.0;\nSTEFAN = 5.67E-8;\n" + _NODES,
+    )
+    settings = reader.solver_settings
+    assert settings.convergence == pytest.approx(1.0e-4)
+    assert settings.max_iterations == 250
+    assert (settings.start_time, settings.end_time) == (0.0, 3600.0)
+    assert (settings.time_step, settings.output_interval) == (10.0, 60.0)
+    assert settings.stefan == pytest.approx(5.67e-8)
+    assert settings.tabs == pytest.approx(273.15)
+    assert not settings.others
+    assert reader.control_constants["NLOOP"] == pytest.approx(250)
+    assert codes == {"DECK_SOLVER_SETTINGS"}
+
+
+def test_an_unset_stefan_is_esatan_tms_default(tmp_path: Path) -> None:
+    reader, codes = _read(tmp_path, _NODES + "$CONDUCTORS\nGR(1, 2) = 0.5;\n")
+    settings = reader.solver_settings
+    assert settings.stefan == pytest.approx(5.6686e-8)
+    assert settings.stefan_scale() == pytest.approx(5.6686e-8 / 5.670374419e-8)
+    assert codes == {"DECK_STEFAN"}
+
+
+def test_pycanha_stefan_draws_no_warning(tmp_path: Path) -> None:
+    reader, codes = _read(
+        tmp_path,
+        "$CONSTANTS\n$CONTROL\nSTEFAN = 5.670374419E-8;\n"
+        + _NODES
+        + "$CONDUCTORS\nGR(1, 2) = 0.5;\n",
+    )
+    assert reader.solver_settings.stefan_scale() == pytest.approx(1.0)
+    assert codes == {"DECK_SOLVER_SETTINGS"}
+
+
+def test_what_has_no_counterpart_is_stored_and_reported(tmp_path: Path) -> None:
+    reader, codes = _read(
+        tmp_path,
+        "$CONSTANTS\n$CONTROL\nDTMIN = 0.01;\nMETHOD = 2;\nHEADER = 'RUN 1';\n" + _NODES,
+    )
+    assert reader.solver_settings.others == {"DTMIN": 0.01, "METHOD": 2.0, "HEADER": "'RUN 1'"}
+    params = reader._tmm.parameters
+    assert params.get_parameter("HEADER") == "RUN 1"
+    assert params.get_parameter("DTMIN") == pytest.approx(0.01)
+    assert codes == {"DECK_CONTROL_NOT_APPLIED"}
+
+
+def test_a_reused_reader_forgets_the_control_constants(tmp_path: Path) -> None:
+    reader, _ = _read(tmp_path, "$CONSTANTS\n$CONTROL\nNLOOP = 9;\n" + _NODES)
+    deck = tmp_path / "second.d"
+    deck.write_text("$MODEL B\n" + _NODES + "$ENDMODEL B\n", encoding="utf-8")
+    reader.parse_analysis_file(deck)
+    assert reader.control_constants == {}
+    assert reader.solver_settings.max_iterations is None
+
+
+def test_settings_defaults() -> None:
+    settings = control.SolverSettings.from_constants({})
+    assert (settings.tabs, settings.stefan) == (control.TABS, control.STEFAN)
+    assert settings.convergence is None
+
+
+def test_a_stefan_of_an_operations_block_is_not_taken() -> None:
+    # The DISC deck sets STEFAN in $EXECUTION, which the reader does not apply.
+    reader = ESATANReader(pc.ThermalModel("disc"))
+    assert reader.parse_analysis_file(STEADY).counts()["DECK_STEFAN"] == 1
+    assert reader.solver_settings.stefan == pytest.approx(5.6686e-8)

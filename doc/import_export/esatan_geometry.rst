@@ -70,6 +70,22 @@ is reported as ``ERG_ARRAY_UNASSIGNED`` rather than left to surface later as a
 degenerate surface.
 
 
+Control flow
+------------
+
+``IF``, ``SWITCH``, ``FOR``, ``WHILE`` and ``REPEAT`` run as they do in the
+source format, so geometry built or moved in a branch or a loop is read, and
+``DELETE`` removes a symbol so its name can be declared again. A name keeps its
+last value: a shell assigned in every iteration of a loop is, after the loop,
+the one the last iteration built.
+
+What the language does not allow is refused with an error rather than read:
+a declaration inside a construct (``ERG_DECLARATION_IN_BLOCK``) and a test that
+is not ``TRUE`` or ``FALSE`` (``ERG_TEST_VALUE``). A loop whose test cannot
+change is stopped (``ERG_LOOP_STALLED``), and so is one that runs past an
+iteration limit (``ERG_LOOP_LIMIT``).
+
+
 Construct coverage
 ------------------
 

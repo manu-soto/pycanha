@@ -23,6 +23,10 @@ are written with the bulk calls.  :func:`build_network_part` and
 triangulated one and is not set by the build: call :func:`assign_node_areas`
 when it is needed.
 
+The nodes a geometry model holds without a shape
+(:attr:`~pycanha.gmm.GeometryModel.non_geometric_nodes`) are added after the
+core build, each with its capacity and no area.
+
 Radiative couplings, parameters, formulas and thermal data are left untouched,
 and the build refuses to run on a tmm that already holds nodes or conductive
 couplings -- there is no merge semantics.
@@ -39,7 +43,13 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from pycanha.io.diagnostics import Diagnostic, DiagnosticCollector, Severity
+
+from .interfaces import add_edge_interface_conductors
+from .solids import add_lumped_solids
+from .through import apply_through_thickness
 
 if TYPE_CHECKING:
     from pycanha_core.conduction import (
@@ -52,7 +62,6 @@ if TYPE_CHECKING:
         TmmBuildReport,
         assign_node_areas,
         build_network_part,
-        build_tmm_from_gmm,
         commit_network_parts,
         diagnostic_code_name,
         for_each_intra_primitive_link,
@@ -69,6 +78,11 @@ __all__ = [
     "NetworkPart",
     "TmmBuildOptions",
     "TmmBuildReport",
+    "add_edge_interface_conductors",
+    "add_lumped_solids",
+    "add_non_geometric_nodes",
+    "add_temperature_tables",
+    "apply_through_thickness",
     "assign_node_areas",
     "build_network_part",
     "build_tmm_from_gmm",
@@ -83,7 +97,88 @@ __all__ = [
 ]
 
 # Builder types re-exported verbatim from the compiled pycanha_core.conduction module.
-_CORE_CONDUCTION_EXPORTS = frozenset(__all__) - {"diagnostics", "summary"}
+_CORE_CONDUCTION_EXPORTS = frozenset(__all__) - {
+    "add_edge_interface_conductors",
+    "add_lumped_solids",
+    "add_non_geometric_nodes",
+    "add_temperature_tables",
+    "apply_through_thickness",
+    "build_tmm_from_gmm",
+    "diagnostics",
+    "summary",
+}
+
+
+def build_tmm_from_gmm(model: Any, options: TmmBuildOptions | None = None) -> TmmBuildReport:
+    """Populate the model's tmm from its gmm: the core build, then the nodes with no geometry.
+
+    The core walks the scene tree, which holds shapes only; the nodes a
+    :class:`~pycanha.gmm.GeometryModel` keeps beside it
+    (:attr:`~pycanha.gmm.GeometryModel.non_geometric_nodes`) are added after
+    it by :func:`add_non_geometric_nodes`.  The report counts the core's nodes
+    only.  Same as ``ThermalModel.build_tmm_from_gmm``.
+    """
+    core = import_module("pycanha_core").conduction
+    chosen = core.TmmBuildOptions() if options is None else options
+    add_temperature_tables(model)
+    report: TmmBuildReport = core.build_tmm_from_gmm(model, chosen)
+    if chosen.through_thickness_conductors:
+        apply_through_thickness(model)
+    add_non_geometric_nodes(model, chosen.initial_temperature)
+    add_lumped_solids(model, chosen.initial_temperature)
+    add_edge_interface_conductors(model)
+    return report
+
+
+def add_temperature_tables(model: Any) -> int:
+    """Give the parameters the gmm's tables of a property against the temperature.
+
+    Each of :attr:`~pycanha.gmm.GeometryModel.temperature_tables` becomes a
+    table of ``model.tmm.parameters`` under its name -- linear between its
+    points, held at its end values outside them -- unless the parameters hold
+    one of that name already.  Returns how many were added.
+    """
+    tables = getattr(model.gmm, "temperature_tables", {})
+    tmm = import_module("pycanha_core").tmm
+    parameters = model.tmm.parameters
+    added = 0
+    for name, (temperatures, values) in tables.items():
+        if parameters.has_table(name):
+            continue
+        table = tmm.LookupTable1D(
+            np.asarray(temperatures, dtype=np.float64),
+            np.asarray(values, dtype=np.float64),
+            tmm.InterpolationMethod.LINEAR,
+            tmm.ExtrapolationMethod.CONSTANT,
+        )
+        parameters.add_table(name, table)
+        added += 1
+    return added
+
+
+def add_non_geometric_nodes(model: Any, initial_temperature: float = 0.0) -> int:
+    """Add the gmm's nodes without geometry to the tmm; return how many were added.
+
+    Each becomes a diffusive node with its capacity, at its position, with no
+    area.  A number the network already has raises :class:`ValueError`: two
+    nodes cannot share one.
+    """
+    nodes = getattr(model.gmm, "non_geometric_nodes", ())
+    node_type = import_module("pycanha_core").tmm.Node
+    for item in nodes:
+        if model.tmm.nodes.is_node(item.node_number):
+            msg = (
+                f"the node without geometry '{item.name}' has number {item.node_number}, "
+                "which the network already has"
+            )
+            raise ValueError(msg)
+        node = node_type(item.node_number)
+        node.T = initial_temperature
+        node.C = item.capacity()
+        node.fx, node.fy, node.fz = item.position
+        model.tmm.add_node(node)
+    return len(nodes)
+
 
 #: How seriously to take each builder diagnostic.
 #:

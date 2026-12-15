@@ -20,7 +20,6 @@ means one of the two readers is wrong.
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import pytest
@@ -34,13 +33,11 @@ CORPUS_STP = DATA / "FEATURES.stp"
 #: Areas match to this fraction; the shapes are rebuilt, not copied.
 TOLERANCE = 1e-9
 
-#: The one surface whose two readings are of two different shapes.
+#: The surface whose half-angle is a variable the file redefines further down.
 #:
-#: Its half-angle is given as a variable that the file redefines further down.
 #: A geometry file keeps the *reference*: the surface follows the variable, and
-#: the shape the STEP-TAS form carries is the one the final value gives.
-#: This reader evaluates where it reads and so builds the earlier one, reporting
-#: the redefinition as it goes.
+#: the shape the STEP-TAS form carries is the one the final value gives.  The
+#: reader follows it too, so the two readings are of one shape.
 REBOUND = "SCS_CONE"
 
 #: The one surface whose two readings are meshed differently.
@@ -86,7 +83,12 @@ def items(model: GeometryModel) -> dict[str, GeometryItem]:
 @pytest.fixture(scope="module")
 def both() -> tuple[dict[str, GeometryItem], dict[str, GeometryItem]]:
     in_erg = GeometryModel("in_erg")
-    in_erg.io.read_esatan_erg(CORPUS_ERG, on_diagnostic=lambda _note: None)
+    # The corpus has grown since the `.stp` was made, so the numbers ESATAN would
+    # give its unnumbered sides now are not the ones the `.stp` holds: those
+    # sides are left unnumbered here, and only the stated numbers are compared.
+    in_erg.io.read_esatan_erg(
+        CORPUS_ERG, on_diagnostic=lambda _note: None, number_automatically=False
+    )
     in_steptas = GeometryModel("in_steptas")
     in_steptas.io.read_steptas(CORPUS_STP, on_diagnostic=lambda _note: None)
     return items(in_erg), items(in_steptas)
@@ -121,8 +123,6 @@ def test_every_surface_has_the_same_area_either_way(
     """The one check that catches a misread parametrisation of any shape."""
     in_erg, in_steptas = both
     for name in shared(both):
-        if name == REBOUND:
-            continue
         expected = in_erg[name].primitive.surface_area()
         area = in_steptas[name].primitive.surface_area()
         assert area == pytest.approx(expected, rel=TOLERANCE), name
@@ -196,22 +196,17 @@ def test_node_numbers_agree_wherever_both_readings_have_them(
     assert sorted(dropped) == UNNUMBERED_IN_STEPTAS
 
 
-def test_the_surface_built_from_a_redefined_variable_is_the_known_divergence(
+def test_the_surface_built_from_a_redefined_variable_follows_it(
     both: tuple[dict[str, GeometryItem], dict[str, GeometryItem]],
 ) -> None:
-    """Pinned rather than skipped: the difference must stay the one explained.
+    """The cone's half-angle is 30 degrees where it is written and 45 by the end
+    of the file, and the STEP-TAS shape is the 45-degree one: so is the `.erg`
+    reading, the surface following the variable.
 
-    The cone's half-angle is 30 degrees where it is written and 45 by the end of
-    the file, and the STEP-TAS shape is the 45-degree one.  A cone of half-angle
-    *t* between two heights has area proportional to ``sin(t) / cos(t)**2``, so
-    the ratio the two readings differ by is that of the two angles -- and if it
-    ever stops being that, the explanation above has stopped being true.
+    A cone of half-angle *t* between two heights has area proportional to
+    ``sin(t) / cos(t)**2``; the 30-degree reading would be smaller by the ratio
+    of the two, far outside the tolerance.
     """
     in_erg, in_steptas = both
     ratio = in_steptas[REBOUND].primitive.surface_area() / in_erg[REBOUND].primitive.surface_area()
-
-    def reach(degrees: float) -> float:
-        angle = math.radians(degrees)
-        return math.sin(angle) / math.cos(angle) ** 2
-
-    assert ratio == pytest.approx(reach(45.0) / reach(30.0), rel=1e-12)
+    assert ratio == pytest.approx(1.0, rel=TOLERANCE)

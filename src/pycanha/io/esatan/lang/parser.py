@@ -21,6 +21,7 @@ and a source excerpt.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from functools import lru_cache
 from importlib import resources
@@ -35,7 +36,7 @@ from ..includes import IncludeResolver
 from . import ast
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from .diagnostics import DiagnosticCollector
 
@@ -160,9 +161,61 @@ class _ElsePart(_Aux):
         self.body = tuple(_statements(children))
 
 
+class _Declarator(_Aux):
+    """One ``name [dims] [= value]`` of a declaration."""
+
+    __slots__ = ("dims", "init", "name")
+
+    def __init__(self, children: Sequence[object]) -> None:
+        super().__init__(children)
+        self.name = str(_token(children[0]))
+        rest = list(children[1:])
+        found = rest.pop(0) if rest and isinstance(rest[0], _Dims) else None
+        self.dims: tuple[ast.Expr, ...] = found.items if isinstance(found, _Dims) else ()
+        self.init = _expr(rest[0]) if rest else None
+
+
+class _Names(_Aux):
+    """A run of names: the ``.A.B`` after an element, or one procedure parameter."""
+
+    __slots__ = ("items",)
+
+    def __init__(self, children: Sequence[object]) -> None:
+        super().__init__(children)
+        self.items = tuple(str(child) for child in children if isinstance(child, Token))
+
+
+class _DeleteItem(_Aux):
+    """One ``name [subscript]`` of a DELETE."""
+
+    __slots__ = ("name", "subscript")
+
+    def __init__(self, children: Sequence[object]) -> None:
+        super().__init__(children)
+        self.name = ".".join(_ref(children[0]).path)
+        suffix = children[1] if len(children) > 1 else None
+        self.subscript = suffix.items if isinstance(suffix, _SubscriptSuffix) else ()
+
+
+class _Declarations(_Aux):
+    """A declaration naming several symbols: one Declaration statement each."""
+
+    __slots__ = ("items",)
+
+    def __init__(self, items: Sequence[ast.Declaration]) -> None:
+        super().__init__(items)
+        self.items = tuple(items)
+
+
 def _statements(children: Iterable[object]) -> list[ast.Statement]:
-    """Keep only the statements from a rule's children."""
-    return [child for child in children if isinstance(child, ast.Statement)]
+    """Keep only the statements from a rule's children, a declaration list spread out."""
+    statements: list[ast.Statement] = []
+    for child in children:
+        if isinstance(child, _Declarations):
+            statements.extend(child.items)
+        elif isinstance(child, ast.Statement):
+            statements.append(child)
+    return statements
 
 
 def _drift(expected: str, value: object) -> EsatanParseError:
@@ -328,26 +381,37 @@ class _AstBuilder(Transformer[Token, object]):
     def dims(self, children: list[object]) -> _Dims:
         return _Dims(children)
 
+    def element_attribute(self, children: list[object]) -> _Names:
+        return _Names(children)
+
     def lvalue(self, children: list[object]) -> ast.Lvalue:
         ref = _ref(children[0])
-        suffix = children[1] if len(children) > 1 else None
-        subscript = suffix.items if isinstance(suffix, _SubscriptSuffix) else ()
-        return ast.Lvalue(ref.path, subscript, **self._pos(children))
+        subscript = next((c.items for c in children if isinstance(c, _SubscriptSuffix)), ())
+        element = next((c.items for c in children if isinstance(c, _Names)), ())
+        return ast.Lvalue(ref.path, subscript, element, **self._pos(children))
 
-    def declaration(self, children: list[object]) -> ast.Declaration:
+    def declarator(self, children: list[object]) -> _Declarator:
+        return _Declarator(children)
+
+    def declaration(self, children: list[object]) -> ast.Declaration | _Declarations:
+        """One Declaration per name; a list of names gives them in order.
+
+        Each name takes the type, ``CONST`` and the span of the whole statement,
+        and only its own dimensions and initial value.
+        """
         rest = list(children)
         leading = rest[0] if rest else None
         is_const = isinstance(leading, Token) and leading.type == "CONST"
         if is_const:
             rest.pop(0)
         kind = str(rest.pop(0))
-        name = str(rest.pop(0))
-        dims: tuple[ast.Expr, ...] = ()
-        if rest and isinstance(rest[0], _Dims):
-            declared_dims = rest.pop(0)
-            dims = declared_dims.items if isinstance(declared_dims, _Dims) else ()
-        init = _expr(rest.pop(0)) if rest else None
-        return ast.Declaration(kind, name, dims, init, is_const, **self._pos(children))
+        position = self._pos(children)
+        declared = [
+            ast.Declaration(kind, item.name, item.dims, item.init, is_const, **position)
+            for item in rest
+            if isinstance(item, _Declarator)
+        ]
+        return declared[0] if len(declared) == 1 else _Declarations(declared)
 
     def assignment(self, children: list[object]) -> ast.Assignment:
         target, value = children
@@ -369,9 +433,32 @@ class _AstBuilder(Transformer[Token, object]):
     def define_stmt(self, children: list[Token]) -> ast.Define:
         return ast.Define(str(children[0]), str(children[1])[1:-1], **self._pos(children))
 
-    def delete_stmt(self, children: list[ast.Ref]) -> ast.Delete:
-        names = tuple(".".join(ref.path) for ref in children)
-        return ast.Delete(names, **self._pos(children))
+    def delete_item(self, children: list[object]) -> _DeleteItem:
+        return _DeleteItem(children)
+
+    def delete_stmt(self, children: list[object]) -> ast.Delete:
+        items = [child for child in children if isinstance(child, _DeleteItem)]
+        names = tuple(item.name for item in items if not item.subscript)
+        elements = tuple((item.name, item.subscript) for item in items if item.subscript)
+        return ast.Delete(names, elements, **self._pos(children))
+
+    def parameter(self, children: list[object]) -> _Names:
+        return _Names(children)
+
+    def procedure_def(self, children: list[object]) -> ast.ProcedureDef:
+        return_type, name = str(_token(children[0])), str(_token(children[1]))
+        declared = {
+            c.items[2]: (c.items[0].upper(), c.items[1], c.items[2])
+            for c in children
+            if isinstance(c, _Names) and len(c.items) == 3
+        }
+        parameters = tuple(
+            declared.get(str(token), ("IN", "", str(token)))
+            for token in children[2:]
+            if isinstance(token, Token)
+        )
+        body = tuple(_statements(children[2:]))
+        return ast.ProcedureDef(return_type, name, parameters, body, **self._pos(children))
 
     def else_part(self, children: list[object]) -> _ElsePart:
         return _ElsePart(children)
@@ -435,12 +522,20 @@ def _parser() -> tuple[Lark, _AstBuilder]:
     return Lark(grammar, parser="lalr", transformer=builder), builder
 
 
-def parse(text: str, *, source_name: str = "<string>") -> ast.ModelFile:
+def parse(text: str, *, source_name: str = "<string>", workers: int | None = None) -> ast.ModelFile:
     """Parse ESATAN Workbench text into a :class:`~.ast.ModelFile`.
 
     Accepts both a complete model (``BEGIN_MODEL`` ... ``END_MODEL``) and a bare
     statement fragment such as an included ``.gmm`` file.
+
+    ``workers`` above 1 parses a large text in chunks on that many processes
+    (:mod:`.parallel`): the same tree, faster.
     """
+    if workers is not None and workers > 1:
+        # Imported only when asked for.
+        from pycanha.io.esatan.lang.parallel import parse_parallel  # noqa: PLC0415
+
+        return parse_parallel(text, source_name=source_name, workers=workers)
     if not text.strip():
         return ast.ModelFile(source=source_name)
     lark, builder = _parser()
@@ -461,15 +556,22 @@ def parse_file(
     *,
     collector: DiagnosticCollector | None = None,
     resolver: IncludeResolver | None = None,
+    workers: int | None = None,
+    prefix: str = "ERG",
     _seen: frozenset[Path] = frozenset(),
 ) -> ast.ModelFile:
     """Parse a file, splicing every ``INCLUDE`` into the statement stream.
+
+    ``workers`` is passed to :func:`parse` for this file and its includes.
 
     Includes are resolved at the *statement* level rather than textually, so
     each file keeps its own line numbers in diagnostics.  *resolver* finds the
     included files (see :mod:`pycanha.io.esatan.includes`); without one they
     are looked for where they say, with no relocation.  A file that cannot be
     found, or an include cycle, raises :class:`EsatanParseError`.
+
+    *prefix* starts the codes of the diagnostics the parse reports (``ERG``
+    for geometry), so that they join the family of the reader that asked.
     """
     resolved = Path(path).resolve()
     is_root = not _seen
@@ -482,42 +584,73 @@ def parse_file(
         text, stray_lines = _blank_stray_comment_ends(text)
         for line in stray_lines:
             collector.error(
-                "ERG_STRAY_COMMENT_END",
+                f"{prefix}_STRAY_COMMENT_END",
                 f"{path}:{line}: '*/' closes no comment; ignored",
                 line=line,
                 source=str(path),
             )
-    parsed = parse(text, source_name=str(path))
+    parsed = parse(text, source_name=str(path), workers=workers)
     if is_root:
         resolver.set_root_includes(
             statement.path for statement in parsed.statements if isinstance(statement, ast.Include)
         )
-    statements: list[ast.Statement] = []
-    for statement in parsed.statements:
-        statements.append(statement)
-        if not isinstance(statement, ast.Include):
-            continue
-        target = resolver.resolve(
-            statement.path,
-            resolved,
-            line=statement.line,
-            use_relative_path=statement.use_relative_path,
-        )
-        if target in _seen or target == resolved:
-            msg = f"{statement.source}:{statement.line}: include cycle at {statement.path!r}"
-            raise EsatanParseError(msg)
-        included = parse_file(
-            target, collector=collector, resolver=resolver, _seen=_seen | {resolved}
-        )
-        statements.extend(included.statements)
+
+    def splice(body: Iterable[ast.Statement]) -> tuple[ast.Statement, ...]:
+        """*body* with every INCLUDE followed by the statements it brings in.
+
+        An INCLUDE inside a construct is spliced into that construct's body, so
+        that it is read only when its branch runs, as the source format does.
+        """
+        statements: list[ast.Statement] = []
+        for statement in body:
+            statements.append(_with_spliced_bodies(statement, splice))
+            if not isinstance(statement, ast.Include):
+                continue
+            target = resolver.resolve(
+                statement.path,
+                resolved,
+                line=statement.line,
+                use_relative_path=statement.use_relative_path,
+            )
+            if target in _seen or target == resolved:
+                msg = f"{statement.source}:{statement.line}: include cycle at {statement.path!r}"
+                raise EsatanParseError(msg)
+            included = parse_file(
+                target,
+                collector=collector,
+                resolver=resolver,
+                workers=workers,
+                prefix=prefix,
+                _seen=_seen | {resolved},
+            )
+            statements.extend(included.statements)
+        return tuple(statements)
+
     return ast.ModelFile(
         parsed.name,
         parsed.markers,
-        tuple(statements),
+        splice(parsed.statements),
         line=parsed.line,
         end_line=parsed.end_line,
         source=parsed.source,
     )
+
+
+def _with_spliced_bodies(
+    statement: ast.Statement,
+    splice: Callable[[Iterable[ast.Statement]], tuple[ast.Statement, ...]],
+) -> ast.Statement:
+    """*statement* with *splice* applied to every statement list it holds."""
+    if isinstance(statement, ast.IfBlock):
+        return dataclasses.replace(
+            statement, body=splice(statement.body), orelse=splice(statement.orelse)
+        )
+    if isinstance(statement, ast.ForBlock | ast.WhileBlock | ast.RepeatBlock):
+        return dataclasses.replace(statement, body=splice(statement.body))
+    if isinstance(statement, ast.SwitchBlock):
+        cases = tuple(dataclasses.replace(case, body=splice(case.body)) for case in statement.cases)
+        return dataclasses.replace(statement, cases=cases)
+    return statement
 
 
 def _blank_stray_comment_ends(text: str) -> tuple[str, list[int]]:

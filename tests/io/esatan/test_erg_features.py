@@ -52,13 +52,14 @@ EXPECTED_CODES = {
     "ERG_DROPPED_SUBMODEL",
     "ERG_FINITE_ELEMENT",
     "ERG_KINEMATIC_ASSEMBLY",
-    "ERG_NO_NODE_NUMBERS",
     "ERG_ORTHOTROPIC_BULK",
-    "ERG_PER_DIRECTION_NDELTA",
     "ERG_PRISM_DECOMPOSED",
     "ERG_PROPERTY_ENVIRONMENT",
-    "ERG_REBOUND_VARIABLE",
 }
+# The corpus steps one surface differently along its two directions, which a
+# thermal mesh holds only when it has a step of its own for direction 2.
+if not hasattr(pcc.gmm.ThermalMesh, "node1_dir2_step"):
+    EXPECTED_CODES.add("ERG_PER_DIRECTION_NDELTA")
 
 
 def read(path: Path) -> tuple[GeometryModel, DiagnosticCollector]:
@@ -149,12 +150,11 @@ def test_primitive_geometry_is_numerically_right(corpus: tuple) -> None:
 
     assert model.get_item("SCS_RECT").primitive.surface_area() == pytest.approx(0.2 * 0.3)
 
-    # A half cone (angmax 180) of semi-angle 30, between heights 0.05 and 0.25
-    # measured from the apex: pi * (r1 + r2) * slant, halved.  ``SEMI`` is 30
-    # where this surface is read and 45 by the end of the file; the reader
-    # evaluates where it reads, which is the divergence ERG_REBOUND_VARIABLE
-    # reports.
-    semi = math.radians(30.0)
+    # A half cone (angmax 180) between heights 0.05 and 0.25 measured from the
+    # apex: pi * (r1 + r2) * slant, halved.  It is given ``semi_ang = SEMI``,
+    # which is 30 where the surface is read and 45 by the end of the file; the
+    # surface follows the variable, so its semi-angle is 45.
+    semi = math.radians(45.0)
     assert model.get_item("SCS_CONE").primitive.surface_area() == pytest.approx(
         0.5 * math.pi * (0.05 * math.tan(semi) + 0.25 * math.tan(semi)) * (0.20 / math.cos(semi))
     )
@@ -549,26 +549,197 @@ def test_a_skipped_name_is_not_reported_twice_when_it_is_referred_to(tmp_path: P
     """The reason is already recorded; a second error would double-count it."""
     _, diagnostics = build(tmp_path, SCS_TORUS, "KEEPER + SCS_TORUS")
     skipped = {note.code for note in diagnostics if "SCS_TORUS" in note.message}
-    assert skipped == {"ERG_UNSUPPORTED_PRIMITIVE", "ERG_SKIPPED_OPERAND"}
+    # The torus is also named among what ESATAN would number and this read did not.
+    assert skipped == {
+        "ERG_UNSUPPORTED_PRIMITIVE",
+        "ERG_SKIPPED_OPERAND",
+        "ERG_AUTO_NUMBERS_UNCERTAIN",
+    }
     assert "ERG_UNKNOWN_GEOMETRY" not in diagnostics.codes()
 
 
-def test_an_infinite_planar_cutter_leaves_its_target_whole(tmp_path: Path) -> None:
-    """A half space bounds no volume, so the cut cannot be applied at all.
+def test_a_half_space_cuts_as_its_plane(tmp_path: Path) -> None:
+    """``sense = -1`` takes away what lies below z = height: a spherical cap is left.
 
-    Dropping the target along with the cutter would lose a surface the file has;
-    leaving it uncut keeps it, with the difference reported.
+    The half space itself has no surface and is not in the model.
     """
     model, diagnostics = build(tmp_path, HALF_SPACE_CUT, "KEEPER + HALVED")
-    assert diagnostics.codes() == {"ERG_UNSUPPORTED_PRIMITIVE", "ERG_SKIPPED_OPERAND"}
-    assert "PLANE_CUTTER" in next(
-        note.message for note in diagnostics if note.code == "ERG_UNSUPPORTED_PRIMITIVE"
-    )
+    assert not {"ERG_UNSUPPORTED_PRIMITIVE", "ERG_SKIPPED_OPERAND"} & diagnostics.codes()
     assert "PLANE_CUTTER" not in names(model)
-    # A whole sphere of radius 0.2: nothing was taken off it.
-    assert model.get_item("SLICED").primitive.surface_area() == pytest.approx(4 * math.pi * 0.2**2)
+    cut = model.get_cut_group("HALVED")
+    # The cap above z = 0.05 of a sphere of radius 0.2: 2 pi r h, h = 0.15.
+    area = float(np.sum(pcc.gmm.compute_areas(cut.mesh)))
+    assert area == pytest.approx(2 * math.pi * 0.2 * 0.15, rel=2e-3)
 
 
+@pytest.mark.parametrize(
+    ("half_space", "kept"),
+    [
+        ("H = SHELL_HALF_SPACE(height = 0.25);", 0.25),
+        ("H = SHELL_HALF_SPACE(height = 0.25, sense = -1);", 0.75),
+        (
+            "H = SHELL_HALF_SPACE(height = 0.25);\nH = TRANSLATE(object_name = H, z_dist = 0.5);",
+            0.75,
+        ),
+    ],
+)
+def test_a_half_space_takes_away_the_side_its_sense_names(
+    tmp_path: Path, half_space: str, kept: float
+) -> None:
+    """``sense = 1`` takes away the side the +Z normal points to, ``-1`` the other.
+
+    The plate stands upright, z from 0 to 1, so the area left is the height
+    the plane leaves; a moved half space cuts where it was moved.
+    """
+    body = (
+        "GEOMETRY UPRIGHT;\nUPRIGHT = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], "
+        "point2 = [1.0, 0.0, 0.0], point4 = [0.0, 0.0, 1.0], nbase1 = 1);\n"
+        f"GEOMETRY H;\n{half_space}\nGEOMETRY CUT;\nCUT = UPRIGHT - H;\n"
+    )
+    model, _ = build(tmp_path, body, "CUT")
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_cut_group("CUT").mesh)))
+    assert area == pytest.approx(kept, rel=1e-9)
+
+
+def test_a_half_space_that_cuts_nothing_is_reported(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, "GEOMETRY H;\nH = SHELL_HALF_SPACE(height = 1.0);\n", "KEEPER"
+    )
+    assert "H" not in names(model)
+    assert "ERG_HALF_SPACE_UNUSED" in diagnostics.codes()
+
+
+_SQUARE = "SHELL_SCS_RECTANGLE(xmax = 0.5, ymax = 0.5, nbase1 = 7)"
+
+
+@pytest.mark.parametrize(
+    "between", ["", "DELETE_GEOMETRY(geometry = H);\n"], ids=["assigned", "deleted"]
+)
+def test_a_name_that_was_a_half_space_can_hold_a_shell(tmp_path: Path, between: str) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        f"GEOMETRY H;\nH = SHELL_HALF_SPACE(height = 1.0);\n{between}H = {_SQUARE};\n",
+        "H",
+    )
+    assert model.get_item("H").primitive.surface_area() == pytest.approx(0.25)
+    assert "ERG_HALF_SPACE_UNUSED" not in diagnostics.codes()
+
+
+def test_a_half_space_in_a_sum_is_refused_and_makes_no_surface(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, "GEOMETRY H;\nH = SHELL_HALF_SPACE(height = 1.0);\n", "KEEPER + H"
+    )
+    assert "ERG_HALF_SPACE_OPERAND" in diagnostics.codes()
+    assert "H" not in names(model)
+
+
+def test_a_half_space_moved_after_its_cut_is_refused(tmp_path: Path) -> None:
+    """The cut keeps the plane where it was; moving the plane later is named, not half-done."""
+    body = (
+        "GEOMETRY UPRIGHT;\nUPRIGHT = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], "
+        "point2 = [1.0, 0.0, 0.0], point4 = [0.0, 0.0, 1.0], nbase1 = 1);\n"
+        "GEOMETRY H;\nH = SHELL_HALF_SPACE(height = 0.25);\nGEOMETRY CUT;\nCUT = UPRIGHT - H;\n"
+        "H = TRANSLATE(object_name = H, z_dist = 0.5);\n"
+    )
+    model, diagnostics = build(tmp_path, body, "CUT")
+    assert "ERG_CUTTER_MOVED" in diagnostics.codes()
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_cut_group("CUT").mesh)))
+    assert area == pytest.approx(0.25, rel=1e-9)
+
+
+_FLAT_PLATE = (
+    "GEOMETRY FLAT;\nFLAT = SHELL_RECTANGLE(point1 = [0.0, 0.0, 0.0], point2 = [1.0, 0.0, 0.0], "
+    "point4 = [0.0, 1.0, 0.0], nodes1 = 4, nodes2 = 4, nbase1 = 1);\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("tool", "kept"),
+    [
+        # A 0.4 x 0.5 box through the plate: what it encloses is kept.
+        (
+            "TOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1]);",
+            0.4 * 0.5,
+        ),
+        # The same box moved half off the plate.
+        (
+            "TOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1]);\n"
+            "TOOL = TRANSLATE(object_name = TOOL, x_dist = 0.6);",
+            0.2 * 0.5,
+        ),
+        # With sense = -1 the box punches a hole instead.
+        (
+            "TOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1], sense = -1);",
+            1.0 - 0.4 * 0.5,
+        ),
+        # An upright prism on a right triangle with legs 0.5 and 0.4.
+        (
+            "TOOL = SHELL_TRIANGULAR_PRISM(point1 = [0.1, 0.1, -0.1], point2 = [0.6, 0.1, -0.1], "
+            "point3 = [0.1, 0.5, -0.1], point4 = [0.1, 0.1, 0.1]);",
+            0.5 * 0.5 * 0.4,
+        ),
+    ],
+)
+def test_a_box_or_a_prism_keeps_what_it_encloses(tmp_path: Path, tool: str, kept: float) -> None:
+    """``sense = 1`` keeps the inside, written as the half spaces beyond the faces."""
+    body = f"{_FLAT_PLATE}GEOMETRY TOOL;\n{tool}\nGEOMETRY CUT;\nCUT = FLAT - TOOL;\n"
+    model, diagnostics = build(tmp_path, body, "CUT")
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_cut_group("CUT").mesh)))
+    assert area == pytest.approx(kept, rel=1e-9)
+    assert "ERG_CUTTER_SENSE" not in diagnostics.codes()
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        # The prism's points listed the other way round: the top is below the base.
+        "TOOL = SHELL_TRIANGULAR_PRISM(point1 = [0.1, 0.1, -0.1], point2 = [0.1, 0.5, -0.1], "
+        "point3 = [0.6, 0.1, -0.1], point4 = [0.1, 0.1, 0.1]);",
+        # The box's third edge points down: a left-handed set.
+        "TOOL = SHELL_BOX(point1 = [0.2, 0.1, 0.1], point2 = [0.6, 0.1, 0.1], "
+        "point3 = [0.2, 0.6, 0.1], point4 = [0.2, 0.1, -0.1]);",
+    ],
+    ids=["prism", "box"],
+)
+def test_a_keeping_cutter_given_left_handed_is_refused_and_cuts_nothing(
+    tmp_path: Path, tool: str
+) -> None:
+    body = f"{_FLAT_PLATE}GEOMETRY TOOL;\n{tool}\nGEOMETRY CUT;\nCUT = FLAT - TOOL;\n"
+    model, diagnostics = build(tmp_path, body, "CUT")
+    assert "ERG_CUTTER_POINTS" in diagnostics.codes()
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_group("CUT").mesh)))
+    assert area == pytest.approx(1.0)
+
+
+def test_a_keeping_box_moved_after_its_cut_is_refused(tmp_path: Path) -> None:
+    body = (
+        f"{_FLAT_PLATE}GEOMETRY TOOL;\nTOOL = SHELL_BOX(point1 = [0.2, 0.1, -0.1], "
+        "point2 = [0.6, 0.1, -0.1], point3 = [0.2, 0.6, -0.1], point4 = [0.2, 0.1, 0.1]);\n"
+        "GEOMETRY CUT;\nCUT = FLAT - TOOL;\nTOOL = TRANSLATE(object_name = TOOL, x_dist = 0.6);\n"
+    )
+    model, diagnostics = build(tmp_path, body, "CUT")
+    assert "ERG_CUTTER_MOVED" in diagnostics.codes()
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_cut_group("CUT").mesh)))
+    assert area == pytest.approx(0.4 * 0.5, rel=1e-9)
+
+
+@pytest.mark.skipif(not hasattr(pcc.gmm, "CutSense"), reason="the core's cuts hold no sense")
+def test_a_curved_cutter_keeps_what_it_encloses(tmp_path: Path) -> None:
+    """On a core whose cut groups hold a sense, `sense = 1` keeps the inside."""
+    model, diagnostics = build(tmp_path, KEEPING_CUT, "KEEPER + PUNCHED")
+    assert "ERG_CUTTER_SENSE" not in diagnostics.codes()
+    (cut,) = [g for g in model.children_recursive() if isinstance(g, GeometryGroupCutted)]
+    assert list(cut.cut_senses) == [pcc.gmm.CutSense.KEEP_INSIDE]
+    # The 0.4 x 0.4 target keeps the disc of radius 0.1 under the cutter, a
+    # triangulated circle (the triangles stand for both sides).
+    area = float(np.sum(pcc.gmm.compute_areas(cut.mesh)))
+    assert area == pytest.approx(math.pi * 0.1**2, rel=1e-2)
+
+
+@pytest.mark.skipif(hasattr(pcc.gmm, "CutSense"), reason="the core's cuts hold a sense")
 def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -> None:
     """A `sense = 1` cut inverts what a cut means, and there is no way to say it."""
     model, diagnostics = build(tmp_path, KEEPING_CUT, "KEEPER + PUNCHED")
@@ -583,13 +754,18 @@ def test_a_cut_that_keeps_what_the_cutter_encloses_is_an_error(tmp_path: Path) -
     ]
 
 
-def test_a_node_without_geometry_has_nowhere_to_go(tmp_path: Path) -> None:
-    """A geometry model holds shapes, and this construct describes none."""
+def test_a_node_without_geometry_is_kept_beside_the_shapes(tmp_path: Path) -> None:
+    """No shape in the scene tree, but a node with its capacity, position and label."""
     model, diagnostics = build(tmp_path, LUMP, "KEEPER + LUMP")
-    unsupported = [note for note in diagnostics if note.code == "ERG_UNSUPPORTED_CONSTRUCT"]
-    assert len(unsupported) == 1
-    assert "NON_GEOMETRIC_THERMAL_NODE" in unsupported[0].message
     assert "LUMP" not in names(model)
+    (node,) = model.non_geometric_nodes
+    assert (node.name, node.node_number, node.label) == ("LUMP", 10500, "lump")
+    assert node.position == pytest.approx((7.0, 0.0, 0.0))
+    # Volume x density x specific heat of Steel.
+    assert node.capacity() == pytest.approx(0.001 * 7900.0 * 500.0)
+    assert "ERG_UNSUPPORTED_CONSTRUCT" not in diagnostics.codes()
+    # The sub-model name has nowhere to go, as for a shell.
+    assert "ERG_DROPPED_SUBMODEL" in diagnostics.codes()
 
 
 def test_a_removed_face_is_an_error_because_the_area_is_wrong(tmp_path: Path) -> None:
@@ -612,18 +788,20 @@ def test_the_corpus_drops_no_geometry_at_all(corpus: tuple) -> None:
     assert sorted(serious) == ["ERG_FINITE_ELEMENT", "ERG_KINEMATIC_ASSEMBLY"]
 
 
-def test_a_variable_rebound_after_use_does_not_change_what_was_built(
+def test_a_variable_rebound_after_use_changes_the_shells_given_it_by_name(
     corpus: tuple,
 ) -> None:
-    """Values freeze where they are read, and the redefinition is reported."""
+    """A shell given ``semi_ang = SEMI`` holds the variable, not its value then."""
     model, diagnostics = corpus
-    assert "ERG_REBOUND_VARIABLE" in diagnostics.codes()
-    # Both cones take `semi_ang = SEMI`, the first at 30 degrees and the second
-    # after the rebinding to 45.  Equal areas would mean one of them had picked
-    # up the other's value.
-    early = model.get_item("SCS_CONE").primitive.surface_area()
-    late = model.get_item("LATE_CONE").primitive.surface_area()
-    assert early != pytest.approx(late)
+    assert "ERG_FOLLOWED_VARIABLE" in diagnostics.codes()
+    assert "ERG_REBOUND_VARIABLE" not in diagnostics.codes()
+    # The first cone is built while SEMI is 30 degrees, the second after the
+    # rebinding to 45; both end at 45, as the STEP-TAS twin of the corpus has
+    # it, so the first one's area is that of a 45-degree half cone.
+    semi = math.radians(45.0)
+    assert model.get_item("SCS_CONE").primitive.surface_area() == pytest.approx(
+        0.5 * math.pi * (0.05 + 0.25) * math.tan(semi) * (0.20 / math.cos(semi))
+    )
 
 
 def test_the_one_sided_activities_survive_whole(corpus: tuple) -> None:
