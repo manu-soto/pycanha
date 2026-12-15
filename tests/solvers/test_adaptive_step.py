@@ -53,7 +53,7 @@ def test_adaptive_steps_follow_the_error_and_end_at_the_outputs():
     temperatures = np.asarray(solver.output_model.T.values)[:, 0]
     assert np.max(np.abs(temperatures - exact(times))) < 1e-2
 
-    report = solver.report
+    report = solver.report()
     assert report.steps >= 9
     assert 0.0 < report.min_step <= report.max_step <= 30.0
     assert report.max_step_error <= 1e-3
@@ -67,6 +67,6 @@ def test_fixed_steps_stay_the_default():
     assert solver.resolved_settings().time_step_mode == pc.solvers.TimeStepMode.FIXED
     solver.initialize()
     solver.solve()
-    assert solver.report.steps == 10
-    assert solver.report.max_step == 0.0
+    assert solver.report().steps == 10
+    assert solver.report().max_step == 0.0
     assert math.isclose(np.asarray(solver.output_model.T.times)[-1], 100.0)
