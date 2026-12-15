@@ -16,6 +16,8 @@ selector and the pair of per-side booleans that file formats tend to store.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import pycanha_core as pcc
 
 ThermalMesh = pcc.gmm.ThermalMesh
@@ -56,3 +58,43 @@ def with_side(selector: pcc.gmm.ActiveSide, side: int, *, active: bool) -> pcc.g
     sides = list(active_sides(selector))
     sides[side - 1] = active
     return active_side(side1=sides[0], side2=sides[1])
+
+
+def is_single_node(mesh: pcc.gmm.ThermalMesh) -> bool:
+    """Whether each side of the mesh puts all of its faces on one node.
+
+    True for a mesh of one face pair, and for any mesh whose node steps are
+    both 0 (every face of a side on its start node).
+    """
+    pairs = (len(mesh.dir1_mesh) - 1) * (len(mesh.dir2_mesh) - 1)
+    return pairs == 1 or (mesh.node1_step == 0 and mesh.node2_step == 0)
+
+
+def subdivide(mesh: pcc.gmm.ThermalMesh, cells: int) -> pcc.gmm.ThermalMesh:
+    """Cut every interval of both of the mesh's cut vectors in ``cells`` equal parts.
+
+    Only for a single-node mesh (:func:`is_single_node`): its sides keep their
+    start node and the node steps become 0, so every new face lies on the node
+    the old faces were on, and the cuts the mesh had stay where they were.
+    The mesh is changed in place and returned; give it back to its item
+    (``item.thermal_mesh = mesh``) so that the model meshes it again.
+    """
+    if cells < 1:
+        msg = f"cells must be at least 1, not {cells}"
+        raise ValueError(msg)
+    if not is_single_node(mesh):
+        msg = "only a mesh with one node per side can be subdivided on its node"
+        raise ValueError(msg)
+
+    def cut(values: list[float]) -> list[float]:
+        out = [values[0]]
+        for low, high in pairwise(values):
+            out.extend(low + (high - low) * k / cells for k in range(1, cells))
+            out.append(high)
+        return out
+
+    mesh.dir1_mesh = cut(list(mesh.dir1_mesh))
+    mesh.dir2_mesh = cut(list(mesh.dir2_mesh))
+    mesh.node1_step = 0
+    mesh.node2_step = 0
+    return mesh

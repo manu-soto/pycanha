@@ -13,6 +13,7 @@ from ..plot import picking, polydata, properties
 from ..plot.render import render
 from ..plot.scene import face_items
 from .io import GeometryIo
+from .thermalmesh import is_single_node, subdivide
 
 #: Actor name of the time readout, so each frame replaces the previous one.
 _TIME_LABEL = "_time_label"
@@ -28,7 +29,7 @@ _TIME_LABEL = "_time_label"
 DEFAULT_DEVIATION_TOLERANCE = 1e-4
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -468,6 +469,50 @@ class GeometryModel(pcc.gmm.GeometryModel):
         into the full mesh. The parts feed :class:`pycanha_core.radiative.RadiativeScene`.
         """
         return super().mesh_parts(list(split))
+
+    def subdivide_single_node_items(
+        self, cells: int, items: Iterable[str] | None = None
+    ) -> list[str]:
+        """Cut each face of the single-node items in ``cells`` x ``cells`` faces on its node.
+
+        An item whose mesh puts all the faces of each side on one node
+        (:func:`~pycanha.gmm.thermalmesh.is_single_node`) gets every interval
+        of its cut vectors cut in ``cells`` equal parts, all the new faces on
+        the node the item had. The nodes, their areas and the optics stay as
+        they were; only the faces get smaller.
+
+        It is for radiation: an exchange result spreads the light a face
+        reflects diffusely, or emits, evenly over the face, so a large face
+        partly in shade (a solar panel, a sun shield) sends its reflected
+        sunlight from where it is lit only once it is cut finer
+        (``SolarDiffuse.Tally`` with ``absorb_diffuse_sources``). A model
+        whose conduction is computed from its faces conducts differently once
+        refined: refine the model the radiative scene is built from.
+
+        ``items``: the names of the items to refine (each must exist and be a
+        single-node item); all single-node items when ``None``. Returns the
+        names of the items refined.
+        """
+        wanted = None if items is None else set(items)
+        refined = []
+        for geometry in self.children_recursive():
+            if not isinstance(geometry, pcc.gmm.GeometryItem):
+                continue
+            if wanted is not None and geometry.name not in wanted:
+                continue
+            mesh = geometry.thermal_mesh
+            if not is_single_node(mesh):
+                if wanted is not None:
+                    msg = f"item {geometry.name!r} carries more than one node on a side"
+                    raise ValueError(msg)
+                continue
+            geometry.thermal_mesh = subdivide(mesh, cells)
+            refined.append(geometry.name)
+        if wanted is not None and len(refined) != len(wanted):
+            missing = sorted(wanted - set(refined))
+            msg = f"no geometry item named {missing}"
+            raise ValueError(msg)
+        return refined
 
     def material_table(self) -> pcc.radiative.MaterialTable:
         """Build the per-face ``MaterialTable`` from the ThermalMesh data.
