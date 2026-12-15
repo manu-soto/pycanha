@@ -8,6 +8,8 @@
   the temperature of the fifth node after node 10 in ascending node numbers;
 * conductors ``GL(1, 2)`` and ``GR(1, 2)``, in either node order, and
   ``GL(1, 2, 1)``;
+* node identifiers ``D12``: the node's internal number (:mod:`.nodes`), an
+  INTEGER;
 * user constants (the model's parameters, typed by their value: an ``int`` is
   INTEGER, a ``float`` DOUBLE PRECISION, a ``str`` CHARACTER) and control
   constants (:data:`CONTROL_CONSTANTS`), which live in their own mapping;
@@ -36,6 +38,7 @@ import pycanha_core as pcc
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
+from .nodes import internal_number
 from .storage import Constant, FArray, Ref
 
 if TYPE_CHECKING:
@@ -80,6 +83,7 @@ CONTROL_CONSTANTS: dict[str, tuple[FType, int | None]] = {
 }
 
 _NODE_ENTITY_RE = re.compile(r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L)([0-9]+)", re.I)
+_NODE_ID_RE = re.compile(r"D([0-9]+)", re.I)
 _NOT_HELD = frozenset({"QAI", "QEI", "QSI"})
 _COUPLINGS = {"GL": "conductive_couplings", "GR": "radiative_couplings"}
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
@@ -192,6 +196,7 @@ class ThermalModelView:
     declared type of a user constant (an untyped one takes the type of its
     value), which may differ from what the model's parameter holds: a REAL
     store of an untyped ``STATE = 0`` is read and written as INTEGER.
+    ``name`` is the model's name (``SUBMOD``); by default the pycanha model's.
     """
 
     def __init__(
@@ -205,8 +210,10 @@ class ThermalModelView:
         labels: Mapping[int, str] | None = None,
         deck_temperatures: Mapping[int, float] | None = None,
         types: Mapping[str, FType] | None = None,
+        name: str | None = None,
     ) -> None:
         self.tmm = model.tmm if hasattr(model, "tmm") else model
+        self.name = name if name is not None else str(getattr(self.tmm, "name", ""))
         self.arrays = dict(arrays or {})
         self._array_names = {name.upper(): name for name in self.arrays}
         self.control: MutableMapping[str, Value] = control if control is not None else {}
@@ -290,6 +297,9 @@ class ThermalModelView:
             if entity == "L":
                 return self._label(number)
             return self._node_entity(entity, number)
+        identifier = _NODE_ID_RE.fullmatch(name)
+        if identifier is not None:
+            return self._node_id(int(identifier.group(1)))
         key = name.upper()
         if key in CONTROL_CONSTANTS:
             return self._control(key)
@@ -338,6 +348,13 @@ class ThermalModelView:
         return NodeEntity(
             self.tmm.nodes, number, "T", self.temperature_offset, self._deck_temperatures
         )
+
+    def _node_id(self, number: int) -> Constant:
+        internal = internal_number(self._numbers, number)
+        if internal == 0:
+            msg = f"D{number}: node {number} does not exist"
+            raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")
+        return Constant(internal, FType.INTEGER)
 
     def _label(self, number: int) -> Constant:
         if self.labels is None:
