@@ -1,0 +1,228 @@
+"""Expressions of the operations-block language, from tokens to :mod:`.ir`.
+
+Fortran 77 precedence, lowest first: ``.EQV.`` / ``.NEQV.``, ``.OR.``,
+``.AND.``, ``.NOT.``, the relational operators (which do not chain), ``//``,
+binary ``+`` / ``-`` (a leading sign applies to the first term), ``*`` / ``/``,
+and ``**``, which groups from the right.  A sign directly after another
+operator (``A * -B``, ``X ** -1``) is read as gfortran reads it, applying to
+the operand that follows, because ESATAN compiles the blocks with gfortran.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from . import ir
+from .errors import OpsSyntaxError, OpsUnsupportedError
+from .lexer import Token, TokenKind
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+__all__ = ["ExpressionParser", "parse_expression"]
+
+_RELATIONAL = frozenset({".EQ.", ".NE.", ".LT.", ".LE.", ".GT.", ".GE."})
+
+
+def parse_expression(tokens: Sequence[Token], *, line: int = 0, source: str = "") -> ir.Expr:
+    """The expression made of all of ``tokens``."""
+    parser = ExpressionParser(tokens, line=line, source=source)
+    expr = parser.expression()
+    parser.expect_end()
+    return expr
+
+
+def _literal(token: Token) -> ir.Expr | None:
+    """The constant a token stands for, or ``None`` if it is not a literal."""
+    kind = token.kind
+    if kind is TokenKind.INTEGER:
+        return ir.IntConst(int(token.text))
+    if kind in (TokenKind.REAL, TokenKind.DOUBLE):
+        return ir.RealConst(token.text, double=kind is TokenKind.DOUBLE)
+    if kind is TokenKind.STRING:
+        return ir.CharConst(token.text)
+    if kind is TokenKind.LOGICAL:
+        return ir.LogicalConst(token.text == ".TRUE.")
+    return None
+
+
+class ExpressionParser:
+    """Recursive descent over the tokens of one statement."""
+
+    def __init__(self, tokens: Sequence[Token], *, line: int = 0, source: str = "") -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self.line = line
+        self.source = source
+
+    # -- token access ------------------------------------------------------
+
+    def peek(self, ahead: int = 0) -> Token | None:
+        """The token ``ahead`` places on, or ``None`` past the end."""
+        i = self.pos + ahead
+        return self.tokens[i] if i < len(self.tokens) else None
+
+    def at_op(self, *ops: str) -> bool:
+        """True when the next token is one of the operators ``ops``."""
+        token = self.peek()
+        return token is not None and token.is_op(*ops)
+
+    def take(self) -> Token:
+        """Consume and return the next token."""
+        token = self.peek()
+        if token is None:
+            raise self.error("the statement ends too early")
+        self.pos += 1
+        return token
+
+    def expect_op(self, op: str) -> None:
+        """Consume the operator ``op`` or fail."""
+        token = self.peek()
+        if token is None or not token.is_op(op):
+            found = "the end" if token is None else repr(token.text)
+            raise self.error(f"expected {op!r}, found {found}")
+        self.pos += 1
+
+    def expect_end(self) -> None:
+        """Fail unless every token was consumed."""
+        token = self.peek()
+        if token is not None:
+            raise self.error(f"unexpected {token.text!r}")
+
+    def error(self, message: str) -> OpsSyntaxError:
+        """A syntax error at this statement."""
+        return OpsSyntaxError(message, line=self.line, source=self.source)
+
+    # -- grammar -----------------------------------------------------------
+
+    def expression(self) -> ir.Expr:
+        """A full expression (the lowest-precedence level)."""
+        left = self._disjunction()
+        while self.at_op(".EQV.", ".NEQV."):
+            op = self.take().text
+            left = ir.Binary(op, left, self._disjunction())
+        return left
+
+    def _disjunction(self) -> ir.Expr:
+        left = self._conjunction()
+        while self.at_op(".OR."):
+            self.take()
+            left = ir.Binary(".OR.", left, self._conjunction())
+        return left
+
+    def _conjunction(self) -> ir.Expr:
+        left = self._negation()
+        while self.at_op(".AND."):
+            self.take()
+            left = ir.Binary(".AND.", left, self._negation())
+        return left
+
+    def _negation(self) -> ir.Expr:
+        if self.at_op(".NOT."):
+            self.take()
+            return ir.Unary(".NOT.", self._negation())
+        return self._relation()
+
+    def _relation(self) -> ir.Expr:
+        left = self._concatenation()
+        if self.at_op(*_RELATIONAL):
+            op = self.take().text
+            left = ir.Binary(op, left, self._concatenation())
+            if self.at_op(*_RELATIONAL):
+                raise self.error("relational operators do not chain; use .AND.")
+        return left
+
+    def _concatenation(self) -> ir.Expr:
+        left = self._sum()
+        while self.at_op("//"):
+            self.take()
+            left = ir.Binary("//", left, self._sum())
+        return left
+
+    def _sum(self) -> ir.Expr:
+        if self.at_op("+", "-"):
+            op = self.take().text
+            left: ir.Expr = ir.Unary(op, self._product())
+        else:
+            left = self._product()
+        while self.at_op("+", "-"):
+            op = self.take().text
+            left = ir.Binary(op, left, self._product())
+        return left
+
+    def _product(self) -> ir.Expr:
+        left = self._signed_power()
+        while self.at_op("*", "/"):
+            op = self.take().text
+            left = ir.Binary(op, left, self._signed_power())
+        return left
+
+    def _signed_power(self) -> ir.Expr:
+        # Only reached at the start of a factor: a sign here follows another
+        # operator, the gfortran extension.
+        if self.at_op("+", "-"):
+            op = self.take().text
+            return ir.Unary(op, self._signed_power())
+        return self._power()
+
+    def _power(self) -> ir.Expr:
+        base = self._primary()
+        if self.at_op("**"):
+            self.take()
+            return ir.Binary("**", base, self._signed_power())
+        return base
+
+    def _primary(self) -> ir.Expr:
+        token = self.take()
+        literal = _literal(token)
+        if literal is not None:
+            return literal
+        if token.kind is TokenKind.NAME:
+            return self._named(token)
+        if token.is_op("("):
+            inner = self.expression()
+            if self.at_op(","):
+                raise OpsUnsupportedError("COMPLEX", line=self.line, source=self.source)
+            self.expect_op(")")
+            return inner
+        raise self.error(f"unexpected {token.text!r}")
+
+    def _named(self, token: Token) -> ir.Expr:
+        if self.at_op(":"):
+            raise OpsUnsupportedError(
+                "submodel reference",
+                f"{token.text}:... names a submodel entity; submodels are not supported yet",
+                line=self.line,
+                source=self.source,
+            )
+        if not self.at_op("("):
+            return ir.Name(token.text)
+        self.take()
+        args = self.arguments()
+        if self.at_op("("):
+            raise OpsUnsupportedError(
+                "substring of an array element", line=self.line, source=self.source
+            )
+        return ir.Apply(token.text, args)
+
+    def arguments(self) -> tuple[ir.Expr | ir.Slice, ...]:
+        """The arguments after an opening parenthesis, through the closing one."""
+        args: list[ir.Expr | ir.Slice] = []
+        if self.at_op(")"):
+            self.take()
+            return ()
+        while True:
+            args.append(self._argument())
+            if self.at_op(","):
+                self.take()
+                continue
+            self.expect_op(")")
+            return tuple(args)
+
+    def _argument(self) -> ir.Expr | ir.Slice:
+        lower = None if self.at_op(":") else self.expression()
+        if lower is not None and not self.at_op(":"):
+            return lower
+        self.expect_op(":")
+        upper = None if self.at_op(",", ")") else self.expression()
+        return ir.Slice(lower, upper)
