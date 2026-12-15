@@ -16,6 +16,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.conduction
    pycanha.parameters
    pycanha.solvers
+   pycanha.uq
    pycanha.io
    pycanha.log
 

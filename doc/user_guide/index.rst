@@ -17,5 +17,6 @@ Reading and writing model files has its own section,
    steady_state
    transient
    parameters_formulas
+   uncertainty
    callbacks
    logging

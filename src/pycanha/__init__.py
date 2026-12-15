@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import pycanha_core as pcc
 
-    from . import conduction, gmm, io, log, parameters, plot, radiative, solvers, tmm
+    from . import conduction, gmm, io, log, parameters, plot, radiative, solvers, tmm, uq
     from .thermalmodel import ThermalModel
     from .tmm.node import NodeType
 
@@ -37,6 +37,7 @@ __all__ = [
     "radiative",
     "solvers",
     "tmm",
+    "uq",
 ]
 
 
@@ -53,6 +54,7 @@ def __getattr__(name: str) -> Any:
         "radiative": ".radiative",
         "solvers": ".solvers",
         "tmm": ".tmm",
+        "uq": ".uq",
     }
 
     if name in module_exports:
