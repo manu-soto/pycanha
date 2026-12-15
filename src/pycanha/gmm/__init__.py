@@ -40,7 +40,15 @@ from .primitives import (
 )
 from .scene import CutSense, Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
 from .solids import LumpedSolid, VolumeNode
-from .thermalmesh import ActiveSide, ThermalMesh, active_side, active_sides, with_side
+from .thermalmesh import (
+    ActiveSide,
+    ThermalMesh,
+    active_side,
+    active_sides,
+    is_single_node,
+    subdivide,
+    with_side,
+)
 from .through import ThroughThickness
 from .transformations import CoordinateTransformation
 from .trimesh import TriMeshD, TriMeshF
@@ -103,7 +111,9 @@ __all__ = [
     "active_sides",
     "face_pair_geometry",
     "is_closed_solid",
+    "is_single_node",
     "mesh",
     "ops",
+    "subdivide",
     "with_side",
 ]
