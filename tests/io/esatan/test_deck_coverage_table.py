@@ -15,6 +15,7 @@ the row says:
 
 from __future__ import annotations
 
+import importlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,11 @@ if TYPE_CHECKING:
     from pycanha.io.diagnostics import DiagnosticCollector
 
 _TWO_NODES = "$NODES\nD1 = 'a', T = 20.0, C = 1.0;\nD2 = 'b', T = 30.0, C = 1.0;\n"
+# A submodel, written before the main model's blocks.
+_SUBA = (
+    "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0;\nD12 = 'd', T = 2.0, C = 1.0;\n"
+    "$ENDMODEL SUBA\n"
+)
 _CX_ARRAY = "$ARRAYS\n$REAL\nCX(2, 2) = 0.0, 1.0, 100.0, 2.0;\n"
 _KVEC_ARRAY = "$ARRAYS\n$REAL\nKVEC(3) = 1.0, 2.0, 3.0;\n"
 # pycanha's Stefan-Boltzmann constant: the radiative conductors draw no warning.
@@ -117,10 +123,41 @@ EXAMPLES: dict[str, Example] = {
         )
     ),
     "ACDFILE without the file": Example(_TWO_NODES, options="ACDFILE"),
-    "second $MODEL (submodel)": Example(
+    "submodels, $MODEL ... $ENDMODEL inside a model": Example(
+        _SUBA + _TWO_NODES,
+        probe=lambda tm, r: (
+            r.submodel_nodes == {"SUBA:5": 5, "SUBA:12": 12} and _t(tm, 12) == 275.15
+        ),
+    ),
+    "submodel after the blocks of the model that holds it": Example(
         _TWO_NODES + "$MODEL SUBA\n$NODES\nD7 = 'c', T = 1.0;\n$ENDMODEL SUBA\n"
     ),
-    "$ELEMENT / $EXTERNAL / $REPEAT / $VIRTUAL": Example("$REPEAT OTHER\n"),
+    "$MODEL ..., TEMP = unit of a submodel": Example(
+        "$MODEL SUBA, TEMP = K\n$NODES\nD5 = 'c', T = 300.0, C = 1.0;\n$ENDMODEL SUBA\n"
+        + _TWO_NODES,
+        probe=lambda tm, _r: _t(tm, 5) == pytest.approx(300.0) and _t(tm, 1) == 293.15,
+    ),
+    "$REPEAT of a submodel of the file": Example(
+        _SUBA + "$MODEL SUBB\n$REPEAT SUBA\n$ENDMODEL SUBB\n" + _TWO_NODES,
+        probe=lambda tm, r: r.submodel_nodes["SUBB:12"] == 212 and _t(tm, 212) == 275.15,
+    ),
+    "$ELEMENT / $EXTERNAL / $VIRTUAL, or $REPEAT in the main model": Example("$REPEAT OTHER\n"),
+    "name of another model without its concatenation": Example(
+        "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0, QI = QMAIN;\n$ENDMODEL SUBA\n"
+        + _TWO_NODES
+        + "$CONSTANTS\n$REAL\nQMAIN = 4.0;\n",
+        probe=lambda tm, _r: tm.tmm.nodes.get_qi(5) == 4.0,
+    ),
+    "$CONTROL constants of a submodel": Example(
+        "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0;\n"
+        "$CONSTANTS\n$CONTROL\nRELXCA = 0.5;\n$ENDMODEL SUBA\n" + _TWO_NODES,
+        probe=lambda _tm, r: r.control_constants.get("RELXCA") == 0.5,
+    ),
+    "$EXECUTION or $OUTPUTS of a submodel": Example(
+        "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0;\n"
+        "$EXECUTION\n      CALL SOLVFM\n$ENDMODEL SUBA\n" + _TWO_NODES,
+        probe=lambda _tm, r: "$EXECUTION" not in r.block_texts,
+    ),
     "$INCLUDE": Example(
         '$NODES\n$INCLUDE "coverage.nodes"\n',
         files={"coverage.nodes": "D1 = 'a', T = 20.0, C = 1.0;\n"},
@@ -266,6 +303,14 @@ EXAMPLES: dict[str, Example] = {
         "$NODES\nF5 = 'f', A = 0.1, FD = 0.01, FL = 1.0, P = 1.0E5, T = 20.0;\n"
     ),
     "supernode (= SUB:n + ...)": Example(
+        _SUBA + _TWO_NODES + "D8 = 'S' = SUBA:5 + SUBA:12, T = 1.0;\n",
+        probe=lambda tm, r: (
+            tm.tmm.nodes.is_node(8)
+            and not tm.tmm.nodes.is_node(5)
+            and r.supernodes == {8: ("SUBA:5", "SUBA:12")}
+        ),
+    ),
+    "supernode of a submodel the file does not define": Example(
         _TWO_NODES + "D8 = 'S' = SUB:5 + SUB:12, T = 1.0;\n",
         probe=lambda tm, _r: tm.tmm.nodes.is_node(8),
     ),
@@ -342,7 +387,31 @@ EXAMPLES: dict[str, Example] = {
     "M, GP (fluid loop)": Example(_TWO_NODES + "$CONDUCTORS\nM(1, 2) = 0.5;\nGP(1, 2) = 2.0;\n"),
     "unrecognised conductor definition": Example(_TWO_NODES + "$CONDUCTORS\nGX(1, 2) = 0.5;\n"),
     "conductor to a submodel node, GL(SUB:n, m)": Example(
+        _SUBA + _TWO_NODES + "$CONDUCTORS\nGL(SUBA:5, 2) = 0.5;\n",
+        probe=lambda tm, _r: _gl(tm, 5, 2) == 0.5,
+    ),
+    "conductor to a submodel the file does not define": Example(
         _TWO_NODES + "$CONDUCTORS\nGL(SUB:1, 2) = 0.5;\n"
+    ),
+    "GV between submodels": Example(
+        _SUBA
+        + "$MODEL SUBB\n$NODES\nD7 = 'e', T = 1.0, C = 1.0;\n$ENDMODEL SUBB\n"
+        + _TWO_NODES
+        + "$CONDUCTORS\nGV(SUBA:5, SUBB:7) = 0.5;\n"
+    ),
+    "conductor between two constituents of one supernode": Example(
+        _SUBA
+        + _TWO_NODES
+        + "D8 = 'S' = SUBA:5 + SUBA:12, T = 1.0;\n"
+        + "$CONDUCTORS\nGL(SUBA:5, SUBA:12) = 3.0;\nGL(1, 8) = 0.5;\n",
+        probe=lambda tm, _r: _gl(tm, 1, 8) == 0.5,
+    ),
+    "constituent of a supernode named above the model that defines the supernode": Example(
+        "$MODEL MID\n$MODEL LEAF\n$NODES\nD5 = 'c', T = 1.0, C = 1.0;\n$ENDMODEL LEAF\n"
+        "$NODES\nD9 = 'p' = LEAF:5, T = 1.0, C = 1.0;\n$ENDMODEL MID\n"
+        + _TWO_NODES
+        + "$CONDUCTORS\nGL(MID:LEAF:5, 1) = 0.5;\n",
+        probe=lambda tm, _r: tm.tmm.nodes.is_node(9) and _gl(tm, 9, 1) == 0.5,
     ),
     "two-dimensional real array": Example(
         _CX_ARRAY + _TWO_NODES,
@@ -472,7 +541,12 @@ def test_the_row_states_what_the_reader_does(row: deck_coverage.Row, tmp_path: P
 
 
 def test_every_code_the_reader_reports_is_described() -> None:
-    source = Path(reader_module.__file__).read_text(encoding="utf-8")
+    # The reader and the module that joins a file's submodels into one model.
+    submodels_module = importlib.import_module("pycanha.io.esatan.submodels")
+    source = "".join(
+        Path(str(module.__file__)).read_text(encoding="utf-8")
+        for module in (reader_module, submodels_module)
+    )
     reported = set(re.findall(r'"(DECK_[A-Z0-9_]+)"', source))
     assert reported <= deck_coverage.codes(), sorted(reported - deck_coverage.codes())
 
