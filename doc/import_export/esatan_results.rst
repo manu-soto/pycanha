@@ -271,14 +271,21 @@ read as one model, the way ESATAN-TMS joins them:
   model that defines it; its constituents leave the model, their conductors are
   the supernode's, and a conductor between two constituents of one supernode is
   dropped, as in ESATAN-TMS (``reader.supernodes``);
-- the node numbers are kept when no two nodes of the joined model share one;
-  otherwise each submodel's numbers are moved up by its own multiple of the first
-  power of ten above every node number of the file, in the order the submodels
-  are written (with numbers below 100: ``PANEL:1`` is 101, ``BOX:1`` is 201).
-  ``ESATANReader(tm, submodel_numbers=...)`` chooses: ``"auto"`` (the default),
-  ``"keep"``, ``"offset"``, or a mapping of each submodel's offset
-  (``{"PANEL": 1000}``). ``reader.submodel_nodes`` gives the number of every
-  node of a submodel (``"PANEL:3"`` -> 1);
+- the nodes of each submodel go to a pycanha-core submodel of the same name
+  (``tm.tmm.add_submodel``; lower case, a nested one named by its path,
+  ``MID:LEAF`` -> ``mid__leaf``) with their numbers as written, so two
+  submodels may both have a node 1: ``tm.tmm.nodes.get_T(1, panel)``, with
+  ``panel = tm.tmm.submodel_id("panel")``, is node 1 of ``PANEL``. The main
+  model's nodes stay in ROOT with their numbers. Entities and conductors of
+  submodel nodes are written as pycanha-core writes them (``T:panel:3``,
+  ``GL(panel:1, box:2)``), also in the translated operations blocks.
+  ``reader.submodel_nodes`` gives where every node of a submodel went
+  (``"PANEL:3"`` -> ``"panel:3"``). A model with nodes in submodels refuses the
+  functions that answer with node numbers alone (``nodes.node_numbers()``,
+  ``couplings.to_arrays()``); ``pycanha.tmm.keys`` names its nodes by key
+  instead (number and submodel in one integer, the number itself for ROOT), and
+  ``tm.tmm.flatten()`` or ``tm.tmm.flattened()`` gives a model with every node
+  in ROOT for a tool that needs one;
 - a submodel's ``$SUBROUTINES``, ``$INITIAL``, ``$VARIABLES1`` and
   ``$VARIABLES2`` come before the main model's, the innermost first, as
   ESATAN-TMS calls them; its ``$EXECUTION`` and ``$OUTPUTS`` are ignored, as
