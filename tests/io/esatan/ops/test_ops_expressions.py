@@ -82,7 +82,7 @@ def test_syntax_errors(text: str, message: str) -> None:
 @pytest.mark.parametrize(
     ("text", "construct"),
     [
-        ("T:PANEL:10", "submodel reference"),
+        ("PANEL:QP", "submodel reference"),
         ("(1.0, 2.0)", "COMPLEX"),
         ("NAMES(2)(1:3)", "substring of an array element"),
     ],
