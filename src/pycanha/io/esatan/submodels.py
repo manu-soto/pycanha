@@ -52,7 +52,7 @@ from .preprocessor import is_fortran_comment_line, strip_data_comments
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-__all__ = ["Flattened", "Message", "Numbering", "flatten", "model_count"]
+__all__ = ["Flattened", "Message", "Numbering", "core_syntax", "flatten", "model_count"]
 
 #: How the node numbers of the submodels are chosen: ``"auto"`` keeps them
 #: when no two nodes left in the model share a number and moves them up
@@ -175,6 +175,20 @@ class Flattened:
     offsets: dict[str, int]
     """Each submodel -> what its node numbers were moved up by (0: kept)."""
     messages: tuple[Message, ...]
+    core_names: dict[str, str] = field(default_factory=dict)
+    """Each submodel -> the name of the pycanha-core submodel its nodes go to:
+    the concatenated name joined by ``__``, in lower case (``"MID:LEAF"`` ->
+    ``"mid__leaf"``; the core has no nested submodels)."""
+    placements: tuple[tuple[str, int, int], ...] = ()
+    """Each node left in a submodel: (submodel, its number there, its number
+    in the one-model text)."""
+    flat_labels: dict[int, str] = field(default_factory=dict)
+    """A number of the one-model text that belongs to a submodel node -> that
+    node as pycanha-core writes it (``"panel:3"``)."""
+    core_labels: dict[str, str] = field(default_factory=dict)
+    """``"PANEL:3"`` -> the node as pycanha-core writes it once the nodes are
+    in their submodels: ``"panel:3"``, or the supernode it went into
+    (``"1"`` for a supernode of the main model)."""
 
 
 def model_count(text: str) -> int:
@@ -1351,6 +1365,8 @@ def flatten(text: str, *, numbering: Numbering = "auto") -> Flattened:
             for (model, alias), mangled in joiner.alias_mangled.items()
         }
     )
+    core_names = _core_names(main)
+    placements, flat_labels, core_labels = _placements(joiner, core_names)
     return Flattened(
         text=flat,
         submodels=tuple(model.label for model in main.walk() if model is not main),
@@ -1361,4 +1377,90 @@ def flatten(text: str, *, numbering: Numbering = "auto") -> Flattened:
             model.label: offset for model, offset in joiner.offsets.items() if model is not main
         },
         messages=tuple(joiner.messages),
+        core_names=core_names,
+        placements=placements,
+        flat_labels=flat_labels,
+        core_labels=core_labels,
+    )
+
+
+def _core_names(main: _Model) -> dict[str, str]:
+    """Each submodel's pycanha-core name: its concatenated name joined by ``__``, lower case."""
+    names: dict[str, str] = {}
+    taken: dict[str, str] = {}
+    for model in main.walk():
+        if model is main:
+            continue
+        name = _SEPARATOR.join(model.path).lower()
+        if name == "root" or name in taken:
+            other = "pycanha-core's ROOT" if name == "root" else f"submodel {taken[name]}"
+            msg = (
+                f"submodel {model.label} would be the pycanha-core submodel {name!r}, which is "
+                f"{other}'s name"
+            )
+            raise EsatanParseError(msg)
+        taken[name] = model.label
+        names[model.label] = name
+    return names
+
+
+def _placements(
+    joiner: _Joiner, core_names: dict[str, str]
+) -> tuple[tuple[tuple[str, int, int], ...], dict[int, str], dict[str, str]]:
+    """Where every submodel node goes in pycanha-core's submodels (see :class:`Flattened`)."""
+    main = joiner.main
+    placements: list[tuple[str, int, int]] = []
+    flat_labels: dict[int, str] = {}
+    core_labels: dict[str, str] = {}
+    for model in main.walk():
+        for number in model.nodes:
+            key: tuple[_Model, int] = (model, number)
+            while key in joiner.merged:
+                key = joiner.merged[key][0]
+            home, home_number = key
+            label = str(home_number) if home is main else f"{core_names[home.label]}:{home_number}"
+            if model is main:
+                continue
+            core_labels[f"{model.label}:{number}"] = label
+            if (model, number) not in joiner.merged:
+                flat = joiner.offsets[model] + number
+                placements.append((model.label, number, flat))
+                flat_labels[flat] = label
+    return tuple(placements), flat_labels, core_labels
+
+
+_CORE_ENTITY_RE = re.compile(
+    rf"(?P<skip>'(?:[^']|'')*'?|\"[^\"\n]*\"?|#[^\n]*)"
+    rf"|(?<![\w.:])(?P<ename>{'|'.join(_ENTITIES)})(?P<number>\d+)(?![\w.])"
+    rf"|(?P<kind>(?<![\w.:])(?:GL|GR|GF))\s*\(\s*(?P<n1>\d+)\s*,\s*(?P<n2>\d+)\s*(?P<rest>[,)])",
+    re.IGNORECASE,
+)
+
+
+def core_syntax(text: str, flat_labels: Mapping[int, str]) -> str:
+    """An operations block of the one-model text with its submodel nodes written for pycanha-core.
+
+    ``T101`` -> ``T:panel:1``, ``GL(101, 5)`` -> ``GL(panel:1, 5)``, for the
+    numbers ``flat_labels`` gives; every other number is left as it is (a node
+    number passed to a routine as a plain integer is not one this can tell).
+    Fortran comment lines, ``#`` comments and strings are left alone.
+    """
+    if not flat_labels:
+        return text
+
+    def node(number: str) -> str:
+        return flat_labels.get(int(number), number)
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group("skip") is not None:
+            return match.group(0)
+        if match.group("ename") is not None:
+            label = flat_labels.get(int(match.group("number")))
+            return match.group(0) if label is None else f"{match.group('ename')}:{label}"
+        kind, rest = match.group("kind"), match.group("rest")
+        return f"{kind}({node(match.group('n1'))}, {node(match.group('n2'))}{rest}"
+
+    return "\n".join(
+        line if is_fortran_comment_line(line) else _CORE_ENTITY_RE.sub(replace, line)
+        for line in text.split("\n")
     )

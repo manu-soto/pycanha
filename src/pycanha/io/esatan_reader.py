@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 
     from pycanha.io.diagnostics import Diagnostic
     from pycanha.io.esatan.submodels import Flattened
-    from pycanha.io.esatan.submodels import Numbering as SubmodelNumbering
     from pycanha.thermalmodel import ThermalModel
 
 _ANALYSIS_GROUP: Final[str] = "AnalysisSet1"
@@ -380,14 +379,13 @@ class ESATANReader:
     METHOD asks for (``formula_iterations``); the default, ``"pycanha"``,
     leaves the solvers as they are.
 
-    A file with submodels is read as one model, the way ESATAN-TMS joins
-    them (:mod:`pycanha.io.esatan.submodels`: supernodes, conductors between
-    submodels, their constants and arrays).  ``submodel_numbers`` says how
-    its nodes are numbered: ``"auto"`` (the default) keeps the written
-    numbers when no two nodes of the joined model share one and moves each
-    submodel's up otherwise; ``"keep"`` and ``"offset"`` choose one of the
-    two; a mapping gives each submodel's offset.  :attr:`submodel_nodes`
-    says which number each node of a submodel has.
+    A file with submodels keeps them: each submodel's nodes go to a
+    pycanha-core submodel with their numbers as written (``PANEL:3`` is node
+    3 of submodel ``panel``; a submodel of a submodel, ``MID:LEAF``, is
+    ``mid__leaf``), joined by the conductors between submodels and by the
+    supernodes, as ESATAN-TMS joins them (:mod:`pycanha.io.esatan.submodels`).
+    :attr:`submodel_nodes` says where each node went; ``tmm.flatten()`` gives
+    plain numbers to a tool that wants them.
     """
 
     def __init__(
@@ -398,7 +396,6 @@ class ESATANReader:
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
         argument_mismatch: Literal["refuse", "convert"] = "refuse",
         solver: Literal["pycanha", "esatan"] = "pycanha",
-        submodel_numbers: SubmodelNumbering = "auto",
     ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
@@ -417,17 +414,6 @@ class ESATANReader:
             msg = f"solver must be 'pycanha' or 'esatan', not {solver!r}"
             raise ValueError(msg)
         self._solver = solver
-        self._submodel_numbers: SubmodelNumbering = submodel_numbers
-        if isinstance(submodel_numbers, str) and submodel_numbers not in (
-            "auto",
-            "keep",
-            "offset",
-        ):
-            msg = (
-                "submodel_numbers must be 'auto', 'keep', 'offset' or a mapping, "
-                f"not {submodel_numbers!r}"
-            )
-            raise ValueError(msg)
         self._reset("")
 
     def _reset(self, source: str) -> None:
@@ -475,8 +461,10 @@ class ESATANReader:
         self._fluid_nodes: set[int] = set()
         # Inactive (X) nodes and the conductors that reach them: outside the
         # network, as ESATAN-TMS leaves them out of the solution.
-        self._inactive_nodes: dict[int, Any] = {}
-        self._inactive_conductors: list[tuple[str, int, int, float | str]] = []
+        # Keyed by number; after the nodes of submodels are placed, a node of a
+        # submodel by its pycanha-core text ("panel:3").
+        self._inactive_nodes: dict[int | str, Any] = {}
+        self._inactive_conductors: list[tuple[str, int | str, int | str, float | str]] = []
         # INTEGER constants folded into a node or conductor expression.
         self._folded_constants: set[str] = set()
         # TABS of the model: a temperature is stored as the written one plus
@@ -497,7 +485,7 @@ class ESATANReader:
         # Whether a radiative conductor was read.
         self._radiative_read = False
         # Node labels of $NODES: node number -> label.
-        self._node_labels: dict[int, str] = {}
+        self._node_labels: dict[int | str, str] = {}
         # View factors (GV) of a model whose operations call VFAC: node pair, expression.
         self._view_factors: list[tuple[int, int, str]] = []
         # Couplings set and not yet written into the model, per kind: pair -> value.
@@ -560,9 +548,10 @@ class ESATANReader:
         return dict(self._arrays)
 
     @property
-    def node_labels(self) -> dict[int, str]:
+    def node_labels(self) -> dict[int | str, str]:
         """The label of every node of ``$NODES`` that has one, by node number.
 
+        A node of a submodel is keyed as pycanha-core writes it (``"panel:3"``).
         ESATAN-TMS uses labels to name nodes in its outputs and to select
         them in group strings; the model has no place for them.
         """
@@ -593,7 +582,7 @@ class ESATANReader:
         return self._title
 
     @property
-    def inactive_nodes(self) -> dict[int, Any]:
+    def inactive_nodes(self) -> dict[int | str, Any]:
         """Inactive (``X``) nodes by number, as :class:`pycanha_core.tmm.Node` objects.
 
         Not in the model's network: ESATAN-TMS leaves them out of the
@@ -602,7 +591,7 @@ class ESATANReader:
         return dict(self._inactive_nodes)
 
     @property
-    def inactive_conductors(self) -> list[tuple[str, int, int, float | str]]:
+    def inactive_conductors(self) -> list[tuple[str, int | str, int | str, float | str]]:
         """Conductors that reach an inactive node: ``(kind, n1, n2, value or expression)``."""
         return list(self._inactive_conductors)
 
@@ -617,20 +606,30 @@ class ESATANReader:
         return self._joined.submodels if self._joined is not None else ()
 
     @property
-    def submodel_nodes(self) -> dict[str, int]:
-        """Each node of a submodel -> its number in the model.
+    def submodel_nodes(self) -> dict[str, str]:
+        """Each node of a submodel -> the node it is in the model, as pycanha-core writes it.
 
-        Keyed as ESATAN-TMS names it from the main model, ``"PANEL:3"``; a
-        constituent of a supernode gives the supernode's number.  The main
-        model's nodes keep their own numbers and are not listed.  How the
-        numbers are chosen: ``submodel_numbers`` of the reader.
+        Keyed as ESATAN-TMS names it from the main model: ``"PANEL:3"`` ->
+        ``"panel:3"`` (node 3 of submodel ``panel``), ``"MID:LEAF:12"`` ->
+        ``"mid__leaf:12"``; a constituent of a supernode gives the supernode
+        (``"1"`` for one of the main model, in ROOT).  The main model's nodes
+        are ROOT's, with their numbers, and are not listed.
         """
-        return dict(self._joined.node_numbers) if self._joined is not None else {}
+        return dict(self._joined.core_labels) if self._joined is not None else {}
 
     @property
-    def supernodes(self) -> dict[int, tuple[str, ...]]:
-        """Each supernode's number -> its constituents (``"PANEL:3"``), which left the model."""
-        return dict(self._joined.supernodes) if self._joined is not None else {}
+    def supernodes(self) -> dict[str, tuple[str, ...]]:
+        """Each supernode (``"1"``, ``"mid:30"``) -> its constituents, which left the model.
+
+        The constituents as ESATAN-TMS names them from the main model (``"PANEL:3"``).
+        """
+        if self._joined is None:
+            return {}
+        flat = self._joined.flat_labels
+        return {
+            flat.get(number, str(number)): parts
+            for number, parts in self._joined.supernodes.items()
+        }
 
     @property
     def submodel_names(self) -> dict[str, str]:
@@ -890,6 +889,9 @@ class ESATANReader:
             self.apply_initial(_block_as_written(raw, "$INITIAL"))
         # After $INITIAL, which may set a control constant.
         self._report_control_constants()
+        # The nodes of the submodels to their pycanha-core submodels, with their
+        # numbers as written; the operations blocks name them so from here on.
+        self._place_submodel_nodes()
 
         # Imperative blocks: translate best-effort to Python.
         for block in (
@@ -920,10 +922,50 @@ class ESATANReader:
         """``text`` as one model when it holds submodels (as ESATAN-TMS joins them)."""
         if submodels.model_count(text) < 2:
             return text
-        self._joined = submodels.flatten(text, numbering=self._submodel_numbers)
+        self._joined = submodels.flatten(text)
         for message in self._joined.messages:
             getattr(self._diagnostics, message.severity)(message.code, message.text)
         return self._joined.text
+
+    def _place_submodel_nodes(self) -> None:
+        """Move each submodel's nodes to its pycanha-core submodel, numbered as in the file.
+
+        The file was read as one model in which a submodel's numbers may have
+        been moved up to keep them apart (:func:`submodels.flatten`); the
+        core's ``unflatten`` gives every such node its submodel and its own
+        number, its couplings and formulas going with it.  What the reader
+        keeps by node number follows, as the core writes the node
+        (``"panel:3"``), and so do the operations blocks' references.
+        """
+        joined = self._joined
+        if joined is None or not joined.placements:
+            return
+        tmm = self._tmm
+        ids = {label: tmm.add_submodel(name) for label, name in joined.core_names.items()}
+        entries = sorted(
+            (flat, pcc.tmm.node_key(number, ids[label]))
+            for label, number, flat in joined.placements
+        )
+        tmm.unflatten(
+            pcc.tmm.FlattenMapping([flat for flat, _ in entries], [key for _, key in entries])
+        )
+        labels = joined.flat_labels
+        self._node_labels = {_placed(n, labels): text for n, text in self._node_labels.items()}
+        self._inactive_nodes = {
+            _placed(n, labels): node for n, node in self._inactive_nodes.items()
+        }
+        self._inactive_conductors = [
+            (kind, _placed(n1, labels), _placed(n2, labels), value)
+            for kind, n1, n2, value in self._inactive_conductors
+        ]
+        for block in _OPERATIONS_BLOCKS:
+            if block in self._block_texts:
+                self._block_texts[block] = submodels.core_syntax(self._block_texts[block], labels)
+        self._diagnostics.info(
+            "DECK_SUBMODEL_NODES_PLACED",
+            f"{len(joined.placements)} nodes in {len(ids)} submodels, with their numbers as "
+            "written; reader.submodel_nodes gives each one",
+        )
 
     def _report_control_constants(self) -> None:
         """Apply STEFAN to the network and say what becomes of the other control constants.
@@ -3365,6 +3407,11 @@ class ESATANReader:
 
 
 # ---------------------------------------------------------- module helpers
+
+
+def _placed(node: int | str, labels: dict[int, str]) -> int | str:
+    """A node number of the one-model text as the node is once placed in its submodel."""
+    return labels.get(node, node) if isinstance(node, int) else node
 
 
 def _named[T](mapping: dict[str, T], name: str) -> T | None:
