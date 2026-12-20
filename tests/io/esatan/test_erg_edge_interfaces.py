@@ -83,12 +83,19 @@ def test_a_stretch_joins_only_the_cells_inside_it(tmp_path: Path) -> None:
     assert set(links(model)) == {(2, 11)}
 
 
-def test_cells_sharing_part_of_an_edge_are_refused_by_name(tmp_path: Path) -> None:
-    """2 cells against 3: every pair shares part of an edge, whose factor is not known."""
+def test_cells_sharing_part_of_an_edge_join_by_their_far_fields(tmp_path: Path) -> None:
+    """2 cells against 3: each pair that shares part of an edge is joined.
+
+    Each half is ESATAN's far field of its cell to the part it shares (the core's
+    cell_far_field), as ESATAN does across an interface whose meshes do not match.
+    """
     model, diagnostics = build(tmp_path, joint("[0.4, 0.0, 0.0]", "[0.4, 0.2, 0.0]"), along=3)
-    assert links(model) == {}
-    (note,) = [d for d in diagnostics if d.code == "ERG_INTERFACE_PARTIAL_EDGE"]
-    assert "4 pairs" in note.message
+    found = links(model)
+    assert set(found) == {(2, 11), (2, 12), (4, 12), (4, 13)}
+    assert "ERG_INTERFACE_PARTIAL_EDGE" not in diagnostics.codes()
+    # The two outer pairs and the two middle ones are mirror images.
+    assert found[(2, 11)] == pytest.approx(found[(4, 13)], rel=2e-3)
+    assert found[(2, 12)] == pytest.approx(found[(4, 12)], rel=2e-3)
 
 
 def test_shells_that_only_touch_are_not_joined(tmp_path: Path) -> None:
