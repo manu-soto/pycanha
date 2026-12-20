@@ -67,6 +67,23 @@ def test_parallel_conductors_are_set_one_by_one(tmp_path: Path) -> None:
     assert _gl(tm, 3, 9) == pytest.approx(1.35)
 
 
+@pytest.mark.parametrize(
+    ("apply", "parts"),
+    [
+        (False, {("GL", 1, 3): [0.5, 0.3], ("GL", 3, 9): [0.5, 0.6]}),
+        (True, {("GL", 1, 3): [0.85, 0.3], ("GL", 3, 9): [0.5, 0.85]}),
+    ],
+)
+def test_the_conductors_of_each_parallel_pair_are_kept(
+    tmp_path: Path, apply: bool, parts: dict[tuple[str, int, int], list[float]]
+) -> None:
+    # For the operations blocks, which address each by its sequence number.
+    _, reader, _ = _read(
+        tmp_path, "      GL(1, 3) = 0.85D0\n      GL(3, 9, 2) = 0.85D0\n", apply=apply
+    )
+    assert reader.conductor_parts == parts
+
+
 def test_reads_see_earlier_statements_and_the_model(tmp_path: Path) -> None:
     tm, _, codes = _read(
         tmp_path,

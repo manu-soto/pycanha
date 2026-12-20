@@ -124,6 +124,53 @@ def test_lookup_errors(model: ThermalModel, statement: str, code: str) -> None:
     assert caught.value.code == code
 
 
+def test_parallel_conductors_by_sequence_number(model: ThermalModel) -> None:
+    # As in ESATAN-TMS: GL(1, 2) is the first conductor of the pair,
+    # GL(1, 2, 2) the second, and the solution takes their sum.
+    couplings = model.tmm.conductive_couplings
+    couplings.set_coupling_value(10, 20, 0.8)
+    view = ThermalModelView(model, conductor_parts={("GL", 20, 10): [0.5, 0.3]})
+    run_block(
+        view,
+        "QI10 = GL(20, 10, 2)",
+        "GL(10, 20) = 0.85D0",
+        "QI20 = GL(10, 20, 1)",
+        "GL(20, 10, 2) = 0.55D0",
+        "QI30 = GL(10, 20)",
+    )
+    nodes = model.tmm.nodes
+    assert (nodes.get_qi(10), nodes.get_qi(20), nodes.get_qi(30)) == (0.3, 0.85, 0.85)
+    assert view.conductor_parts == {("GL", 10, 20): [0.85, 0.55]}
+    assert couplings.get_coupling_value(10, 20) == 0.85 + 0.55
+
+
+@pytest.mark.parametrize(
+    ("parts", "held", "statement", "construct"),
+    [
+        ([0.5, None], 0.8, "QI10 = GL(10, 20, 1)", "parallel conductor given by an expression"),
+        ([0.5, None], 0.8, "GL(10, 20, 1) = 1", "parallel conductor given by an expression"),
+        ([0.5, 0.3], 2.0, "QI10 = GL(10, 20, 2)", "parallel conductors changed as a whole"),
+    ],
+)
+def test_parallel_conductors_pycanha_cannot_follow_are_refused(
+    model: ThermalModel, parts: list[float | None], held: float, statement: str, construct: str
+) -> None:
+    model.tmm.conductive_couplings.set_coupling_value(10, 20, held)
+    view = ThermalModelView(model, conductor_parts={("GL", 10, 20): parts})
+    with pytest.raises(OpsUnsupportedError) as caught:
+        run_block(view, statement)
+    assert caught.value.construct == construct
+
+
+@pytest.mark.parametrize("statement", ["QI10 = GL(10, 20, 3)", "QI10 = GL(10, 20, 0)"])
+def test_a_sequence_number_the_pair_does_not_have(model: ThermalModel, statement: str) -> None:
+    model.tmm.conductive_couplings.set_coupling_value(10, 20, 0.8)
+    view = ThermalModelView(model, conductor_parts={("GL", 10, 20): [0.5, 0.3]})
+    with pytest.raises(OpsRuntimeError) as caught:
+        run_block(view, statement)
+    assert caught.value.code == "OPS_UNKNOWN_CONDUCTOR"
+
+
 @pytest.mark.parametrize(
     ("statement", "construct"),
     [
