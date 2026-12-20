@@ -63,6 +63,18 @@ def test_references_and_substrings() -> None:
     assert _expr("MODE(:2)") == ir.Apply("MODE", (ir.Slice(None, ir.IntConst(2)),))
     assert _expr("MODE(3:)") == ir.Apply("MODE", (ir.Slice(ir.IntConst(3), None),))
     assert _expr("F()") == ir.Apply("F", ())
+    assert _expr("MODE(I:J)") == ir.Apply("MODE", (ir.Slice(ir.Name("I"), ir.Name("J")),))
+
+
+def test_nodes_of_submodels() -> None:
+    assert _expr("GL(panel:1, box:2)") == ir.Apply(
+        "GL", (ir.CharConst("panel:1"), ir.CharConst("box:2"))
+    )
+    assert _expr("GR(3, panel:1)") == ir.Apply("GR", (ir.IntConst(3), ir.CharConst("panel:1")))
+    assert _expr("T:panel:3") == ir.Name("T:panel:3")
+    assert _expr("MAX(QI:box:1, 2.0)") == ir.Apply(
+        "MAX", (ir.Name("QI:box:1"), ir.RealConst("2.0", double=False))
+    )
 
 
 @pytest.mark.parametrize(

@@ -74,6 +74,8 @@ class ExpressionParser:
         self.pos = 0
         self.line = line
         self.source = source
+        # Depth of argument lists: ``name:n`` there is a range, or a node of a submodel.
+        self._argument_depth = 0
 
     # -- token access ------------------------------------------------------
 
@@ -209,6 +211,9 @@ class ExpressionParser:
 
     def _named(self, token: Token) -> ir.Expr:
         if self.at_op(":"):
+            if self._argument_depth and token.text.upper() not in _SUBMODEL_ENTITIES:
+                # A(I:J), or GL(panel:1, 5): the argument becomes a range.
+                return ir.Name(token.text)
             return self._submodel_entity(token)
         if not self.at_op("("):
             return ir.Name(token.text)
@@ -248,13 +253,17 @@ class ExpressionParser:
         if self.at_op(")"):
             self.take()
             return ()
-        while True:
-            args.append(self._argument())
-            if self.at_op(","):
-                self.take()
-                continue
-            self.expect_op(")")
-            return tuple(args)
+        self._argument_depth += 1
+        try:
+            while True:
+                args.append(self._argument())
+                if self.at_op(","):
+                    self.take()
+                    continue
+                self.expect_op(")")
+                return tuple(args)
+        finally:
+            self._argument_depth -= 1
 
     def _argument(self) -> ir.Expr | ir.Slice:
         lower = None if self.at_op(":") else self.expression()
