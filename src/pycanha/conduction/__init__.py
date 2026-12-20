@@ -187,7 +187,8 @@ def summary(report: TmmBuildReport) -> str:
         cuts = (
             f"cuts: {report.face_pairs_cut} face pairs cut, "
             f"{report.face_pairs_removed} removed, "
-            f"{report.links_removed} in-plane conductors removed\n"
+            f"{report.links_trimmed} in-plane conductors kept over what is left, "
+            f"{report.links_removed} removed\n"
         )
     beside = ""
     if report.non_geometric_nodes or report.volume_nodes or report.interface_conductors:
