@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ROOT",
+    "column_labels",
+    "columns",
     "coupling_keys",
     "get",
     "is_node",
@@ -124,6 +126,30 @@ def coupling_keys(couplings: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Every coupling of ``couplings`` as (key_1, key_2, values) arrays, in internal order."""
     first, second, values, sub_1, sub_2 = couplings.to_arrays_sm()
     return _keys_of(first, sub_1), _keys_of(second, sub_2), np.asarray(values, dtype=np.float64)
+
+
+def columns(data_model: Any) -> np.ndarray:
+    """The key of each column of a solver's output (a ``DataModel``), in column order.
+
+    The submodel ids are those of the model the data came from at the time of the solve.
+    """
+    numbers = np.asarray(data_model.node_numbers, dtype=np.int64)
+    submodels = getattr(data_model, "node_submodels", None)
+    if submodels is None or len(submodels) != len(numbers):
+        return numbers
+    return _keys_of(numbers, submodels)
+
+
+def column_labels(data_model: Any) -> list[str]:
+    """Each column of a ``DataModel`` written ``"12"`` or ``"panel:12"``, with the submodel
+    names stored with the data (they stay right after a later rename)."""
+    numbers = [int(n) for n in data_model.node_numbers]
+    submodels = list(getattr(data_model, "node_submodels", None) or [ROOT] * len(numbers))
+    names = list(getattr(data_model, "submodel_names", None) or [])
+    return [
+        str(n) if s == ROOT else f"{names[s] if s < len(names) else s}:{n}"
+        for n, s in zip(numbers, submodels, strict=True)
+    ]
 
 
 def _keys_of(numbers: Iterable[int], submodels: Iterable[int]) -> np.ndarray:
