@@ -22,6 +22,7 @@ from __future__ import annotations
 import pycanha_core as pcc
 
 from . import mesh, ops
+from .entities import EdgeInterface, LumpedSolid, NonGeometricNode
 from .materials import BulkMaterial, Color, OpticalMaterial
 from .model import GeometryModel
 from .primitives import (
@@ -68,17 +69,6 @@ FacePairGeometry = pcc.gmm.FacePairGeometry
 FacePairGeometryEvaluator = pcc.gmm.FacePairGeometryEvaluator
 
 face_pair_geometry = pcc.gmm.face_pair_geometry
-
-# What a geometry model holds beside its scene tree, which the conduction build
-# adds to the network (see pycanha.conduction): the core's own types.
-#: A thermal node with no geometry (ESATAN's NON_GEOMETRIC_THERMAL_NODE).
-NonGeometricNode = pcc.gmm.NonGeometricNode
-
-#: A fused joint between two items along an edge they share.
-EdgeInterface = pcc.gmm.EdgeInterface
-
-#: A lumped-parameter box or solid cylinder cut into cells.
-LumpedSolid = pcc.gmm.LumpedSolid
 
 #: How a shell's two sides are joined through its thickness
 #: (``ThermalMesh.through_thickness``).
