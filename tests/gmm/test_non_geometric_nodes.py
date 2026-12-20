@@ -22,7 +22,8 @@ def model_with(*nodes: NonGeometricNode) -> pc.ThermalModel:
     mesh = ThermalMesh()
     mesh.node1_start = mesh.node2_start = 1
     model.gmm.add(GeometryItem("P", Rectangle([0, 0, 0], [1, 0, 0], [0, 1, 0]), mesh))
-    model.gmm.non_geometric_nodes.extend(nodes)
+    for node in nodes:
+        model.gmm.add_non_geometric_node(node)
     return model
 
 
@@ -37,7 +38,8 @@ def test_the_build_adds_them_with_capacity_position_and_no_area() -> None:
     report = model.build_tmm_from_gmm()
     nodes = model.tmm.nodes
     assert sorted(nodes.node_numbers()) == [1, 5]
-    assert report.nodes_created == 1  # the core's nodes only
+    assert report.nodes_created == 2
+    assert report.non_geometric_nodes == 1
     assert nodes.get_C(5) == pytest.approx(3.0)
     assert nodes.get_a(5) == 0.0
     node = nodes.get_node_from_node_num(5)
@@ -52,7 +54,7 @@ def test_the_free_function_adds_them_too() -> None:
 
 def test_a_number_the_network_already_has_is_refused() -> None:
     model = model_with(NonGeometricNode("N", 1, capacitance=3.0))
-    with pytest.raises(ValueError, match="already has"):
+    with pytest.raises(ValueError, match="another node of the model has"):
         model.build_tmm_from_gmm()
 
 

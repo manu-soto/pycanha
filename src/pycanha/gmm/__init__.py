@@ -22,10 +22,8 @@ from __future__ import annotations
 import pycanha_core as pcc
 
 from . import mesh, ops
-from .interfaces import EdgeInterface
 from .materials import BulkMaterial, Color, OpticalMaterial
 from .model import GeometryModel
-from .nongeometric import NonGeometricNode
 from .primitives import (
     Cone,
     Cube,
@@ -39,7 +37,6 @@ from .primitives import (
     TriangularPrism,
 )
 from .scene import CutSense, Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
-from .solids import LumpedSolid, VolumeNode
 from .thermalmesh import (
     ActiveSide,
     ThermalMesh,
@@ -49,7 +46,6 @@ from .thermalmesh import (
     subdivide,
     with_side,
 )
-from .through import ThroughThickness
 from .transformations import CoordinateTransformation
 from .trimesh import TriMeshD, TriMeshF
 
@@ -72,6 +68,21 @@ FacePairGeometry = pcc.gmm.FacePairGeometry
 FacePairGeometryEvaluator = pcc.gmm.FacePairGeometryEvaluator
 
 face_pair_geometry = pcc.gmm.face_pair_geometry
+
+# What a geometry model holds beside its scene tree, which the conduction build
+# adds to the network (see pycanha.conduction): the core's own types.
+#: A thermal node with no geometry (ESATAN's NON_GEOMETRIC_THERMAL_NODE).
+NonGeometricNode = pcc.gmm.NonGeometricNode
+
+#: A fused joint between two items along an edge they share.
+EdgeInterface = pcc.gmm.EdgeInterface
+
+#: A lumped-parameter box or solid cylinder cut into cells.
+LumpedSolid = pcc.gmm.LumpedSolid
+
+#: How a shell's two sides are joined through its thickness
+#: (``ThermalMesh.through_thickness``).
+ThroughThickness = pcc.gmm.ThroughThickness
 
 __all__ = [
     "ActiveSide",
@@ -106,7 +117,6 @@ __all__ = [
     "Triangle",
     "TriangularPrism",
     "UvMesher",
-    "VolumeNode",
     "active_side",
     "active_sides",
     "face_pair_geometry",

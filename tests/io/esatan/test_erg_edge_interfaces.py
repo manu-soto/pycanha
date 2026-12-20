@@ -88,7 +88,7 @@ def test_cells_sharing_part_of_an_edge_are_refused_by_name(tmp_path: Path) -> No
     model, diagnostics = build(tmp_path, joint("[0.4, 0.0, 0.0]", "[0.4, 0.2, 0.0]"), along=3)
     assert links(model) == {}
     (note,) = [d for d in diagnostics if d.code == "ERG_INTERFACE_PARTIAL_EDGE"]
-    assert "4 pair(s)" in note.message
+    assert "4 pairs" in note.message
 
 
 def test_shells_that_only_touch_are_not_joined(tmp_path: Path) -> None:

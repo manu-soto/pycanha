@@ -28,23 +28,17 @@ import dataclasses
 import itertools
 import math
 import re
-from importlib import import_module
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pycanha_core as pcc
-
-from pycanha.gmm.interfaces import EdgeInterface
 
 # Imported from the defining modules rather than from `pycanha.gmm`: a model
 # reaches this package through its own `io` accessor, so going through the
 # package __init__ would close an import cycle.
 from pycanha.gmm.materials import Color, OpticalMaterial
-from pycanha.gmm.nongeometric import NonGeometricNode as ModelNode
 from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
-from pycanha.gmm.solids import LumpedSolid
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
-from pycanha.gmm.through import ThroughThickness as ThroughThicknessSetting
 from pycanha.gmm.transformations import CoordinateTransformation
 
 from ..includes import IncludeResolver
@@ -91,13 +85,22 @@ from .mappings import (
     split_thickness,
 )
 from .palette import DEFAULT_COLOUR, colour_of
-from .solids import (
-    SurfacePatch,
-    box_cells,
-    cylinder_cells,
-    cylinder_links_not_built,
-    sector_sweep,
-)
+
+#: The core's types for what a model holds beside its scene.
+ModelNode = pcc.gmm.NonGeometricNode
+EdgeInterface = pcc.gmm.EdgeInterface
+LumpedSolid = pcc.gmm.LumpedSolid
+
+#: ESATAN-TMS's through_cond, by its name.
+_THROUGH_MODES = {
+    "BULK": pcc.gmm.ThroughThickness.BULK,
+    "NONE": pcc.gmm.ThroughThickness.NONE,
+    "EFFECTIVE": pcc.gmm.ThroughThickness.EFFECTIVE,
+}
+
+#: The cells of a lumped solid cylinder conduct as ESATAN-TMS meshes their
+#: sections: a polar mesh of 12 x 12 linear triangles (LumpedSolid.section_divisions).
+_ESATAN_SECTION_DIVISIONS = 12
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -105,7 +108,6 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-    from pycanha.gmm.through import ThroughThicknessKind
     from pycanha.io.diagnostics import Diagnostic
 
     from ..lang.evaluate import Value
@@ -132,7 +134,7 @@ _FOLLOWED_THICKNESS = frozenset({"thick", "thick1", "thick2"})
 #: Solids read as lumped volume and surface nodes (the other solids are refused).
 _LUMPED_SOLIDS = frozenset({"SOLID_RECTANGLE_POINTS", "SOLID_CYLINDER_POINTS"})
 
-#: The through-thickness kinds the conduction build applies (pycanha.gmm.through).
+#: The through-thickness kinds the conduction build applies (ThermalMesh.through_thickness).
 _THROUGH_KINDS = frozenset({"BULK", "NONE", "EFFECTIVE"})
 
 #: A model's temperatures are in degrees Celsius; tables are held in kelvin.
@@ -368,7 +370,6 @@ class _Builder:
         self._number_automatically(self._attach_roots(parsed.name), apply=number_automatically)
         self._attach_nodes(parsed.name)
         self._report_partial_edges()
-        self._report_through_thickness()
         for name, (line, _meshed, source) in self._boxes.items():
             # Reported here rather than where the box was built, because until
             # every statement has been seen it is not known whether the box was
@@ -970,19 +971,20 @@ class _Builder:
         self._defer_construct(name, call, line)
 
     def _lumped_solid(self, name: str, call: ast.Call, line: int) -> bool:
-        """A lumped-parameter box or cylinder: surface shells here, volume nodes in the model.
+        """A lumped-parameter box or cylinder: surface shells here, the solid in the model.
 
-        The surface nodes are one shell per boundary cell face, radiating from
-        side 1 only, with no thickness (so no capacity) and no conduction of
-        their own; they form a group under *name*, so the solid is summed and
-        moved like any shape.  The volume nodes and the conductors go to the
-        model's lumped solids.  A cylinder's conductors around the axis are not
-        built until their factors are known, and that is reported.  Returns False, building
-        nothing, for a form this does not read (refused as before).
+        The core's solid gives the cells, the faces and every conductor
+        (:class:`~pycanha.gmm.LumpedSolid`), with ESATAN's 12 x 12 mesh of a
+        cylinder cell's section.  The surface nodes are one shell per boundary
+        cell face, radiating from side 1 only, with no thickness (so no
+        capacity) and no conduction of their own; they form a group under
+        *name*, so the solid is summed and moved like any shape, and the solid
+        takes that group's frame.  Returns False, building nothing, for a form
+        this does not read (refused as before), a box whose edges are not
+        orthogonal among them.
         """
-        holder: list[LumpedSolid] | None = getattr(self.model, "lumped_solids", None)
         args = self._arguments(call)
-        counts = (args.integer("nodes1", 1), args.integer("nodes2", 1), args.integer("nodes3", 1))
+        counts = [args.integer("nodes1", 1), args.integer("nodes2", 1), args.integer("nodes3", 1)]
         uniform = all(
             args.text(f"meshtype{d}", "regular").lower() == "regular"
             and args.real(f"ratio{d}", 1.0) == 1.0
@@ -990,8 +992,7 @@ class _Builder:
         )
         bulk = self._lookup_bulk(call, args, "bulk", line) if "bulk" in call.args else None
         if (
-            holder is None
-            or bulk is None
+            bulk is None
             or not uniform
             or min(counts) < 1
             or "nbasevolume" not in args
@@ -999,61 +1000,50 @@ class _Builder:
         ):
             return False
         base, step = args.integer("nbasevolume", 0), args.integer("ndeltavolume", 1)
-        sweep = 2.0 * math.pi
+        core = self._core_name(name)
         try:
             if call.name.upper() == "SOLID_RECTANGLE_POINTS":
-                corner = args.point("point1")
-                edges = tuple(args.point(f"point{p}") - corner for p in (2, 4, 5))
-                cells = box_cells(corner, (edges[0], edges[1], edges[2]), counts, base, step)
+                corners = [args.point(f"point{p}") for p in (1, 2, 4, 5)]
+                solid = LumpedSolid.box(core, *corners, counts, base, step, bulk)
             else:
-                ends = (args.point("point1"), args.point("point2"), args.point("point3"))
-                if "point4" in args:
-                    sweep = sector_sweep(*ends, args.point("point4"))
-                cells = cylinder_cells(*ends, counts, base, step, sweep)
-        except EvaluationError:
+                end = args.point("point4") if "point4" in args else None
+                solid = LumpedSolid.cylinder(
+                    core,
+                    args.point("point1"),
+                    args.point("point2"),
+                    args.point("point3"),
+                    counts,
+                    base,
+                    step,
+                    bulk,
+                    end,
+                )
+            solid.frame = core
+            solid.section_divisions = _ESATAN_SECTION_DIVISIONS
+            self.model.add_lumped_solid(solid)
+        except (EvaluationError, ValueError):
             return False
         optical = self._lookup_optical(call, "optical", line) if "optical" in call.args else None
-        items = [self._solid_face(name, face, bulk, optical) for face in cells.faces]
-        self._register(name, GeometryGroup(self._core_name(name), items))
-        solid = LumpedSolid(name, bulk, cells.volume_nodes, cells.links)
-        missing = (
-            cylinder_links_not_built(counts, sector=sweep < 2.0 * math.pi - 1e-12)
-            if call.name.upper() == "SOLID_CYLINDER_POINTS"
-            else []
-        )
-        if missing:
-            self.diagnostics.unsupported(
-                "ERG_SOLID_CONDUCTORS",
-                f"some conductors of the solid cylinder '{name}' are not built, their factors "
-                f"not being known: {', '.join(missing)}; its nodes and the rest are",
-                line=line,
-            )
-        holder.append(solid)
+        items = [self._solid_face(name, face, bulk, optical) for face in solid.surfaces()]
+        self._register(name, GeometryGroup(core, items))
         return True
 
     def _solid_face(
         self,
         name: str,
-        face: SurfacePatch,
+        face: pcc.gmm.LumpedSolid.Surface,
         bulk: pcc.gmm.BulkMaterial,
         optical: OpticalMaterial | None,
     ) -> GeometryItem:
         """The shell of one surface node of a lumped solid."""
-        first, second, third = face.points
-        if face.kind == "rectangle":
-            primitive: Any = pcc.gmm.Rectangle(first, second, third)
-        elif face.kind == "cylinder":
-            primitive = pcc.gmm.Cylinder(first, second, third, face.radius, *face.angles)
-        else:
-            primitive = pcc.gmm.Disc(first, second, third, *face.radii, *face.angles)
         mesh = ThermalMesh()
-        mesh.node1_start = mesh.node2_start = face.node_number
+        mesh.node1_start = mesh.node2_start = face.node
         mesh.side1_material = mesh.side2_material = bulk
         if optical is not None:
             mesh.side1_optical = mesh.side2_optical = optical
         mesh.radiative_active_side = pcc.gmm.ActiveSide.SIDE1
         mesh.conductive_active_side = pcc.gmm.ActiveSide.NONE
-        return GeometryItem(self._core_name(f"{name}_s{face.node_number}"), primitive, mesh)
+        return GeometryItem(self._core_name(f"{name}_s{face.node}"), face.primitive, mesh)
 
     def _defer_construct(self, name: str, call: ast.Call, line: int) -> None:
         """Keep a non-geometric node or a solid as a record."""
@@ -1101,7 +1091,7 @@ class _Builder:
             node.label = args.text("label1", "")
             if "origin" in args:
                 x, y, z = as_vector(args.raw("origin") or ())
-                node.position = (x, y, z)
+                node.position = np.array([x, y, z], dtype=np.float64)
             if {"bulk", "volume"} <= given:
                 node.bulk = self._lookup_bulk(call, args, "bulk", line)
                 node.volume = args.real("volume", 0.0)
@@ -1164,15 +1154,13 @@ class _Builder:
             )
         if not kept:
             return
-        holder: list[ModelNode] | None = getattr(self.model, "non_geometric_nodes", None)
-        if holder is None:
-            self.diagnostics.unsupported(
-                "ERG_NON_GEOMETRIC_NODE",
-                f"{len(kept)} node(s) without geometry were left out: this model has no place "
-                "for them (pycanha.gmm.GeometryModel keeps them in non_geometric_nodes)",
-            )
-            return
-        holder.extend(kept)
+        for node in kept:
+            try:
+                self.model.add_non_geometric_node(node)
+            except ValueError as exc:
+                self.diagnostics.error(
+                    "ERG_NON_GEOMETRIC_NODE", f"'{node.name}' was left out: {exc}"
+                )
 
     def _defer_group(self, name: str, value: ast.Expr) -> None:
         """``GROUP g = {"a", "b:face2", ...};``: keep the references as a record."""
@@ -1262,16 +1250,14 @@ class _Builder:
     def _edge_interface(self, call: ast.Call) -> bool:
         """A fused edge interface between two shells, given to the model to join.
 
-        Returns False, keeping it as a record, for any other connection type,
-        for a name that is not a shell, or for a model that holds no joints.
+        Returns False, keeping it as a record, for any other connection type
+        or for a name that is not a shell.
         """
         args = self._arguments(call)
         first = self.geometries.get(_name_of(call.args.get("primitivea")))
         second = self.geometries.get(_name_of(call.args.get("primitiveb")))
-        holder: list[EdgeInterface] | None = getattr(self.model, "edge_interfaces", None)
         if (
-            holder is None
-            or args.text("connect_type", "").upper() != "FUSED"
+            args.text("connect_type", "").upper() != "FUSED"
             or not isinstance(first, GeometryItem)
             or not isinstance(second, GeometryItem)
         ):
@@ -1280,51 +1266,39 @@ class _Builder:
             start, end = args.point("start_point"), args.point("end_point")
         except EvaluationError:
             return False
-        holder.append(
-            EdgeInterface(
-                name=_name_of(call.args.get("conductive_interface")),
-                first=first.name,
-                second=second.name,
-                start=(float(start[0]), float(start[1]), float(start[2])),
-                end=(float(end[0]), float(end[1]), float(end[2])),
+        name = _name_of(call.args.get("conductive_interface"))
+        try:
+            self.model.add_edge_interface(
+                EdgeInterface(
+                    name,
+                    first.name,
+                    second.name,
+                    np.asarray(start, dtype=np.float64),
+                    np.asarray(end, dtype=np.float64),
+                )
             )
-        )
+        except ValueError:
+            return False
         return True
 
     def _report_partial_edges(self) -> None:
         """Name the edge interfaces with cell pairs that share part of an edge only.
 
         The source format scales such a pair's factors by a ratio that is not
-        known here, so the build leaves the pair unjoined.
+        known here, so the build leaves the pair unjoined; the core's parts of
+        the model's interfaces say which.
         """
-        if not getattr(self.model, "edge_interfaces", None):
+        if not self.model.edge_interfaces:
             return
-        # Imported where used: the conduction package reaches back into io.
-        partial_edge_pairs = import_module("pycanha.conduction.interfaces").partial_edge_pairs
-        for joint, count in partial_edge_pairs(self.model).items():
-            self.diagnostics.unsupported(
-                "ERG_INTERFACE_PARTIAL_EDGE",
-                f"conductive interface '{joint}': {count} pair(s) of edge cells share part of "
-                "an edge only and are not joined (the factor over part of an edge is not known)",
-            )
-
-    def _report_through_thickness(self) -> None:
-        """Name the shells whose through-thickness setting the build leaves out.
-
-        A cut shell whose sides do not both conduct, or one whose sides take a
-        conductivity table, keeps the conductor the core builds through it.
-        """
-        if not getattr(self.model, "through_thickness", None):
-            return
-        # Imported where used: the conduction package reaches back into io.
-        left_out = import_module("pycanha.conduction.through").through_thickness_left_out
-        for name in left_out(self.model):
-            self.diagnostics.unsupported(
-                "ERG_THROUGH_THICKNESS",
-                f"'{name}': its through-thickness setting is not applied (a cut shell whose "
-                "sides do not both conduct, or a side with a conductivity table); the build "
-                "keeps its own conductor",
-            )
+        conduction = pcc.conduction
+        partial = conduction.DiagnosticCode.PartialEdgeInterface
+        for part in conduction.model_parts(self.model):
+            for diagnostic in part.report.diagnostics:
+                if diagnostic.code == partial:
+                    self.diagnostics.unsupported(
+                        "ERG_INTERFACE_PARTIAL_EDGE",
+                        f"{diagnostic.message} (the factor over part of an edge is not known)",
+                    )
 
     def _remove_face(self, call: ast.Call) -> bool:
         """``REMOVE_FACE(face = "shell:faceN")``: take a face pair out of the model.
@@ -1894,10 +1868,9 @@ class _Builder:
     def _take_tables(self, name: str, tabled: dict[int, str], line: int) -> None:
         """Make bulk *name* take its tabled fields, and the model hold the tables."""
         material = self.bulks.get(name)
-        holder = getattr(self.model, "temperature_tables", None)
         for place, table in tabled.items():
             attribute = "specific_heat_table" if place == 1 else "conductivity_table"
-            if material is None or holder is None or not hasattr(material, attribute):
+            if material is None or not hasattr(material, attribute):
                 self.diagnostics.unsupported(
                     "ERG_PROPERTY_TABLE",
                     f"bulk '{name}' takes its {attribute.removesuffix('_table').replace('_', ' ')} "
@@ -1907,7 +1880,17 @@ class _Builder:
                 )
                 continue
             setattr(material, attribute, table)
-            holder[table] = self._language.tables[table]
+            # Linear inside, held at its end values outside, as ESATAN-TMS takes it.
+            temperatures, values = self._language.tables[table]
+            self.model.set_temperature_table(
+                table,
+                pcc.tmm.LookupTable1D(
+                    np.asarray(temperatures, dtype=np.float64),
+                    np.asarray(values, dtype=np.float64),
+                    pcc.tmm.InterpolationMethod.LINEAR,
+                    pcc.tmm.ExtrapolationMethod.CONSTANT,
+                ),
+            )
 
     def _property_table(self, name: str, call: ast.Call, line: int) -> None:
         """``DEFINE_PROPERTY(data, dependence = "TEMPERATURE")``: a table a bulk can take.
@@ -2465,22 +2448,24 @@ class _Builder:
         self._through_thickness(item, args, line)
 
     def _through_thickness(self, item: GeometryItem, args: Arguments, line: int) -> None:
-        """Keep *item*'s through-thickness setting for the conduction build.
+        """Set *item*'s through-thickness setting, which the conduction build applies.
 
-        A shell that names none keeps the one it had, ``"BULK"`` at first.
+        A shell that names none keeps the one it had, ``"BULK"`` at first (the
+        core's default, joining two conducting sides only, is never ESATAN's).
         Conductance and emittance are taken at their values here.  A kind the
         reader does not know leaves the setting as it was (reported).
         """
-        holder: dict[str, ThroughThicknessSetting] | None = getattr(
-            self.model, "through_thickness", None
+        mesh = item.thermal_mesh
+        modes = pcc.gmm.ThroughThickness
+        if mesh.through_thickness == modes.CONDUCTIVE_SIDES:
+            mesh.through_thickness = modes.BULK
+        before = next(
+            name for name, mode in _THROUGH_MODES.items() if mode == mesh.through_thickness
         )
-        if holder is None:
-            return
-        before = holder.get(item.name, ThroughThicknessSetting(item.name))
         try:
-            kind = args.text("through_cond", before.kind).upper()
-            conductance = args.real("conductance", before.conductance)
-            emittance = args.real("emittance", before.emittance)
+            kind = args.text("through_cond", before).upper()
+            conductance = args.real("conductance", mesh.through_conductance)
+            emittance = args.real("emittance", mesh.through_emittance)
         except EvaluationError as exc:
             self.diagnostics.error(
                 "ERG_THROUGH_THICKNESS",
@@ -2488,12 +2473,19 @@ class _Builder:
                 line=line,
             )
             return
-        if kind not in _THROUGH_KINDS:
-            holder.setdefault(item.name, before)
+        if kind not in _THROUGH_MODES:
             return
-        holder[item.name] = ThroughThicknessSetting(
-            item.name, cast("ThroughThicknessKind", kind), conductance, emittance
-        )
+        try:
+            mesh.through_conductance = conductance
+            mesh.through_emittance = emittance
+        except ValueError as exc:
+            self.diagnostics.error(
+                "ERG_THROUGH_THICKNESS",
+                f"'{item.name}': its through-thickness setting is not applied: {exc}",
+                line=line,
+            )
+            return
+        mesh.through_thickness = _THROUGH_MODES[kind]
 
     def _defer_attributes(
         self, name: str, call: ast.Call, args: Arguments, sides: Sequence[int], line: int

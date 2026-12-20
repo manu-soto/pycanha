@@ -58,9 +58,9 @@ def test_a_conductivity_table_is_taken_and_read_in_celsius(tmp_path: Path) -> No
         if isinstance(item, pcc.gmm.GeometryItem) and item.name == "P"
     }
     assert material.conductivity_table == "k_t"
-    temperatures, values = model.gmm.temperature_tables["k_t"]
-    assert temperatures == pytest.approx((233.15, 333.15))
-    assert values == pytest.approx((100.0, 300.0))
+    table = model.gmm.temperature_tables["k_t"]
+    assert list(table.x) == pytest.approx([233.15, 333.15])
+    assert list(table.y) == pytest.approx([100.0, 300.0])
     # A table read is held; one no bulk takes has nothing to apply.
     assert not {"ERG_UNRESOLVED_VALUE", "ERG_UNKNOWN_BULK", "ERG_NOT_IMPLEMENTED"} & (
         diagnostics.codes()

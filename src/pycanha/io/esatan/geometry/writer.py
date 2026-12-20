@@ -45,8 +45,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     import numpy.typing as npt
+    from pycanha_core.gmm import NonGeometricNode
 
-    from pycanha.gmm.nongeometric import NonGeometricNode
     from pycanha.io.diagnostics import Diagnostic
 
 

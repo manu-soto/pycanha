@@ -143,8 +143,8 @@ def test_the_network_holds_the_nodes_with_capacity_and_no_area(tmp_path: Path) -
     report = model.build_tmm_from_gmm()
     nodes = model.tmm.nodes
     assert sorted(nodes.node_numbers()) == [1, 707, 708]
-    # The report counts the shapes' nodes only.
-    assert report.nodes_created == 1
+    assert report.nodes_created == 3
+    assert report.non_geometric_nodes == 2
     assert nodes.get_C(707) == pytest.approx(1.0e-4 * 4500.0 * 520.0)
     assert nodes.get_C(708) == pytest.approx(3.0)
     assert nodes.get_a(708) == 0.0
@@ -160,5 +160,5 @@ def test_a_bulk_changed_after_the_node_is_followed(tmp_path: Path) -> None:
 
 def test_a_number_a_surface_has_is_refused_by_the_build(tmp_path: Path) -> None:
     model, _ = read(tmp_path, node(1, "capacitance_override = 3.0"), "P + N1")
-    with pytest.raises(ValueError, match="already has"):
+    with pytest.raises(ValueError, match="another node of the model has"):
         model.build_tmm_from_gmm()

@@ -22,14 +22,19 @@ couplings.
    print(pc.conduction.summary(report))
 
 :func:`pycanha.conduction.build_tmm_from_gmm`, the same build as
-:meth:`pycanha.ThermalModel.build_tmm_from_gmm`, runs the core's build and then
-:func:`pycanha.conduction.add_non_geometric_nodes`, which adds the nodes the
-geometry model holds without a shape
-(:attr:`pycanha.gmm.GeometryModel.non_geometric_nodes`): a diffusive node each,
-with its capacity and position and no area.
+:meth:`pycanha.ThermalModel.build_tmm_from_gmm`, is the core's build. It also
+adds what the geometry model holds beside its shapes, each as one network part
+more: its nodes without geometry (:class:`pycanha.gmm.NonGeometricNode`), the
+volume nodes and conductors of its lumped solids (:class:`pycanha.gmm.LumpedSolid`),
+the conductors of its fused edge interfaces (:class:`pycanha.gmm.EdgeInterface`),
+and its tables against temperature, which go to the tmm's parameters. What a
+face pair gets through its thickness is its shell's
+``ThermalMesh.through_thickness`` (:class:`pycanha.gmm.ThroughThickness`):
+by default the two half-slabs when both sides conduct, with ``BULK`` also when
+a side only radiates, with ``EFFECTIVE`` a conductor and a radiative conductor
+per unit area, with ``NONE`` nothing.
 
-The rest of the builder is re-exported from :mod:`pycanha_core.conduction`
-unchanged:
+The builder is re-exported from :mod:`pycanha_core.conduction` unchanged:
 
 * :class:`~pycanha_core.conduction.TmmBuildOptions`, what to generate and the
   conductance below which a coupling is dropped
@@ -52,6 +57,17 @@ unchanged:
 * :func:`~pycanha_core.conduction.profile_of` and
   :class:`~pycanha_core.conduction.MeridianProfile`, the parametrisation each
   primitive's conductances are integrated over
+* :func:`~pycanha_core.conduction.model_parts`,
+  :func:`~pycanha_core.conduction.non_geometric_part`,
+  :func:`~pycanha_core.conduction.lumped_solid_part`,
+  :func:`~pycanha_core.conduction.lumped_solid_links` /
+  :class:`~pycanha_core.conduction.SolidLink`,
+  :func:`~pycanha_core.conduction.boundary_edge_cells` /
+  :class:`~pycanha_core.conduction.EdgeCell` and
+  :func:`~pycanha_core.conduction.sector_arc_conductance`, the parts the model
+  adds beside its items and the factors behind them
+* :func:`~pycanha_core.conduction.through_thickness_radiative`, the radiative
+  conductor of an ``EFFECTIVE`` face pair
 
 Reading a build report
 ----------------------

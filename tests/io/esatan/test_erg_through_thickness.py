@@ -175,10 +175,42 @@ def test_a_cut_shell_is_joined_over_the_area_that_survives(
     assert "ERG_THROUGH_THICKNESS" not in diagnostics.codes()
 
 
-def test_a_cut_shell_whose_sides_only_radiate_is_reported(tmp_path: Path) -> None:
-    setting = (
-        ', side1 = "Radiative", side2 = "Radiative", through_cond = "EFFECTIVE", conductance = 4.0'
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        (', through_cond = "EFFECTIVE", conductance = 4.0', 4.0 * PAIR),
+        (', through_cond = "BULK"', BULK),
+    ],
+)
+def test_a_cut_shell_whose_sides_only_radiate_is_joined_too(
+    tmp_path: Path, setting: str, expected: float
+) -> None:
+    radiative = ', side1 = "Radiative", side2 = "Radiative"'
+    model, diagnostics = build(tmp_path, plate(1, radiative + setting) + _HOLE, "CUT")
+    assert gl(model, 101, 111) == pytest.approx(expected)
+    assert gl(model, 102, 112) == pytest.approx(expected / 2)
+    assert "ERG_THROUGH_THICKNESS" not in diagnostics.codes()
+
+
+def test_a_side_with_a_conductivity_table_follows_it_through_the_thickness(
+    tmp_path: Path,
+) -> None:
+    # k = 100 at -73.15 C (200 K), 200 at 126.85 C (400 K).
+    path = tmp_path / "model.erg"
+    path.write_text(
+        "BEGIN_MODEL M\n"
+        "REAL k_d[2, 2] = {-73.15, 100.0, 126.85, 200.0};\nPROPERTY k_t;\n"
+        'k_t = DEFINE_PROPERTY(data = k_d, dependence = "TEMPERATURE");\n'
+        "BULK B = [2700.0, 900.0, k_t];\n"
+        + plate(1, ', side1 = "Radiative", side2 = "Radiative"')
+        + "M = T1;\nEND_MODEL\n",
+        encoding="utf-8",
     )
-    model, diagnostics = build(tmp_path, plate(1, setting) + _HOLE, "CUT")
-    assert gl(model, 101, 111) == 0.0
-    assert "ERG_THROUGH_THICKNESS" in diagnostics.codes()
+    model = pc.ThermalModel("M")
+    model.gmm.io.read_esatan_erg(path, on_diagnostic=lambda _note: None)
+    options = pc.conduction.TmmBuildOptions()
+    options.initial_temperature = 300.0
+    report = model.build_tmm_from_gmm(options)
+    assert report.conductance_formulas >= 1
+    # k(300 K) = 150: the two half-slabs of 1 mm each in series.
+    assert gl(model, 101, 111) == pytest.approx(150.0 * PAIR / 0.002, rel=1e-9)
