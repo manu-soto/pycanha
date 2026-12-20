@@ -175,6 +175,12 @@ def expand_includes(
     An include is looked for where it says (see :mod:`pycanha.io.esatan.includes`,
     which also explains *relocate_includes*); one that cannot be found, and an
     include cycle, raise :class:`EsatanParseError`.
+
+    The blanks before an ``$INCLUDE`` that opens its line go with it, as the
+    whole line of a C ``#include`` does (the ESATAN manual's analogy): the
+    included file's first line keeps its own columns, so a column-1 comment
+    of a fixed-form operations block stays a comment, however far the
+    ``$INCLUDE`` is indented.
     """
     path = Path(filepath).resolve()
     if path in _stack:
@@ -214,5 +220,7 @@ def expand_includes(
             continue
         cut = comment_start(line)
         code, comment = (line, "") if cut == -1 else (line[:cut], line[cut:])
+        if _INCLUDE_RE.match(code.lstrip(" \t")):
+            code = code.lstrip(" \t")
         out.append(_INCLUDE_RE.sub(_inliner(number), code) + comment)
     return "".join(out)

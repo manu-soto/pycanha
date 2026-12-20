@@ -162,6 +162,30 @@ class TestExpandIncludes:
         out = expand_includes(main)
         assert "GL(2, 4)" not in out
 
+    def test_an_indented_include_keeps_the_columns_of_the_file(self, tmp_path: Path) -> None:
+        # ESATAN-TMS writes the $INCLUDE lines of its decks indented; the line
+        # is replaced whole, so the column-1 comment that opens an included
+        # operations block stays in column 1, a comment.
+        ops = tmp_path / "MODEL.VARIABLES1"
+        ops.write_text("C     note\n      QI1 = 1.0\n", encoding="utf-8")
+        main = tmp_path / "main.d"
+        main.write_text(
+            "  $VARIABLES1\n"
+            '    $INCLUDE "MODEL.VARIABLES1"\n'
+            '\t$INCLUDE "MODEL.VARIABLES1"  # again\n',
+            encoding="utf-8",
+        )
+
+        lines = [line for line in expand_includes(main).splitlines() if line]
+        assert lines == [
+            "  $VARIABLES1",
+            "C     note",
+            "      QI1 = 1.0",
+            "C     note",
+            "      QI1 = 1.0",
+            "  # again",
+        ]
+
     def test_include_path_with_hash(self, tmp_path: Path) -> None:
         sub = tmp_path / "case#1.dat"
         sub.write_text("k = 0.5;\n", encoding="utf-8")
