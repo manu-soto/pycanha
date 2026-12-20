@@ -5,8 +5,13 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pycanha_core.tmm import (
+        MAX_NODE_NUM,
+        MAX_SUBMODEL_ID,
+        MIN_NODE_NUM,
+        ROOT_SUBMODEL,
         BulkReport,
         CouplingMerge,
+        CouplingSm,
         DataModel,
         DataModelAttribute,
         DataModelStore,
@@ -15,6 +20,7 @@ if TYPE_CHECKING:
         DenseTimeSeries,
         EntitiesHelper,
         ExtrapolationMethod,
+        FlattenMapping,
         HeaterLoad,
         HeaterNodes,
         Heaters,
@@ -33,9 +39,13 @@ if TYPE_CHECKING:
         StructureVersions,
         ThermostatHeater,
         TransientMode,
+        node_key,
+        node_key_number,
+        node_key_submodel,
         read_tmd_transient,
     )
 
+    from . import keys
     from .conductivecouplings import ConductiveCouplings
     from .coupling import Coupling
     from .couplingmatrices import CouplingMatrices
@@ -48,11 +58,16 @@ if TYPE_CHECKING:
     from .thermalnetwork import ThermalNetwork
 
 __all__ = [
+    "MAX_NODE_NUM",
+    "MAX_SUBMODEL_ID",
+    "MIN_NODE_NUM",
+    "ROOT_SUBMODEL",
     "BulkReport",
     "ConductiveCouplings",
     "Coupling",
     "CouplingMatrices",
     "CouplingMerge",
+    "CouplingSm",
     "Couplings",
     "DataModel",
     "DataModelAttribute",
@@ -62,6 +77,7 @@ __all__ = [
     "DenseTimeSeries",
     "EntitiesHelper",
     "ExtrapolationMethod",
+    "FlattenMapping",
     "HeaterLoad",
     "HeaterNodes",
     "HeaterStatus",
@@ -87,6 +103,10 @@ __all__ = [
     "ThermalNetwork",
     "ThermostatHeater",
     "TransientMode",
+    "keys",
+    "node_key",
+    "node_key_number",
+    "node_key_submodel",
     "read_tmd_transient",
 ]
 
@@ -99,6 +119,7 @@ _CORE_TMM_EXPORTS = frozenset(
     {
         "BulkReport",
         "CouplingMerge",
+        "CouplingSm",
         "DataModel",
         "DataModelAttribute",
         "DataModelStore",
@@ -107,25 +128,33 @@ _CORE_TMM_EXPORTS = frozenset(
         "DenseTimeSeries",
         "EntitiesHelper",
         "ExtrapolationMethod",
+        "FlattenMapping",
         "HeaterLoad",
         "HeaterNodes",
-        "HeaterStatus",
         "Heaters",
+        "HeaterStatus",
         "InterpolationMethod",
         "LookupTable1D",
         "LookupTableVec1D",
+        "MAX_NODE_NUM",
+        "MAX_SUBMODEL_ID",
         "MeasureMethod",
+        "MIN_NODE_NUM",
         "NamedConstants",
+        "node_key",
+        "node_key_number",
+        "node_key_submodel",
         "NodeAttribute",
         "OneWayCouplings",
         "PidHeater",
         "PowerDependence",
+        "read_tmd_transient",
+        "ROOT_SUBMODEL",
         "SparseTimeSeries",
         "SteadyMode",
         "StructureVersions",
         "ThermostatHeater",
         "TransientMode",
-        "read_tmd_transient",
     }
 )
 
@@ -152,6 +181,7 @@ def __getattr__(name: str) -> Any:
         "ThermalData": (".thermaldata", "ThermalData"),
         "ThermalMathematicalModel": (".thermalmathematicalmodel", "ThermalMathematicalModel"),
         "ThermalNetwork": (".thermalnetwork", "ThermalNetwork"),
+        "keys": (".keys", None),
     }
 
     if name in _CORE_TMM_EXPORTS:
@@ -167,6 +197,7 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(msg)
 
     module_name, attr_name = module_exports[name]
-    value = getattr(import_module(module_name, __name__), attr_name)
+    module = import_module(module_name, __name__)
+    value = module if attr_name is None else getattr(module, attr_name)
     globals()[name] = value
     return value

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from pycanha.io.coverage import CoverageRow, rows_from_status_table
 from pycanha.io.errors import ModelReadError
+from pycanha.tmm import keys as node_keys
 
 from .analysis import EnvironmentTable
 from .mission import MissionNotReadError
@@ -132,7 +133,8 @@ def _check(
     def unchecked(why: str) -> None:
         collector.info("ERE_DECK_NOT_CHECKED", f"{path.name}: {why}", line=line, source=source)
 
-    nodes = set(thermal_model.tmm.nodes.node_numbers().tolist())
+    # By key: a node of ROOT (the environment node is one) by its number.
+    nodes = set(node_keys.keys(thermal_model))
     labels = reader.node_labels
     environment = generation.environment_node
     if environment not in nodes or labels.get(environment, "").upper() != "ENVIRONMENT":
@@ -262,7 +264,7 @@ def _check_table(
         differ(f"the environment property array {name}", expected, values)
 
 
-def _labelled(labels: dict[int, str], label: str) -> object:
+def _labelled(labels: dict[int | str, str], label: str) -> object:
     found = [number for number, text in labels.items() if text.upper() == label]
     return found[0] if found else "absent"
 

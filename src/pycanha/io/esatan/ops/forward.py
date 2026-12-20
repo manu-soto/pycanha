@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pycanha_core as pcc
 
+from pycanha.tmm import keys as node_keys
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -40,6 +42,8 @@ __all__ = ["ForwardStep"]
 _LOADS = ("QS", "QA", "QE", "QR", "QI")
 _TABS = 273.15
 _STEFAN = 5.6686e-8
+# Every key at or above this one is a node of a submodel (pycanha-core, submodels.hpp).
+_FIRST_SUBMODEL_KEY = 2**48
 
 
 @dataclass(frozen=True)
@@ -51,10 +55,13 @@ class _Layout:
 
 
 def _values(nodes: Any, attribute: str, numbers: NDArray[np.int64]) -> NDArray[np.float64]:
+    name = attribute if attribute in {"T", "C"} else attribute.lower()
+    if numbers.size and int(numbers.max()) >= _FIRST_SUBMODEL_KEY:
+        # Nodes of submodels, by key (pycanha.tmm.keys): one by one.
+        return np.array([node_keys.get(nodes, name, int(k)) for k in numbers], dtype=np.float64)
     if hasattr(nodes, "get_values"):
         kind = getattr(pcc.tmm.NodeAttribute, attribute)
         return np.asarray(nodes.get_values(kind, numbers), dtype=np.float64)
-    name = attribute if attribute in {"T", "C"} else attribute.lower()  # pragma: no cover
     getter = getattr(nodes, f"get_{name}")  # pragma: no cover - older cores
     return np.array([float(getter(int(n))) for n in numbers], dtype=np.float64)  # pragma: no cover
 
@@ -71,13 +78,15 @@ class ForwardStep:
         key = versions() if callable(versions) else None
         if self._layout is not None and key is not None and key == self._key:
             return self._layout
-        nodes = tmm.nodes
-        numbers = np.array(sorted(int(n) for n in nodes.node_numbers()), dtype=np.int64)
+        # Nodes by key: a node of ROOT by its number (pycanha.tmm.keys).
+        numbers = np.array(sorted(node_keys.keys(tmm)), dtype=np.int64)
         boundary = pcc.tmm.NodeType.BOUNDARY
-        moving = np.array([nodes.get_type(int(n)) != boundary for n in numbers], dtype=bool)
+        moving = np.array(
+            [node_keys.node_type(tmm, int(n)) != boundary for n in numbers], dtype=bool
+        )
         ends = []
         for couplings in (tmm.conductive_couplings, tmm.radiative_couplings):
-            a, b, _ = couplings.to_arrays()
+            a, b, _ = node_keys.coupling_keys(couplings)
             ends.append((np.searchsorted(numbers, np.asarray(a)), np.searchsorted(numbers, b)))
         self._key, self._layout = key, _Layout(numbers, moving, ends[0], ends[1])
         return self._layout
@@ -99,8 +108,8 @@ class ForwardStep:
         absolute = temps - offset + tabs
         i_l, j_l = layout.conductive
         i_r, j_r = layout.radiative
-        g_l = np.asarray(tmm.conductive_couplings.to_arrays()[2], dtype=np.float64)
-        g_r = np.asarray(tmm.radiative_couplings.to_arrays()[2], dtype=np.float64)
+        g_l = node_keys.coupling_keys(tmm.conductive_couplings)[2]
+        g_r = node_keys.coupling_keys(tmm.radiative_couplings)[2]
         t_i, t_j = absolute[i_r], absolute[j_r]
         g_r = g_r * stefan * (t_i * t_i + t_j * t_j) * (t_i + t_j)
         i, j, g = np.concatenate((i_l, i_r)), np.concatenate((j_l, j_r)), np.concatenate((g_l, g_r))
@@ -125,6 +134,10 @@ class ForwardStep:
         offset = view.temperature_offset
         numbers, temps = self.predict(tmm, step, offset=offset, tabs=tabs, stefan=stefan)
         nodes = tmm.nodes
+        if numbers.size and int(numbers.max()) >= _FIRST_SUBMODEL_KEY:
+            for key, value in zip(numbers, temps, strict=True):
+                node_keys.set_value(nodes, "T", int(key), float(value))
+            return
         if hasattr(nodes, "set_values"):
             nodes.set_values(pcc.tmm.NodeAttribute.T, numbers, temps)
             return

@@ -37,6 +37,8 @@ from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 
+from pycanha.tmm import keys as node_keys
+
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
@@ -85,6 +87,10 @@ CONTROL_CONSTANTS: dict[str, tuple[FType, int | None]] = {
 }
 
 _NODE_ENTITY_RE = re.compile(r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L)([0-9]+)", re.I)
+# An entity of a node of a submodel, as pycanha-core writes it: T:panel:3.
+_SUBMODEL_ENTITY_RE = re.compile(
+    r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L):([A-Za-z][A-Za-z0-9_]*):([0-9]+)", re.I
+)
 _NODE_ID_RE = re.compile(r"D([0-9]+)", re.I)
 _USER_ENTITY_RE = re.compile(r"([A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)([0-9]+)")
 #: Length of a CHARACTER user nodal entity (user manual, user-defined nodal entities).
@@ -95,7 +101,7 @@ _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
 
 
 class NodeEntity(Ref):
-    """One attribute of one node."""
+    """One attribute of one node, the node by its key (its number for a node of ROOT)."""
 
     ftype = FType.DOUBLE
 
@@ -106,20 +112,29 @@ class NodeEntity(Ref):
         entity: str,
         offset: float = 0.0,
         written: dict[int, tuple[float, float]] | None = None,
+        text: str | None = None,
     ) -> None:
         attribute = ESATAN_NODE_ATTRS[entity]
-        self._get = getattr(nodes, f"get_{attribute}")
-        self._set = getattr(nodes, f"set_{attribute}")
+        getter = getattr(nodes, f"get_{attribute}")
+        setter = getattr(nodes, f"set_{attribute}")
+        node_number, submodel = node_keys.split(number)
+        if submodel == node_keys.ROOT:
+            self._get = lambda: getter(node_number)
+            self._set = lambda value: setter(node_number, value)
+        else:
+            self._get = lambda: getter(node_number, submodel)
+            self._set = lambda value: setter(node_number, value, submodel)
         self.number = number
         self.entity = entity
         self.offset = offset
         self.written = written
+        self.text = text if text is not None else f"{entity}{number}"
 
     def describe(self) -> str:
-        return f"{self.entity}{self.number}"
+        return self.text
 
     def get(self) -> Value:
-        stored = float(self._get(self.number))
+        stored = float(self._get())
         if self.written is not None:
             # The deck's own value while the model still holds what it became:
             # 25.3 + 273.15 - 273.15 is not 25.3 in floating point.
@@ -129,9 +144,9 @@ class NodeEntity(Ref):
         return stored - self.offset
 
     def _store(self, value: Value) -> None:
-        self._set(self.number, float(value) + self.offset)
+        self._set(float(value) + self.offset)
         if self.written is not None:
-            self.written[self.number] = (float(value), float(self._get(self.number)))
+            self.written[self.number] = (float(value), float(self._get()))
 
 
 class UserNodeEntity(Ref):
@@ -161,20 +176,30 @@ class Conductor(Ref):
 
     ftype = FType.DOUBLE
 
-    def __init__(self, couplings: Any, kind: str, first: int, second: int) -> None:
+    def __init__(
+        self, couplings: Any, kind: str, first: int, second: int, text: str | None = None
+    ) -> None:
         self.couplings = couplings
         self.kind = kind
         self.first = first
         self.second = second
+        n1, s1 = node_keys.split(first)
+        n2, s2 = node_keys.split(second)
+        self._pair: tuple[int, ...] = (n1, n2) if s1 == s2 == node_keys.ROOT else (n1, n2, s1, s2)
+        self.text = text if text is not None else f"{kind}({first}, {second})"
 
     def describe(self) -> str:
-        return f"{self.kind}({self.first}, {self.second})"
+        return self.text
 
     def get(self) -> Value:
-        return float(self.couplings.get_coupling_value(self.first, self.second))
+        return float(self.couplings.get_coupling_value(*self._pair))
 
     def _store(self, value: Value) -> None:
-        self.couplings.set_coupling_value(self.first, self.second, float(value))
+        if len(self._pair) == 2:
+            self.couplings.set_coupling_value(*self._pair, float(value))
+        else:
+            n1, n2, s1, s2 = self._pair
+            self.couplings.set_coupling_value(n1, n2, float(value), s1, s2)
 
 
 class _Stored(Ref):
@@ -261,25 +286,52 @@ class ThermalModelView:
         self._array_names = {name.upper(): name for name in self.arrays}
         self.control: MutableMapping[str, Value] = control if control is not None else {}
         self.temperature_offset = temperature_offset
-        self.parallel = {(kind.upper(), *sorted((a, b))) for kind, a, b in parallel}
-        self.labels = dict(labels) if labels is not None else None
+        self.parallel = {
+            (kind.upper(), *sorted((self._key_of(a), self._key_of(b)))) for kind, a, b in parallel
+        }
+        # Labels and deck temperatures by node: a number (ROOT) or a node of a
+        # submodel as pycanha-core writes it ("panel:3"), as the reader keys them.
+        self.labels = (
+            {self._key_of(node): text for node, text in labels.items()}
+            if labels is not None
+            else None
+        )
         self.types = {name.upper(): ftype for name, ftype in (types or {}).items()}
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
-        for number, deck in (deck_temperatures or {}).items():
-            if self.tmm.nodes.is_node(number):
-                held = float(self.tmm.nodes.get_T(number))
-                self._deck_temperatures[number] = (float(deck), held)
+        for node, deck in (deck_temperatures or {}).items():
+            key = self._key_of(node)
+            if node_keys.is_node(self.tmm, key):
+                held = node_keys.get(self.tmm, "T", key)
+                self._deck_temperatures[key] = (float(deck), held)
         self._numbers: list[int] = []
         self._pairs: dict[str, set[tuple[int, int]]] = {}
         self._constant_names: dict[str, str] = {}
         self.refresh()
 
+    def _key_of(self, node: int | str) -> int:
+        """The key of a node given by number or as ``"panel:3"`` (see :mod:`pycanha.tmm.keys`)."""
+        if isinstance(node, int):
+            return node
+        key = node_keys.parse(self.tmm, node)
+        if key is None:
+            raise OpsRuntimeError(f"node {node}: no such submodel", code="OPS_UNKNOWN_NODE")
+        return key
+
+    def _text(self, key: int) -> str:
+        """A node as pycanha-core writes it (``"12"``, ``"panel:12"``)."""
+        return node_keys.label(self.tmm, key)
+
     def refresh(self) -> None:
-        """Read the model's node numbers, conductor pairs and constant names again."""
-        self._numbers = sorted(int(n) for n in self.tmm.nodes.node_numbers())
+        """Read the model's nodes, conductor pairs and constant names again.
+
+        Nodes are held by key: a node of ROOT by its number, so a model without
+        submodels sees its node numbers; a node of a submodel by its 64-bit key
+        (:mod:`pycanha.tmm.keys`), after every node of ROOT.
+        """
+        self._numbers = sorted(node_keys.keys(self.tmm))
         self._pairs = {}
         for kind, attribute in _COUPLINGS.items():
-            first, second, _ = getattr(self.tmm, attribute).to_arrays()
+            first, second, _ = node_keys.coupling_keys(getattr(self.tmm, attribute))
             self._pairs[kind] = {
                 (min(int(a), int(b)), max(int(a), int(b)))
                 for a, b in zip(first, second, strict=True)
@@ -293,7 +345,7 @@ class ThermalModelView:
     # -- NodeTable -----------------------------------------------------------
 
     def node_numbers(self) -> list[int]:
-        """Every node number of the model, ascending."""
+        """Every node of the model by key, ascending: the node numbers when it has no submodels."""
         return list(self._numbers)
 
     def node_label(self, number: int) -> str | None:
@@ -307,7 +359,13 @@ class ThermalModelView:
     def node_status(self, number: int) -> str:
         """``"D"`` for a diffusive node, ``"B"`` for a boundary node."""
         self._node_entity("T", number)  # an unknown node is an error
-        node_type = self.tmm.nodes.get_type(number)
+        node_number, submodel = node_keys.split(number)
+        nodes = self.tmm.nodes
+        node_type = (
+            nodes.get_type(node_number)
+            if submodel == node_keys.ROOT
+            else nodes.get_type(node_number, submodel)
+        )
         return "B" if node_type == pcc.tmm.NodeType.BOUNDARY else "D"
 
     def set_node_status(self, number: int, status: str) -> None:
@@ -318,16 +376,20 @@ class ThermalModelView:
         """
         self._node_entity("T", number)
         kinds = {"D": pcc.tmm.NodeType.DIFFUSIVE, "B": pcc.tmm.NodeType.BOUNDARY}
-        self.tmm.nodes.set_type(number, kinds[status])
+        node_number, submodel = node_keys.split(number)
+        if submodel == node_keys.ROOT:
+            self.tmm.nodes.set_type(node_number, kinds[status])
+        else:
+            self.tmm.nodes.set_type(node_number, kinds[status], submodel)
 
     # -- Network -------------------------------------------------------------
 
     def couplings(self, kind: str) -> list[tuple[int, int, float]]:
-        """Every ``GL`` or ``GR`` conductor of the model as (node, node, value)."""
+        """Every ``GL`` or ``GR`` conductor of the model as (node, node, value), nodes by key."""
         attribute = _COUPLINGS.get(kind.upper())
         if attribute is None:
             raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")
-        first, second, values = getattr(self.tmm, attribute).to_arrays()
+        first, second, values = node_keys.coupling_keys(getattr(self.tmm, attribute))
         return [(int(a), int(b), float(g)) for a, b, g in zip(first, second, values, strict=True)]
 
     # -- ModelView -----------------------------------------------------------
@@ -362,6 +424,10 @@ class ThermalModelView:
             msg = f"{name}(...) takes one INTEGER node offset"
             raise OpsRuntimeError(msg, code="OPS_TYPE")
         base = int(match.group(2))
+        return self._offset_node(match.group(1).upper(), name, base, args)
+
+    def _offset_node(self, entity: str, name: str, base: int, args: Sequence[Value]) -> Ref:
+        """``T10(5)``: the entity of the node ``args[0]`` places after node ``base`` (a key)."""
         position = bisect.bisect_left(self._numbers, base)
         if position == len(self._numbers) or self._numbers[position] != base:
             raise OpsRuntimeError(f"node {base} does not exist", code="OPS_UNKNOWN_NODE")
@@ -369,7 +435,7 @@ class ThermalModelView:
         if not 0 <= target < len(self._numbers):
             msg = f"{name}({args[0]}) is past the model's node numbers"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")
-        return self._node_entity(match.group(1).upper(), self._numbers[target])
+        return self._node_entity(entity, self._numbers[target])
 
     # -- helpers -------------------------------------------------------------
 
@@ -378,23 +444,41 @@ class ThermalModelView:
             raise OpsUnsupportedError(
                 f"node entity {entity}", f"{entity}{number}: pycanha holds no {entity} of a node"
             )
-        if not self.tmm.nodes.is_node(number):
-            raise OpsRuntimeError(f"node {number} does not exist", code="OPS_UNKNOWN_NODE")
+        if not node_keys.is_node(self.tmm, number):
+            raise OpsRuntimeError(
+                f"node {self._text(number)} does not exist", code="OPS_UNKNOWN_NODE"
+            )
+        text = self._entity_text(entity, number)
         if entity != "T":
-            return NodeEntity(self.tmm.nodes, number, entity)
+            return NodeEntity(self.tmm.nodes, number, entity, text=text)
         return NodeEntity(
-            self.tmm.nodes, number, "T", self.temperature_offset, self._deck_temperatures
+            self.tmm.nodes,
+            number,
+            "T",
+            self.temperature_offset,
+            self._deck_temperatures,
+            text=text,
         )
+
+    def _entity_text(self, entity: str, key: int) -> str:
+        """``T12`` for a node of ROOT, ``T:panel:12`` for one of a submodel."""
+        if node_keys.submodel(key) == node_keys.ROOT:
+            return f"{entity}{key}"
+        return f"{entity}:{self._text(key)}"
 
     def _of_node(self, name: str) -> Ref | None:
         """A name made of an entity and a node number (``T12``, ``L12``, a user
         entity, the identifier ``D12``); ``None`` for any other name."""
         match = _NODE_ENTITY_RE.fullmatch(name)
         if match is not None:
-            entity, number = match.group(1).upper(), int(match.group(2))
-            if entity == "L":
-                return self._label(number)
-            return self._node_entity(entity, number)
+            entity, key = match.group(1).upper(), int(match.group(2))
+            return self._label(key) if entity == "L" else self._node_entity(entity, key)
+        in_submodel = _SUBMODEL_ENTITY_RE.fullmatch(name)
+        if in_submodel is not None:
+            # T:panel:12, a node of a submodel (by key).
+            entity = in_submodel.group(1).upper()
+            key = self._key_of(f"{in_submodel.group(2)}:{in_submodel.group(3)}")
+            return self._label(key) if entity == "L" else self._node_entity(entity, key)
         identifier = _NODE_ID_RE.fullmatch(name)
         if identifier is not None:
             return self._node_id(int(identifier.group(1)))
@@ -404,7 +488,7 @@ class ThermalModelView:
         return None
 
     def _user_entity(self, key: str, number: int) -> UserNodeEntity:
-        if not self.tmm.nodes.is_node(number):
+        if not node_keys.is_node(self.tmm, number):
             raise OpsRuntimeError(f"node {number} does not exist", code="OPS_UNKNOWN_NODE")
         declared, ftype = self._user_entities[key]
         return UserNodeEntity(declared, ftype, number, self._user_values[key])
@@ -431,15 +515,25 @@ class ThermalModelView:
             raise OpsUnsupportedError(
                 "node entity L", f"L{number}: the model view holds no node labels"
             )
-        if not self.tmm.nodes.is_node(number):
-            raise OpsRuntimeError(f"node {number} does not exist", code="OPS_UNKNOWN_NODE")
+        if not node_keys.is_node(self.tmm, number):
+            raise OpsRuntimeError(
+                f"node {self._text(number)} does not exist", code="OPS_UNKNOWN_NODE"
+            )
         return Constant(self.labels.get(number, ""), FType.CHARACTER)
 
     def _conductor(self, kind: str, args: Sequence[Value]) -> Conductor:
-        if len(args) not in (2, 3) or any(type_of(a) is not FType.INTEGER for a in args):
+        if (
+            len(args) not in (2, 3)
+            or any(type_of(a) not in (FType.INTEGER, FType.CHARACTER) for a in args[:2])
+            or (len(args) == 3 and type_of(args[2]) is not FType.INTEGER)
+        ):
             msg = f"{kind}(n1, n2[, sequence]) takes INTEGER node numbers"
             raise OpsRuntimeError(msg, code="OPS_TYPE")
-        first, second = int(args[0]), int(args[1])
+        # A node of a submodel comes as its text, "panel:3" (the parser's form
+        # of GL(panel:3, 5)).
+        first, second = (
+            self._key_of(str(a)) if type_of(a) is FType.CHARACTER else int(a) for a in args[:2]
+        )
         if len(args) == 3 and int(args[2]) != 1:
             raise OpsUnsupportedError(
                 "conductor sequence number above 1",
@@ -451,10 +545,10 @@ class ThermalModelView:
                 "parallel conductors",
                 f"{kind}({first}, {second}) is defined more than once; pycanha holds their sum",
             )
+        text = f"{kind}({self._text(first)}, {self._text(second)})"
         if pair not in self._pairs[kind]:
-            msg = f"{kind}({first}, {second}) does not exist"
-            raise OpsRuntimeError(msg, code="OPS_UNKNOWN_CONDUCTOR")
-        return Conductor(getattr(self.tmm, _COUPLINGS[kind]), kind, first, second)
+            raise OpsRuntimeError(f"{text} does not exist", code="OPS_UNKNOWN_CONDUCTOR")
+        return Conductor(getattr(self.tmm, _COUPLINGS[kind]), kind, first, second, text)
 
     def _parameter(self, name: str) -> _Stored:
         parameters = self.tmm.parameters
