@@ -131,11 +131,93 @@ def test_a_steady_solution_then_a_transient() -> None:
     assert records[first + 1][:2] == ("OUT", 1)
 
 
+#: TIMEO, TIMEND, DTIMEI, OUTINT -> the runs of equal steps the rule gives, as
+#: (from, to, step), and the output times after the first where not every step has one.
+STEPS: dict[str, tuple[tuple[float, ...], list[tuple[float, float, float]], tuple[float, ...]]] = {
+    "end": ((0.0, 450.0, 100.0, 100.0), [(0.0, 400.0, 100.0), (400.0, 450.0, 50.0)], ()),
+    "output": ((0.0, 600.0, 100.0, 150.0), [(0.0, 600.0, 75.0)], (150.0, 300.0, 450.0, 600.0)),
+    "start": ((50.0, 500.0, 100.0, 100.0), [(50.0, 450.0, 100.0), (450.0, 500.0, 50.0)], ()),
+    "short": ((0.0, 60.0, 100.0, 100.0), [(0.0, 60.0, 60.0)], ()),
+    "fine": ((0.0, 100.0, 40.0, 30.0), [(0.0, 90.0, 30.0), (90.0, 100.0, 10.0)], ()),
+}
+
+
+def _slcrnc(start: float, end: float, step: float, interval: float) -> tuple[str, ...]:
+    values = {"TIMEO": start, "TIMEND": end, "DTIMEI": step, "OUTINT": interval}
+    return (*(f"{name} = {value}D0" for name, value in values.items()), "CALL SLCRNC")
+
+
+@pytest.mark.parametrize("case", sorted(STEPS))
+def test_the_end_and_every_output_time_close_a_step(case: str) -> None:
+    # Every output time and TIMEND end a step; from one to the next the steps
+    # are DTIMEI while two remain, then one step, or two equal ones when the
+    # rest is longer than DTIMEI. DTIMEU is the step under way.
+    (start, end, step, interval), runs, outputs = STEPS[case]
+    criteria = ("RELXCA = 1.0D-9", "NLOOP = 500")
+    tm, records = _run({}, *criteria, *_slcrnc(start, end, step, interval))
+    lengths = [length for low, high, length in runs for _ in range(round((high - low) / length))]
+    ends = [start + sum(lengths[: k + 1]) for k in range(len(lengths))]
+    steps = [r for r in records if r[0] == "V2"]
+    assert [r[4] for r in steps] == pytest.approx(ends, abs=1e-9)
+    assert [r[6] for r in steps] == pytest.approx(lengths, abs=1e-9)
+    assert [r[4] for r in records if r[0] == "OUT"][1:] == pytest.approx(outputs or ends, abs=1e-9)
+    assert records[0][4] == pytest.approx(ends[0])
+    assert records[0][6] == pytest.approx(lengths[0])
+    # The same steps asked for one run of equal steps at a time.
+    expected, _ = _run(
+        {}, *criteria, *(line for low, high, dt in runs for line in _slcrnc(low, high, dt, dt))
+    )
+    for number in (1, 2):
+        held = expected.tmm.nodes.get_T(number)
+        assert tm.tmm.nodes.get_T(number) == pytest.approx(held, abs=1e-7)
+
+
+def test_a_long_run_is_one_run_of_the_solver() -> None:
+    from pycanha.io.esatan.ops.run import _Grid  # noqa: PLC0415 - the private grid
+
+    grid = _Grid.esatan(0.0, 5427.5, 10.0, 60.0, every_iteration=False)
+    assert grid.steps == 543
+    assert grid.ends[-3:] == pytest.approx((5410.0, 5418.75, 5427.5), abs=1e-9)
+    assert len(grid.outputs) == 91
+    assert grid.pieces(0) == [(0, 543)]
+    assert grid.pieces(542) == [(542, 543)]
+
+
+def test_several_solver_runs_with_pid_heaters_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each run of the solver starts the PID terms again; ESATAN's SLCRNC keeps
+    # them. Steps of 75 s for an output every 150 s take several runs.
+    from pycanha.io.esatan.ops import run  # noqa: PLC0415 - patched below
+
+    monkeypatch.setattr(run, "_has_pid_heaters", lambda _model: True)
+    steps = ("TIMEO = 0.0D0", "TIMEND = 600.0D0", "DTIMEI = 100.0D0", "RELXCA = 1.0D-6")
+    with pytest.raises(OpsUnsupportedError) as caught:
+        _run({}, *steps, "OUTINT = 150.0D0", "CALL SLCRNC")
+    assert caught.value.construct == "SLCRNC in several runs of the solver with PID heaters"
+    _, records = _run({}, *steps, "OUTINT = 200.0D0", "CALL SLCRNC")  # one run
+    assert sum(r[0] == "V2" for r in records) == 6
+
+
+def test_pid_heaters_are_told_from_thermostats() -> None:
+    from pycanha.io.esatan.ops.run import _has_pid_heaters  # noqa: PLC0415 - the private test
+
+    class Heaters:
+        names = ("HTR", "PID")
+
+        def pid(self, name: str) -> object | None:
+            return object() if name == "PID" else None
+
+    class Model:
+        def __init__(self, heaters: object | None) -> None:
+            self.heaters = heaters
+
+    assert _has_pid_heaters(Model(Heaters()))
+    assert not _has_pid_heaters(Model(None))
+
+
 @pytest.mark.parametrize(
     ("statement", "construct"),
     [
         ("DTPMAX = 1.0D0", "SLCRNC with DTPMAX set"),
-        ("OUTINT = 150.0D0", "SLCRNC with a time step that changes"),
         ("DTMAX = 50.0D0", "SLCRNC with a time step that changes"),
         ("METHOD = 1", "SLCRNC with METHOD other than 0 or 2"),
     ],
