@@ -62,7 +62,8 @@ class SceneTracer:
     """A :class:`SunlightTracer` on a radiative scene that holds the spacecraft only.
 
     ``face_nodes`` gives the node number of each scene face (for a thermal
-    model, ``model.gmm.mesh.node_numbers``), negative to leave a face out.
+    model, ``model.gmm.mesh.node_numbers``), negative to leave a face out; a
+    node of a submodel goes by its key (:func:`pycanha.tmm.keys.key`).
     Each call traces one fresh snapshot at 1 W/m^2 with ``settings`` and sums
     the faces' total (direct plus reflected) power per node, in the order of
     :attr:`nodes`. ``settings`` is read at every call: change it only before a

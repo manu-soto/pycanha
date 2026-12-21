@@ -301,6 +301,12 @@ on one of these entries, or a user table with one of these names, stays and is
 reported.
 :func:`~pycanha.orbit.remove_orbital_loads` takes the loads out.
 
+The loads name a node of a submodel by its key, ``pycanha.tmm.keys.key(12,
+panel)`` with ``panel = tm.tmm.submodel_id("panel")``; so do the ``face_nodes``
+of a tracer. The key of any other node is its number, so nothing changes for
+the numbers of a mesh. The table of such a node has the submodel in its name,
+``orbit_qs_panel__12``.
+
 By default the tables are periodic: a time line over one orbit, ending where it
 started, repeats for as many orbits as the transient runs, and the loads at its
 two ends must agree within ``end_tolerance`` times the largest load of their

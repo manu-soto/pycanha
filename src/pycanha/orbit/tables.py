@@ -33,12 +33,13 @@ whatever the absorptance. What it misses is bounded by
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pycanha_core as pcc
+
+from pycanha.tmm import keys as node_keys
 
 from .planet import planet_loads
 
@@ -56,22 +57,24 @@ __all__ = ["LoadTables", "OrbitalLoads", "orbital_loads", "remove_orbital_loads"
 
 #: The loads, in writing order, and the node entry each one drives.
 _ENTRIES = {"solar": "QS", "albedo": "QA", "infrared": "QE"}
-_NAME = re.compile(r"orbit_(qs|qa|qe)_(\d+)(?:_\d+)?")
 #: Two times closer than this share of the period are the same instant.
 _SAME_TIME = 1e-9
 
 
-def table_name(kind: str, node: int, share: int = 0) -> str:
+def table_name(kind: str, node: int, share: int = 0, *, submodel: str = "") -> str:
     """The table :meth:`OrbitalLoads.write` gives one load of a node, e.g. ``orbit_qs_12``.
 
     ``kind`` is ``"solar"``, ``"albedo"`` or ``"infrared"``. ``share`` > 0
     names the table of the node's ``share``-th tabled column, e.g.
-    ``orbit_qs_12_1``.
+    ``orbit_qs_12_1``. ``submodel`` is the name of the node's submodel, when it
+    is of one: ``orbit_qs_panel__12``.
     """
     if kind not in _ENTRIES:
         msg = f"kind is one of {', '.join(_ENTRIES)}; got {kind!r}"
         raise ValueError(msg)
-    name = f"orbit_{_ENTRIES[kind].lower()}_{int(node)}"
+    # Two underscores: a submodel's name may end in _1, as the table of a share does.
+    owner = f"{submodel.lower()}__" if submodel else ""
+    name = f"orbit_{_ENTRIES[kind].lower()}_{owner}{int(node)}"
     return name if share == 0 else f"{name}_{int(share)}"
 
 
@@ -104,7 +107,9 @@ class OrbitalLoads:
     """Absorbed sunlight, albedo and planet infrared over one time line [W].
 
     Each is a :class:`~pycanha.orbit.NodeLoads` or ``None`` when not computed;
-    they share the positions' times and may cover different nodes.
+    they share the positions' times and may cover different nodes. A load on
+    a node of a submodel names the node by its key (:mod:`pycanha.tmm.keys`;
+    the key of any other node is its number).
     """
 
     solar: NodeLoads | None = None
@@ -165,10 +170,10 @@ class OrbitalLoads:
         The formulas go to the end of the model's list: a formula added
         earlier that reads one of these entries sees its previous value.
         """
-        x, data, mismatch, table_period = _table_data(
-            self, periodic=periodic, period=period, end_tolerance=end_tolerance
-        )
         tmm = _tmm(model)
+        x, data, mismatch, table_period = _table_data(
+            self, tmm, periodic=periodic, period=period, end_tolerance=end_tolerance
+        )
         _check_model(tmm, data)
         return _write(tmm, x, data, periodic=periodic, period=table_period, mismatch=mismatch)
 
@@ -200,12 +205,12 @@ def remove_orbital_loads(model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematic
     Returns the number of tables removed.
     """
     tmm = _tmm(model)
-    origin = pcc.parameters.Origin.ORBITAL_LOADS
-    tmm.formulas.remove_formulas(origin)
+    driven = _driven_entries(tmm)
+    tmm.formulas.remove_formulas(pcc.parameters.Origin.ORBITAL_LOADS)
     old = _orbital_tables(tmm)
     for name in old:
         tmm.parameters.remove_table(name)
-    _zero_entries(tmm, old)
+    _zero(driven.values())
     return len(old)
 
 
@@ -227,7 +232,12 @@ class _Kind:
 
 
 def _table_data(
-    loads: OrbitalLoads, *, periodic: bool, period: float | None, end_tolerance: float
+    loads: OrbitalLoads,
+    tmm: pcc.tmm.ThermalMathematicalModel,
+    *,
+    periodic: bool,
+    period: float | None,
+    end_tolerance: float,
 ) -> tuple[NDArray[np.float64], dict[str, _Kind], dict[str, float], float | None]:
     """The tables' x, the values per kind, the end mismatch per kind and the period."""
     time, data = _checked(loads)
@@ -251,7 +261,7 @@ def _table_data(
     if period is None or abs(period - span) <= _SAME_TIME * period:
         # the time line is one period: its last loads become the first ones
         for kind, k in data.items():
-            _check_ends(kind, k, mismatch[kind], end_tolerance)
+            _check_ends(tmm, kind, k, mismatch[kind], end_tolerance)
             k.values[-1] = k.values[0]
         return time, data, mismatch, span
     if period < span:
@@ -280,7 +290,8 @@ def _checked(loads: OrbitalLoads) -> tuple[NDArray[np.float64], dict[str, _Kind]
         if not np.all(np.isfinite(given.values)):
             msg = f"the {kind} loads are not all finite"
             raise ValueError(msg)
-        if np.any(given.nodes < 0) or np.unique(given.nodes).size != given.nodes.size:
+        numbers, _ = node_keys.split_arrays(given.nodes)
+        if np.any(numbers < 0) or np.unique(given.nodes).size != given.nodes.size:
             msg = f"the {kind} loads need distinct, non-negative node numbers"
             raise ValueError(msg)
         values = np.array(given.values, dtype=np.float64)
@@ -295,14 +306,21 @@ def _checked(loads: OrbitalLoads) -> tuple[NDArray[np.float64], dict[str, _Kind]
     return time, data
 
 
-def _check_ends(kind: str, k: _Kind, mismatch: float, end_tolerance: float) -> None:
+def _check_ends(
+    tmm: pcc.tmm.ThermalMathematicalModel,
+    kind: str,
+    k: _Kind,
+    mismatch: float,
+    end_tolerance: float,
+) -> None:
     scale = float(np.max(np.abs(k.values), initial=0.0))
     if mismatch <= end_tolerance * scale:
         return
     worst = int(np.argmax(np.abs(k.values[-1] - k.values[0])))
+    node = node_keys.label(tmm, k.node_of(worst))
     msg = (
         f"a periodic table needs equal loads at both ends: the {kind} load of node "
-        f"{k.node_of(worst)} changes by {mismatch:.3g} W from the first position "
+        f"{node} changes by {mismatch:.3g} W from the first position "
         f"({k.values[0, worst]:.6g} W) to the last, more than end_tolerance "
         f"({end_tolerance:g}) times the largest {kind} load ({scale:.6g} W). Give a time "
         "line that ends where it starts, a longer period, or periodic=False"
@@ -321,18 +339,18 @@ def _tmm(
 
 def _check_model(tmm: pcc.tmm.ThermalMathematicalModel, data: dict[str, _Kind]) -> None:
     """Refuse nodes the model lacks and names a parameter of the model holds."""
-    existing = np.asarray(tmm.nodes.node_numbers(), dtype=np.int64)
+    existing = np.asarray(node_keys.keys(tmm), dtype=np.int64)
     params = tmm.parameters
     for kind, k in data.items():
         missing = k.nodes[~np.isin(k.nodes, existing)]
         if missing.size:
-            shown = ", ".join(str(int(n)) for n in missing[:5])
+            shown = ", ".join(node_keys.label(tmm, int(n)) for n in missing[:5])
             more = f" and {missing.size - 5} more" if missing.size > 5 else ""
             msg = f"the {kind} loads have nodes the model lacks: {shown}{more}"
             raise ValueError(msg)
         terms = _tabled_terms(k)
-        names = [table_name(kind, int(n)) for n in k.nodes]
-        names += [table_name(kind, t.node, t.share) for t in terms]
+        names = [_table_of(tmm, kind, n) for n in k.nodes.tolist()]
+        names += [_table_of(tmm, kind, t.node, t.share) for t in terms]
         taken = [name for name in names if params.contains(name) and not params.has_table(name)]
         if taken:
             msg = f"parameters of the model already have the names {', '.join(taken[:5])}"
@@ -369,6 +387,30 @@ def _tabled_terms(k: _Kind) -> list[_Term]:
     return terms
 
 
+def _table_of(
+    tmm: pcc.tmm.ThermalMathematicalModel, kind: str, node_key: int, share: int = 0
+) -> str:
+    """The table name of a node of the model given by key."""
+    number, submodel = node_keys.split(node_key)
+    owner = "" if submodel == node_keys.ROOT else tmm.submodel_name(submodel)
+    return table_name(kind, number, share, submodel=owner)
+
+
+def _driven_entries(
+    tmm: pcc.tmm.ThermalMathematicalModel,
+) -> dict[str, pcc.parameters.Entity]:
+    """The node entries the writer's formulas set, by their text form."""
+    origin = pcc.parameters.Origin.ORBITAL_LOADS
+    entities = [formula.entity for formula in tmm.formulas.formulas if formula.origin == origin]
+    return {entity.string_representation(): entity for entity in entities}
+
+
+def _zero(entries: Iterable[pcc.parameters.Entity]) -> None:
+    for entry in entries:
+        # False, and nothing done, for a node removed from the model since
+        entry.set_value(0.0)
+
+
 def _orbital_tables(tmm: pcc.tmm.ThermalMathematicalModel) -> list[str]:
     origin = pcc.parameters.Origin.ORBITAL_LOADS
     params = tmm.parameters
@@ -378,24 +420,6 @@ def _orbital_tables(tmm: pcc.tmm.ThermalMathematicalModel) -> list[str]:
         if table is not None and table.origin == origin:
             names.append(name)
     return names
-
-
-def _zero_entries(tmm: pcc.tmm.ThermalMathematicalModel, names: Iterable[str]) -> None:
-    """Set to zero the entries the writer's tables of these names drove."""
-    by_entry: dict[str, list[int]] = {}
-    for name in names:
-        match = _NAME.fullmatch(name.lower())
-        if match is not None:
-            by_entry.setdefault(match.group(1).upper(), []).append(int(match.group(2)))
-    attribute = {
-        "QS": pcc.tmm.NodeAttribute.QS,
-        "QA": pcc.tmm.NodeAttribute.QA,
-        "QE": pcc.tmm.NodeAttribute.QE,
-    }
-    for entry, nodes in by_entry.items():
-        numbers = np.array(nodes, dtype=np.int64)
-        # a node removed from the model since is rejected by the call, which changes nothing
-        tmm.nodes.set_values(attribute[entry], numbers, np.zeros(numbers.size))
 
 
 def _write(
@@ -413,13 +437,14 @@ def _write(
         pcc.tmm.ExtrapolationMethod.PERIODIC if periodic else pcc.tmm.ExtrapolationMethod.CONSTANT
     )
     linear = pcc.tmm.InterpolationMethod.LINEAR
-    entity: dict[str, Callable[[pcc.tmm.ThermalNetwork, int], pcc.parameters.Entity]] = {
+    entity: dict[str, Callable[[pcc.tmm.ThermalNetwork, int, int], pcc.parameters.Entity]] = {
         "solar": pcc.parameters.Entity.qs,
         "albedo": pcc.parameters.Entity.qa,
         "infrared": pcc.parameters.Entity.qe,
     }
 
     old = _orbital_tables(tmm)
+    driven = _driven_entries(tmm)
     formulas.remove_formulas(origin)
 
     x = np.ascontiguousarray(x)
@@ -444,21 +469,24 @@ def _write(
             terms.setdefault(term.node, []).append(term)
         targets[kind] = []
         for node, column in zip(k.nodes.tolist(), columns[: k.nodes.size], strict=True):
-            name = table_name(kind, node)
+            name = _table_of(tmm, kind, node)
             if not add(name, column):
                 continue
+            where = node_keys.split(node)
             expression = f"{name}(time)"
             for t in terms.get(node, []):
-                share = table_name(kind, node, t.share)
+                share = _table_of(tmm, kind, node, t.share)
                 # the light arriving at these faces, so that the factor is a difference
                 if add(share, columns[t.column] / t.reference):
-                    expression += f" + {share}(time) * ({t.table}(T{node}) - {t.reference!r})"
-            targets[kind].append((entity[kind](tmm.network, node), expression))
+                    own_t = pcc.parameters.Entity.t(tmm.network, *where).string_representation()
+                    expression += f" + {share}(time) * ({t.table}({own_t}) - {t.reference!r})"
+            targets[kind].append((entity[kind](tmm.network, *where), expression))
 
     stale = [name for name in old if name.lower() not in written]
     for name in stale:
         params.remove_table(name)
-    _zero_entries(tmm, stale)
+    set_now = {t.string_representation() for pairs in targets.values() for t, _ in pairs}
+    _zero(entity for name, entity in driven.items() if name not in set_now)
 
     kept_formulas: list[str] = []
     failed: list[tuple[str, str]] = []
