@@ -14,22 +14,29 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+import numpy as np
+import pycanha_core as pcc
 import pytest
 
+from pycanha import ThermalModel
 from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
-from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError, ir, parse_block
+from pycanha.io.esatan.ops import (
+    OpsRuntimeError,
+    OpsUnsupportedError,
+    ThermalModelView,
+    ir,
+    parse_block,
+)
 from pycanha.io.esatan.ops.library import Routine
 from pycanha.io.esatan.ops.routines import default_library
 from pycanha.io.esatan.ops.run import OpsRun
 
 from .blocks import fixed_form
-from .test_ops_run import CODATA_STEFAN, _model
+from .test_ops_run import CODATA_STEFAN, TABS, _model
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pycanha import ThermalModel
-    from pycanha.io.esatan.ops import ThermalModelView
     from pycanha.io.esatan.ops.ftypes import Value
     from pycanha.io.esatan.ops.library import CallContext, Library
     from pycanha.io.esatan.ops.storage import CName, FArray, Ref
@@ -131,11 +138,156 @@ def test_a_steady_solution_then_a_transient() -> None:
     assert records[first + 1][:2] == ("OUT", 1)
 
 
+#: TIMEO, TIMEND, DTIMEI, OUTINT -> the runs of equal steps the rule gives, as
+#: (from, to, step), and the output times after the first where not every step has one.
+STEPS: dict[str, tuple[tuple[float, ...], list[tuple[float, float, float]], tuple[float, ...]]] = {
+    "end": ((0.0, 450.0, 100.0, 100.0), [(0.0, 400.0, 100.0), (400.0, 450.0, 50.0)], ()),
+    "output": ((0.0, 600.0, 100.0, 150.0), [(0.0, 600.0, 75.0)], (150.0, 300.0, 450.0, 600.0)),
+    "start": ((50.0, 500.0, 100.0, 100.0), [(50.0, 450.0, 100.0), (450.0, 500.0, 50.0)], ()),
+    "short": ((0.0, 60.0, 100.0, 100.0), [(0.0, 60.0, 60.0)], ()),
+    "fine": ((0.0, 100.0, 40.0, 30.0), [(0.0, 90.0, 30.0), (90.0, 100.0, 10.0)], ()),
+}
+
+
+def _slcrnc(start: float, end: float, step: float, interval: float) -> tuple[str, ...]:
+    values = {"TIMEO": start, "TIMEND": end, "DTIMEI": step, "OUTINT": interval}
+    return (*(f"{name} = {value}D0" for name, value in values.items()), "CALL SLCRNC")
+
+
+@pytest.mark.parametrize("case", sorted(STEPS))
+def test_the_end_and_every_output_time_close_a_step(case: str) -> None:
+    # Every output time and TIMEND end a step; from one to the next the steps
+    # are DTIMEI while two remain, then one step, or two equal ones when the
+    # rest is longer than DTIMEI. DTIMEU is the step under way.
+    (start, end, step, interval), runs, outputs = STEPS[case]
+    criteria = ("RELXCA = 1.0D-9", "NLOOP = 500")
+    tm, records = _run({}, *criteria, *_slcrnc(start, end, step, interval))
+    lengths = [length for low, high, length in runs for _ in range(round((high - low) / length))]
+    ends = [start + sum(lengths[: k + 1]) for k in range(len(lengths))]
+    steps = [r for r in records if r[0] == "V2"]
+    assert [r[4] for r in steps] == pytest.approx(ends, abs=1e-9)
+    assert [r[6] for r in steps] == pytest.approx(lengths, abs=1e-9)
+    assert [r[4] for r in records if r[0] == "OUT"][1:] == pytest.approx(outputs or ends, abs=1e-9)
+    assert records[0][4] == pytest.approx(ends[0])
+    assert records[0][6] == pytest.approx(lengths[0])
+    # The same steps asked for one run of equal steps at a time.
+    expected, _ = _run(
+        {}, *criteria, *(line for low, high, dt in runs for line in _slcrnc(low, high, dt, dt))
+    )
+    for number in (1, 2):
+        held = expected.tmm.nodes.get_T(number)
+        assert tm.tmm.nodes.get_T(number) == pytest.approx(held, abs=1e-7)
+
+
+def test_a_long_run_is_one_run_of_the_solver() -> None:
+    from pycanha.io.esatan.ops.run import _Grid  # noqa: PLC0415 - the private grid
+
+    grid = _Grid.esatan(0.0, 5427.5, 10.0, 60.0, every_iteration=False)
+    assert grid.steps == 543
+    assert grid.ends[-3:] == pytest.approx((5410.0, 5418.75, 5427.5), abs=1e-9)
+    assert len(grid.outputs) == 91
+    assert grid.pieces(0) == [(0, 543)]
+    assert grid.pieces(542) == [(542, 543)]
+
+
+def _crank_nicolson(steps: int, dt: float) -> list[tuple[float, float]]:
+    """The two nodes of ``_damped_run`` by the trapezoidal rule, each step a 2 x 2 linear solve."""
+    capacity = np.diag([100.0, 100.0]) / dt
+    conductance = np.array([[3.4, -3.4], [-3.4, 3.5]])
+    load = np.array([5.0, 0.0])
+    t = np.array([50.0, 0.0])
+    ends = []
+    for _ in range(steps):
+        t = np.linalg.solve(capacity + conductance / 2, (capacity - conductance / 2) @ t + load)
+        ends.append((float(t[0]), float(t[1])))
+    return ends
+
+
+def _damped_run(dampt: str, *, strict: bool = False) -> tuple[list[tuple[float, float]], set[str]]:
+    tm = ThermalModel("damped")
+    for number, celsius, flux, boundary in (
+        (1, 50.0, 5.0, False),
+        (2, 0.0, 0.0, False),
+        (9, 0.0, 0.0, True),
+    ):
+        node = pcc.tmm.Node(number)
+        node.T, node.C, node.qi = celsius + TABS, 0.0 if boundary else 100.0, flux
+        if boundary:
+            node.type = pcc.tmm.NodeType.BOUNDARY
+        tm.tmm.add_node(node)
+    tm.tmm.add_conductive_coupling(1, 2, 3.4)
+    tm.tmm.add_conductive_coupling(2, 9, 0.1)
+    deck = {1: 50.0, 2: 0.0, 9: 0.0}
+    view = ThermalModelView(tm, control={}, temperature_offset=TABS, deck_temperatures=deck)
+    ends: list[tuple[float, float]] = []
+
+    def rec(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
+        del context, args
+        ends.append((tm.tmm.nodes.get_T(1) - TABS, tm.tmm.nodes.get_T(2) - TABS))
+
+    library = default_library()
+    library.register(Routine("REC", (), rec))
+    lines = ("TIMEO = 0.0D0", "TIMEND = 500.0D0", "DTIMEI = 100.0D0", "OUTINT = 100.0D0")
+    lines += ("RELXCA = 1.0D-9", "NLOOP = 1000", "METHOD = 2", dampt, "CALL SLCRNC")
+    blocks = {
+        "$VARIABLES2": parse_block(fixed_form("CALL REC"), name="$VARIABLES2"),
+        "$EXECUTION": parse_block(fixed_form(*lines), name="$EXECUTION"),
+    }
+    diagnostics = DiagnosticCollector(strict=strict)
+    OpsRun(tm, view, blocks, library=library, diagnostics=diagnostics).run()
+    return ends, diagnostics.codes()
+
+
+def test_dampt_does_not_change_the_temperatures() -> None:
+    ends, codes = _damped_run("DAMPT = 0.5D0")
+    expected = _crank_nicolson(5, 100.0)
+    assert len(ends) == len(expected)
+    for got, exact in zip(ends, expected, strict=True):
+        assert got == pytest.approx(exact, abs=1e-7)
+    assert "OPS_DAMPT" in codes
+
+
+def test_a_dampt_outside_its_range_is_refused() -> None:
+    with pytest.raises(OpsUnsupportedError) as caught:
+        _damped_run("DAMPT = 3.0D0", strict=True)
+    assert caught.value.construct == "SLCRNC with DAMPT outside (0, 2]"
+
+
+def test_several_solver_runs_with_pid_heaters_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each run of the solver starts the PID terms again; ESATAN's SLCRNC keeps
+    # them. Steps of 75 s for an output every 150 s take several runs.
+    from pycanha.io.esatan.ops import run  # noqa: PLC0415 - patched below
+
+    monkeypatch.setattr(run, "_has_pid_heaters", lambda _model: True)
+    steps = ("TIMEO = 0.0D0", "TIMEND = 600.0D0", "DTIMEI = 100.0D0", "RELXCA = 1.0D-6")
+    with pytest.raises(OpsUnsupportedError) as caught:
+        _run({}, *steps, "OUTINT = 150.0D0", "CALL SLCRNC")
+    assert caught.value.construct == "SLCRNC in several runs of the solver with PID heaters"
+    _, records = _run({}, *steps, "OUTINT = 200.0D0", "CALL SLCRNC")  # one run
+    assert sum(r[0] == "V2" for r in records) == 6
+
+
+def test_pid_heaters_are_told_from_thermostats() -> None:
+    from pycanha.io.esatan.ops.run import _has_pid_heaters  # noqa: PLC0415 - the private test
+
+    class Heaters:
+        names = ("HTR", "PID")
+
+        def pid(self, name: str) -> object | None:
+            return object() if name == "PID" else None
+
+    class Model:
+        def __init__(self, heaters: object | None) -> None:
+            self.heaters = heaters
+
+    assert _has_pid_heaters(Model(Heaters()))
+    assert not _has_pid_heaters(Model(None))
+
+
 @pytest.mark.parametrize(
     ("statement", "construct"),
     [
         ("DTPMAX = 1.0D0", "SLCRNC with DTPMAX set"),
-        ("OUTINT = 150.0D0", "SLCRNC with a time step that changes"),
         ("DTMAX = 50.0D0", "SLCRNC with a time step that changes"),
         ("METHOD = 1", "SLCRNC with METHOD other than 0 or 2"),
     ],

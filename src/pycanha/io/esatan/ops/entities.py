@@ -7,7 +7,9 @@
   ``A``, ``ALP``, ``EPS``, ``FX``-``FZ``, all DOUBLE PRECISION; ``T10(5)`` is
   the temperature of the fifth node after node 10 in ascending node numbers;
 * conductors ``GL(1, 2)`` and ``GR(1, 2)``, in either node order, and
-  ``GL(1, 2, 1)``;
+  ``GL(1, 2, 1)``; of a pair the deck defined more than once, each by its
+  sequence number (``GL(1, 2, 2)``; ``GL(1, 2)`` is the first, as in
+  ESATAN-TMS) when the view is given their values (``conductor_parts``);
 * node identifiers ``D12``: the node's internal number (:mod:`.nodes`), an
   INTEGER;
 * user nodal entities declared to the view (``TMIN12``), whose values the
@@ -24,8 +26,10 @@ off on reading and put back on writing.
 
 Refused by name: the incident fluxes ``QAI``, ``QEI``, ``QSI`` (not held by
 pycanha), the label ``L`` when the view has no labels, the conductor kinds
-``GF``, ``GV``, ``GP``, ``M``, a pair of parallel conductors (pycanha holds
-their sum), and a sequence number above 1.
+``GF``, ``GV``, ``GP``, ``M``, a pair of parallel conductors whose values
+the view was not given (pycanha holds their sum), a sequence number above 1
+on a pair the view holds one conductor for, and a parallel conductor given
+by a data-block expression.
 """
 
 from __future__ import annotations
@@ -177,6 +181,68 @@ class Conductor(Ref):
         self.couplings.set_coupling_value(self.first, self.second, float(value))
 
 
+class ConductorPart(Conductor):
+    """One of the parallel conductors of a pair, by its sequence number.
+
+    pycanha's coupling holds the pair's sum. ``parts``, shared by every
+    reference to the pair, holds the value of each conductor in the deck's
+    order (``None`` for one given by a data-block expression); a store sets
+    its own and writes their sum, added in that order, to the coupling.
+    """
+
+    def __init__(
+        self,
+        couplings: Any,
+        kind: str,
+        first: int,
+        second: int,
+        parts: list[float | None],
+        sequence: int,
+    ) -> None:
+        super().__init__(couplings, kind, first, second)
+        self.parts = parts
+        self.sequence = sequence
+
+    def describe(self) -> str:
+        return f"{self.kind}({self.first}, {self.second}, {self.sequence})"
+
+    def get(self) -> Value:
+        return self._literal_parts()[self.sequence - 1]
+
+    def _store(self, value: Value) -> None:
+        parts = self._literal_parts()
+        parts[self.sequence - 1] = float(value)
+        self.parts[self.sequence - 1] = float(value)
+        self.couplings.set_coupling_value(self.first, self.second, _in_order(parts))
+
+    def _literal_parts(self) -> list[float]:
+        """The values of the pair's conductors, once the coupling is known to hold their sum."""
+        parts = [part for part in self.parts if part is not None]
+        if len(parts) != len(self.parts):
+            raise OpsUnsupportedError(
+                "parallel conductor given by an expression",
+                f"{self.describe()}: a conductor of the pair is given by a data-block "
+                "expression; pycanha holds only the pair's sum",
+            )
+        total = _in_order(parts)
+        held = float(self.couplings.get_coupling_value(self.first, self.second))
+        if abs(held - total) > 1e-12 * max(abs(held), abs(total)):
+            raise OpsUnsupportedError(
+                "parallel conductors changed as a whole",
+                f"{self.kind}({self.first}, {self.second}) holds {held!r}, not the sum "
+                f"{total!r} of its conductors: it was changed other than by sequence number",
+            )
+        return parts
+
+
+def _in_order(values: Sequence[float]) -> float:
+    """The values added one by one, first to last, as the reader adds a pair's conductors."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
 class _Stored(Ref):
     """A constant kept in a mapping-like store under ``name``."""
 
@@ -211,9 +277,14 @@ class _Stored(Ref):
 class ThermalModelView:
     """A pycanha model's nodes, conductors, constants and arrays, by ESATAN name.
 
-    ``parallel`` lists the ``(kind, node, node)`` pairs the deck defined more
-    than once; pycanha keeps their sum, so a block reading or writing one of
-    them is refused.  ``labels`` gives the node labels of the deck, which node
+    ``conductor_parts`` gives the conductors of each pair the deck defined
+    more than once, by ``(kind, node, node)``: their values in the deck's
+    order, ``None`` for one given by a data-block expression (the reader's
+    :attr:`~pycanha.io.ESATANReader.conductor_parts`).  pycanha's coupling
+    keeps their sum; a block reads and writes each by its sequence number,
+    as in ESATAN-TMS.  ``parallel`` lists such pairs whose values the view is
+    not given: a block reading or writing one of them is refused.
+    ``labels`` gives the node labels of the deck, which node
     groups may select by and ``L12`` reads; pycanha's nodes do not hold them.
 
     ``deck_temperatures`` gives the temperatures as the deck wrote them: while
@@ -246,6 +317,7 @@ class ThermalModelView:
         types: Mapping[str, FType] | None = None,
         name: str | None = None,
         user_node_entities: Mapping[str, FType] | None = None,
+        conductor_parts: Mapping[tuple[str, int, int], Sequence[float | None]] | None = None,
     ) -> None:
         self.tmm = model.tmm if hasattr(model, "tmm") else model
         self.name = name if name is not None else str(getattr(self.tmm, "name", ""))
@@ -262,6 +334,10 @@ class ThermalModelView:
         self.control: MutableMapping[str, Value] = control if control is not None else {}
         self.temperature_offset = temperature_offset
         self.parallel = {(kind.upper(), *sorted((a, b))) for kind, a, b in parallel}
+        self.conductor_parts: dict[tuple[str, int, int], list[float | None]] = {
+            (kind.upper(), min(a, b), max(a, b)): [None if v is None else float(v) for v in values]
+            for (kind, a, b), values in (conductor_parts or {}).items()
+        }
         self.labels = dict(labels) if labels is not None else None
         self.types = {name.upper(): ftype for name, ftype in (types or {}).items()}
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
@@ -440,12 +516,23 @@ class ThermalModelView:
             msg = f"{kind}(n1, n2[, sequence]) takes INTEGER node numbers"
             raise OpsRuntimeError(msg, code="OPS_TYPE")
         first, second = int(args[0]), int(args[1])
-        if len(args) == 3 and int(args[2]) != 1:
+        sequence = int(args[2]) if len(args) == 3 else 1
+        pair = (min(first, second), max(first, second))
+        parts = self.conductor_parts.get((kind, *pair))
+        if parts is not None and pair in self._pairs[kind]:
+            if not 1 <= sequence <= len(parts):
+                msg = f"{kind}({first}, {second}, {sequence}): the pair has {len(parts)} conductors"
+                raise OpsRuntimeError(msg, code="OPS_UNKNOWN_CONDUCTOR")
+            couplings = getattr(self.tmm, _COUPLINGS[kind])
+            return ConductorPart(couplings, kind, first, second, parts, sequence)
+        if sequence < 1:
+            msg = f"{kind}({first}, {second}, {sequence}): a sequence number starts at 1"
+            raise OpsRuntimeError(msg, code="OPS_UNKNOWN_CONDUCTOR")
+        if sequence != 1:
             raise OpsUnsupportedError(
                 "conductor sequence number above 1",
-                f"{kind}({first}, {second}, {args[2]}): pycanha holds one conductor per pair",
+                f"{kind}({first}, {second}, {sequence}): the view holds one conductor for the pair",
             )
-        pair = (min(first, second), max(first, second))
         if (kind, *pair) in self.parallel:
             raise OpsUnsupportedError(
                 "parallel conductors",

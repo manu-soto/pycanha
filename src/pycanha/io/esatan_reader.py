@@ -638,6 +638,20 @@ class ESATANReader:
         return dict(self._joined.names) if self._joined is not None else {}
 
     @property
+    def conductor_parts(self) -> dict[tuple[str, int, int], list[float | None]]:
+        """The conductors of every pair defined more than once, by ``(kind, n1, n2)``, ``n1 < n2``.
+
+        ESATAN-TMS keeps each conductor, in the order the file (and the
+        analysis case definition file) gives them, and an operations block
+        addresses one by its sequence number: ``GL(n1, n2, 2)``.  The model
+        holds their sum.  A value is ``None`` where the conductor is given by
+        an expression.  The values follow a straight-line ``$INITIAL`` the
+        reader applied; hand them to the operations blocks' model view
+        (:class:`pycanha.io.esatan.ops.ThermalModelView`, ``conductor_parts``).
+        """
+        return {key: list(parts) for key, parts in self._conductor_parts.items() if len(parts) > 1}
+
+    @property
     def block_texts(self) -> dict[str, str]:
         """Raw text for each ESATAN block found by ``parse_analysis_file``.
 

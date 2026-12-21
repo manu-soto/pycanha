@@ -11,10 +11,19 @@ other blocks when ESATAN does (measured on a synthetic deck in ESATAN-TMS
 * then ``$VARIABLES2`` once, after which ``STEPCT`` is one more;
 * then ``$OUTPUTS`` once, unless ``OUTIME`` is ``'NONE'``.
 
-``CALL SLCRNC`` runs the transient from ``TIMEO`` to ``TIMEND`` in steps of
-``DTIMEI`` with pycanha's Crank-Nicolson solver, in one run of it (a node
-status changed between steps starts it again from there), and calls the
-blocks from its callbacks in ESATAN-TMS's order:
+``CALL SLCRNC`` runs the transient from ``TIMEO`` to ``TIMEND`` with
+pycanha's Crank-Nicolson solver, in the steps ESATAN-TMS takes: every output
+time ``TIMEO + k OUTINT`` and ``TIMEND`` end a step, and from one to the next
+the steps are ``DTIMEI`` while at least two of them remain, the rest one step
+when it is not longer than ``DTIMEI`` and two equal steps when it is.  A run
+of 5427.5 s in steps of 10 s with an output every 60 s ends 5410, 5418.75,
+5427.5; an output interval of 150 s in steps of 100 s is solved in steps of
+75 s.  ``DTIMEU`` is the length of the step under way.
+The solver takes the steps in one run where its own
+rule (the same one without the output times) gives them, and in one run per
+stretch where it does not; a node status changed between steps starts it
+again from there.  It calls the blocks from its callbacks in ESATAN-TMS's
+order:
 
 * ``$VARIABLES1`` once with ``TIMEN`` a step on, then ``$OUTPUTS`` at the
   start (``TIMEN`` = ``TIMEO``);
@@ -22,8 +31,8 @@ blocks from its callbacks in ESATAN-TMS's order:
   ``TIMEM`` the step's start), then before the first two iterations of the
   step's end (``LOOPCT`` 1 and 2, ``TIMEM`` the step's end) or before every
   one with ``METHOD = 2``; ``$VARIABLES2`` once the step has converged, with
-  ``LOOPCT`` its iterations and ``STEPCT`` one more; ``$OUTPUTS`` every
-  ``OUTINT`` and at the end.
+  ``LOOPCT`` its iterations and ``STEPCT`` one more; ``$OUTPUTS`` after the
+  steps that end at an output time or at ``TIMEND``.
 
 When the core's Crank-Nicolson offers ESATAN's point iteration
 (``iteration_method``), SLCRNC uses it: the core takes ESATAN's forward step
@@ -38,10 +47,18 @@ direct solve, the iterations start, as ESATAN's do, from its forward step
 temperatures), and from ``LOOPCT`` 2 on the temperatures ``$VARIABLES1``
 sees and the number of iterations are the direct solve's own; the converged
 temperatures of each step are what both compute.  A time step that
-would change (one that does not divide ``OUTINT`` and the run, or lies
-outside ``DTMIN`` .. ``DTMAX``; ``DTPMAX``, ``DTROCA``, ``ARITH``, ``DAMPT``
-set), ``METHOD`` other than 0 and 2, and a node status changed during the
-iterations of a step are refused by name.
+would change otherwise (``DTIMEI`` outside ``DTMIN`` .. ``DTMAX``;
+``DTPMAX``, ``DTROCA``, ``ARITH`` set), ``METHOD`` other than 0
+and 2, a solver whose steps end elsewhere, and a node status changed during
+the iterations of a step are refused by name.
+
+``DAMPT`` damps, in ESATAN, each node's change in the iterations of a step
+after the forward one; what the iterations converge to does not depend on
+it.  pycanha's direct solve converges without it, and the core's point
+iteration has no damping, so with ``DAMPT`` set SLCRNC solves its steps
+directly and says so (``OPS_DAMPT``): the iterates ``$VARIABLES1`` sees after
+the forward step and ``LOOPCT`` are then the direct solve's own.  A ``DAMPT``
+outside (0, 2] is refused by name.
 
 The counters and times ``STEPCT``, ``LOOPCT``, ``TIMEO``, ``TIMEN`` and
 ``TIMEM`` start at 0, as ESATAN's do.  During a solution ``SOLVER`` is
@@ -97,7 +114,7 @@ _TRANSIENT_SOLVERS = ("SLFWBK", "SLFRWD", "SLGEAR", "SLGRDJ", "SOLCYC")
 #: How SLCRNC iterates a step: ESATAN's point iteration when the core has it, or the direct solve.
 _ITERATIONS = frozenset({"esatan", "direct"})
 #: SLCRNC's time-step controls and the value that leaves a fixed step alone.
-_STEP_CONTROLS = {"ARITH": 0.0, "DAMPT": 1.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
+_STEP_CONTROLS = {"ARITH": 0.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
 #: Relative tolerance of the time step dividing the output interval and the run.
 _STEP_TOLERANCE = 1e-9
 #: The counters and times ESATAN starts at 0.
@@ -148,6 +165,7 @@ class OpsRun:
         self._progress: _Progress | None = None
         self._forward = ForwardStep()
         self._point_iteration = False
+        self._dampt_noted: set[float] = set()
         library = library if library is not None else default_library()
         library.register(Routine("SOLVFM", (), self._solvfm, doc="Steady state"), replace=True)
         library.register(Routine("SLCRNC", (), self._slcrnc, doc="Crank-Nicolson"), replace=True)
@@ -239,21 +257,42 @@ class OpsRun:
         if control.get("RELXCA") is not None:
             solver.tolerance = float(control["RELXCA"])
 
+    def _damping(self, solver: Any) -> None:
+        """``DAMPT`` of the deck: the steps are solved directly, which converges without it."""
+        dampt = float(self.view.control.get("DAMPT", 1.0))
+        if dampt == 1.0:
+            return
+        if not 0.0 < dampt <= 2.0:
+            raise OpsUnsupportedError(
+                "SLCRNC with DAMPT outside (0, 2]", f"DAMPT = {dampt} is not run here"
+            )
+        if self._point_iteration:
+            self._point_iteration = _choose_iteration(solver, esatan=False)
+        if dampt not in self._dampt_noted:
+            self._dampt_noted.add(dampt)
+            self.interpreter.diagnostics.info(
+                "OPS_DAMPT",
+                f"DAMPT = {dampt}: SLCRNC solves its steps directly, undamped; the damping does "
+                "not change what a step converges to, but the iterates $VARIABLES1 sees after "
+                "the forward step and LOOPCT are not those of a damped iteration",
+            )
+
     def _slcrnc(self, context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
         del context, args
-        start, step, steps, per_output = self._time_steps()
-        grid = _Grid(start, step, steps, per_output, self._integer("METHOD") == 2)
+        grid = self._grid()
         self._check_stefan("SLCRNC")
         solver = _transient_solver(self.model)
         self._iteration_settings(solver)
         self._point_iteration = _choose_iteration(solver, esatan=self.iteration == "esatan")
+        self._damping(solver)
         _schedule_formulas(solver, every_iteration=grid.every_iteration)
         self._set("SOLVER", "TRTH")
         self._set("MODULE", "SLCRNC")
-        self._set("DTIMEU", step)
+        start, first_end = grid.times(0)
+        self._set("DTIMEU", first_end - start)
         # The first call: $VARIABLES1 with TIMEN a step on, then the outputs at the start.
         self._set("TIMEO", start)
-        self._set("TIMEN", start + step)
+        self._set("TIMEN", first_end)
         self._set("TIMEM", start)
         self._heaters_now(steady=False, start=True)
         self._block("$VARIABLES1")
@@ -268,8 +307,8 @@ class OpsRun:
                 first, forward_done = restart.step, restart.forward_done
         self._set("SOLVER", " ")
 
-    def _time_steps(self) -> tuple[float, float, int, int]:
-        """TIMEO, DTIMEI, the number of steps and of steps per output interval."""
+    def _grid(self) -> _Grid:
+        """SLCRNC's steps from TIMEO to TIMEND, as ESATAN-TMS takes them."""
         control = self.view.control
         for name in ("TIMEND", "DTIMEI", "OUTINT"):
             if control.get(name) is None:
@@ -293,29 +332,31 @@ class OpsRun:
             msg = f"SLCRNC from {start} to {control['TIMEND']}, DTIMEI {step}, OUTINT {interval}"
             raise OpsRuntimeError(msg, code="OPS_CONTROL")
         limits = (float(control.get("DTMIN", 0.0)), float(control.get("DTMAX", 1.0e10)))
-        steps, per_output = round(duration / step), round(interval / step)
-        divides = all(
-            n >= 1 and abs(n * step - span) <= _STEP_TOLERANCE * span
-            for n, span in ((steps, duration), (per_output, interval))
-        )
-        if not divides or not limits[0] <= step <= limits[1]:
+        if not limits[0] <= step <= limits[1]:
             raise OpsUnsupportedError(
                 "SLCRNC with a time step that changes",
-                f"DTIMEI {step} does not divide OUTINT {interval} and the run of {duration}, "
-                f"or lies outside DTMIN .. DTMAX {limits}: the step would change",
+                f"DTIMEI {step} lies outside DTMIN .. DTMAX {limits}: the step would change",
             )
-        return start, step, steps, per_output
+        return _Grid.esatan(start, start + duration, step, interval, self._integer("METHOD") == 2)
 
     def _solve_from(self, solver: Any, grid: _Grid, first: int, forward_done: bool) -> None:
-        """Solve steps ``first`` .. the last in one run of the solver.
+        """Solve steps ``first`` .. the last, a run of the solver per piece of the grid.
 
-        pycanha calls ``solver_loop`` once at the start, once before each step
-        (at the start temperatures: the forward step) and before each
-        iteration of the step's end, which ``time_change`` opens; the blocks
-        run from those callbacks.  A node status changed between steps
-        restarts the solver there (``_Restart``); one changed during a step's
-        iterations is refused.
+        In each run pycanha calls ``solver_loop`` once at the start, once
+        before each step (at the start temperatures: the forward step) and
+        before each iteration of the step's end, which ``time_change`` opens;
+        the blocks run from those callbacks.  A node status changed between
+        steps restarts the solver there (``_Restart``); one changed during a
+        step's iterations is refused.
         """
+        pieces = grid.pieces(first)
+        if len(pieces) > 1 and _has_pid_heaters(self.model):
+            low, high = grid.times(first)[0], grid.end
+            raise OpsUnsupportedError(
+                "SLCRNC in several runs of the solver with PID heaters",
+                f"the steps from {low} to {high} need {len(pieces)} runs of the solver, and each "
+                "starts the PID terms again; ESATAN's SLCRNC keeps them",
+            )
         callbacks = self.model.callbacks
         saved = (
             callbacks.solver_loop,
@@ -330,10 +371,8 @@ class OpsRun:
         callbacks.after_timestep = self._on_step_end
         callbacks.active = True
         try:
-            start = grid.times(first)[0]
-            solver.set_simulation_time(start, grid.end, grid.step, grid.end - start)
-            solver.initialize()
-            solver.solve()
+            for low, high in pieces:
+                _solve_piece(solver, progress, low, high)
         except _Restart:
             raise
         except Exception:
@@ -341,7 +380,6 @@ class OpsRun:
                 raise
             # The core stops a step whose network changed under it.
         finally:
-            solver.deinitialize()
             callbacks.solver_loop = saved[0] if saved[0] is not None else _nothing
             callbacks.time_change = saved[1] if saved[1] is not None else _nothing
             callbacks.after_timestep = saved[2] if saved[2] is not None else _nothing
@@ -352,9 +390,6 @@ class OpsRun:
                 "node status changed during the iterations of a time step",
                 f"the step from {old} to {new} cannot change its network as it is solved",
             )
-        if progress.step != grid.steps:  # pragma: no cover - every core so far calls back
-            msg = "the transient solver did not report every step"
-            raise OpsRuntimeError(msg, code="OPS_SOLVER")
 
     def _current(self) -> _Progress:
         if self._progress is None:  # pragma: no cover - the callbacks are set with it
@@ -371,7 +406,12 @@ class OpsRun:
                 progress.skip = False
                 return
             old, new = progress.grid.times(progress.step)
-            for name, value in (("TIMEO", old), ("TIMEN", new), ("TIMEM", old)):
+            for name, value in (
+                ("TIMEO", old),
+                ("TIMEN", new),
+                ("TIMEM", old),
+                ("DTIMEU", new - old),
+            ):
                 self._set(name, value)
             self._set("LOOPCT", 0)
             self._block("$VARIABLES1")  # the forward step, at the start temperatures
@@ -395,9 +435,16 @@ class OpsRun:
             progress.iterations = 0
             self._set("TIMEM", new)
 
-    def _on_step_end(self, _context: object) -> None:
+    def _on_step_end(self, context: object) -> None:
         progress = self._current()
         step = progress.step
+        end = progress.grid.times(step)[1]
+        reached = getattr(context, "time", None)
+        if reached is not None and abs(float(reached) - end) > _STEP_TOLERANCE * progress.grid.step:
+            raise OpsUnsupportedError(
+                "transient solver with other time steps",
+                f"the solver's step {step + 1} ended at {float(reached)!r}, ESATAN's at {end!r}",
+            )
         self._set("LOOPCT", progress.iterations)
         self._set("STEPCT", self._integer("STEPCT") + 1)
         self._block("$VARIABLES2")
@@ -434,23 +481,106 @@ class OpsRun:
 
 @dataclass(frozen=True)
 class _Grid:
-    """SLCRNC's fixed time steps: step ``k`` runs from ``start + k * step``."""
+    """SLCRNC's time steps: step ``k`` runs from ``times(k)[0]`` to ``ends[k]``.
+
+    ``step`` is ``DTIMEI``; ``outputs`` are the steps ``$OUTPUTS`` follows.
+    """
 
     start: float
     step: float
-    steps: int
-    per_output: int
+    ends: tuple[float, ...]
+    outputs: frozenset[int]
     every_iteration: bool
+
+    @classmethod
+    def esatan(
+        cls, start: float, end: float, step: float, interval: float, every_iteration: bool
+    ) -> _Grid:
+        """The steps ESATAN-TMS takes: each output time and the end close a ``_steps`` stretch."""
+        closes = []
+        k = 1
+        while start + k * interval < end - _STEP_TOLERANCE * step:
+            closes.append(start + k * interval)
+            k += 1
+        closes.append(end)
+        ends: list[float] = []
+        outputs = set()
+        low = start
+        for high in closes:
+            ends.extend(_steps(low, high, step))
+            outputs.add(len(ends) - 1)
+            low = high
+        return cls(start, step, tuple(ends), frozenset(outputs), every_iteration)
+
+    @property
+    def steps(self) -> int:
+        return len(self.ends)
 
     @property
     def end(self) -> float:
-        return self.start + self.steps * self.step
+        return self.ends[-1]
 
     def times(self, k: int) -> tuple[float, float]:
-        return self.start + k * self.step, self.start + (k + 1) * self.step
+        return (self.start if k == 0 else self.ends[k - 1]), self.ends[k]
 
     def output_after(self, k: int) -> bool:
-        return (k + 1) % self.per_output == 0 or k + 1 == self.steps
+        return k in self.outputs
+
+    def pieces(self, first: int) -> list[tuple[int, int]]:
+        """Steps ``first`` .. the last as ``(low, high)`` runs the solver takes as they are here.
+
+        pycanha's Crank-Nicolson, run from ``a`` to ``b`` in steps of
+        ``DTIMEI``, takes ``_steps(a, b, DTIMEI)``: ESATAN's rule without the
+        output times. A run of full steps, with the one or two steps that
+        end it, is one piece where that gives the same steps; any other
+        step is a piece of its own, which the solver takes whole.
+        """
+        found = []
+        low = first
+        while low < self.steps:
+            a = self.times(low)[0]
+            full = low
+            while full < self.steps and _close(
+                self.ends[full], a + (full - low + 1) * self.step, self.step
+            ):
+                full += 1
+            high = next(
+                (
+                    h
+                    for h in (full + 2, full + 1, full)
+                    if low < h <= self.steps and self._taken_as(low, h)
+                ),
+                low + 1,
+            )
+            found.append((low, high))
+            low = high
+        return found
+
+    def _taken_as(self, low: int, high: int) -> bool:
+        """Whether the solver's own rule, from their start to their end, gives these steps."""
+        own = _steps(self.times(low)[0], self.ends[high - 1], self.step)
+        return len(own) == high - low and all(
+            _close(a, b, self.step) for a, b in zip(own, self.ends[low:high], strict=True)
+        )
+
+
+def _steps(low: float, high: float, step: float) -> list[float]:
+    """The step ends from ``low`` to ``high``: ``step`` while two remain, then one or two equal."""
+    ends = []
+    n = 0
+    while high - (low + n * step) >= 2.0 * step - _STEP_TOLERANCE * step:
+        n += 1
+        ends.append(low + n * step)
+    t = low + n * step
+    rest = high - t
+    if rest > step + _STEP_TOLERANCE * step:
+        ends.append(t + rest / 2.0)
+    ends.append(high)
+    return ends
+
+
+def _close(a: float, b: float, step: float) -> bool:
+    return abs(a - b) <= _STEP_TOLERANCE * step
 
 
 @dataclass
@@ -478,6 +608,30 @@ class _Restart(Exception):  # noqa: N818 - control flow, not an error
         super().__init__(step)
         self.step = step
         self.forward_done = forward_done
+
+
+def _solve_piece(solver: Any, progress: _Progress, low: int, high: int) -> None:
+    """One run of the solver over steps ``low`` .. ``high - 1``, taken as the grid has them."""
+    grid = progress.grid
+    start, end = grid.times(low)[0], grid.times(high - 1)[1]
+    progress.phase = "start"
+    solver.set_simulation_time(start, end, grid.step, end - start)
+    try:
+        solver.initialize()
+        solver.solve()
+    finally:
+        solver.deinitialize()
+    if progress.step != high:  # pragma: no cover - every core so far calls back
+        msg = "the transient solver did not report every step"
+        raise OpsRuntimeError(msg, code="OPS_SOLVER")
+
+
+def _has_pid_heaters(model: Any) -> bool:
+    """Whether the model holds PID heaters, whose terms each run of the solver starts again."""
+    heaters = getattr(getattr(model, "tmm", model), "heaters", None)
+    if heaters is None or not hasattr(heaters, "pid"):
+        return False
+    return any(heaters.pid(name) is not None for name in heaters.names)
 
 
 def _nothing(_context: object) -> None:
