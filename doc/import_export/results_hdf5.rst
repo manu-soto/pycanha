@@ -111,12 +111,16 @@ tool:
 .. code-block:: text
 
    /                                  format = "pycanha-results"
-                                      format_version = 1
+                                      format_version = 1, or 2 with nodes of submodels
                                       model_name, pycanha_version, pycanha_core_version
    /state/node_numbers                (n,)                 int64
+   /state/node_submodels              (n,)                 uint16    (only with submodels)
+   /state/submodel_names              (ids,)               str       (only with submodels)
    /state/T                           (n,)                 float64   [K]
    /models/<name>                     stefan_boltzmann     (when the core keeps one per data model)
    /models/<name>/node_numbers        (n,)                 int64
+   /models/<name>/node_submodels      (n,)                 uint16    (only with submodels)
+   /models/<name>/submodel_names      (ids,)               str       (only with submodels)
    /models/<name>/<attr>/times        (steps,)             float64   [s]
 
    dense   <attr> = T, C, QS, QA, QE, QI, QR, A, APH, EPS, FX, FY, FZ   kind = "dense"
@@ -132,7 +136,11 @@ tool:
    /models/<name>/<attr>/values       (steps, rows, cols)  float64
 
 Column ``j`` of a dense series, and row and column ``j`` of a coupling matrix,
-belong to the node ``node_numbers[j]`` of the same data model. The coupling
+belong to the node ``node_numbers[j]`` of the same data model. When the run has
+nodes in submodels, whose numbers may repeat, that node is of the submodel
+``submodel_names[node_submodels[j]]`` (id 0: no submodel); such a file is
+version 2, which a pycanha that reads the numbers alone refuses. The saved
+temperatures go back to the nodes of the same number and submodel name. The coupling
 matrices of one history share their sparsity pattern, so ``indptr`` and
 ``indices`` are stored once and each row of ``data`` is one step:
 

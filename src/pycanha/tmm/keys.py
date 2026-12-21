@@ -19,12 +19,16 @@ import pycanha_core as pcc
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from numpy.typing import ArrayLike, NDArray
+
 __all__ = [
     "ROOT",
     "column_labels",
     "columns",
     "coupling_keys",
+    "diffusive",
     "get",
+    "get_values",
     "is_node",
     "key",
     "keys",
@@ -33,7 +37,9 @@ __all__ = [
     "number",
     "parse",
     "set_value",
+    "set_values",
     "split",
+    "split_arrays",
     "submodel",
 ]
 
@@ -67,6 +73,13 @@ def split(node_key: int) -> tuple[int, int]:
 def keys(nodes: Any) -> list[int]:
     """The key of every node of ``nodes`` (a Nodes, a model or a ThermalModel), internal order."""
     return [int(k) for k in _nodes(nodes).node_keys()]
+
+
+def diffusive(nodes: Any) -> list[int]:
+    """The key of every diffusive node, internal order: the rows of the core's derivatives."""
+    # The internal order is every diffusive node, then every boundary node.
+    store = _nodes(nodes)
+    return [int(k) for k in store.node_keys()[: int(store.num_diff_nodes)]]
 
 
 def is_node(nodes: Any, node_key: int) -> bool:
@@ -105,12 +118,45 @@ def set_value(nodes: Any, attribute: str, node_key: int, value: float) -> bool:
     return bool(setter(node_number, value, node_submodel))
 
 
+def split_arrays(node_keys: ArrayLike) -> tuple[NDArray[np.int64], NDArray[np.uint16]]:
+    """(numbers, submodels) of an array of keys."""
+    k = np.asarray(node_keys, dtype=np.int64).reshape(-1)
+    named = k >= _SUBMODEL_BASE
+    numbers = np.where(named, k % _SUBMODEL_BASE - _NUMBER_BIAS, k)
+    submodels = np.where(named, k // _SUBMODEL_BASE, ROOT)
+    return numbers.astype(np.int64), submodels.astype(np.uint16)
+
+
+def get_values(
+    nodes: Any, attribute: pcc.tmm.NodeAttribute, node_keys: ArrayLike
+) -> NDArray[np.float64]:
+    """One attribute of many nodes by key, in one call; NaN for a node that does not exist."""
+    numbers, submodels = split_arrays(node_keys)
+    values = _nodes(nodes).get_values(attribute, numbers, submodels)
+    return np.asarray(values, dtype=np.float64)
+
+
+def set_values(
+    nodes: Any, attribute: pcc.tmm.NodeAttribute, node_keys: ArrayLike, values: ArrayLike
+) -> pcc.tmm.BulkReport:
+    """Set one attribute of many nodes by key, in one call; the report counts the unknown nodes."""
+    numbers, submodels = split_arrays(node_keys)
+    new = np.ascontiguousarray(values, dtype=np.float64)
+    report: pcc.tmm.BulkReport = _nodes(nodes).set_values(attribute, numbers, new, submodels)
+    return report
+
+
 def label(model: Any, node_key: int) -> str:
-    """A node as pycanha-core writes it: ``"12"`` for ROOT, ``"panel:12"`` for a submodel's."""
+    """A node as pycanha-core writes it: ``"12"`` for ROOT, ``"panel:12"`` for a submodel's,
+    ``"#7:12"`` for a submodel id the model does not have."""
     node_number, node_submodel = split(node_key)
     if node_submodel == ROOT:
         return str(node_number)
-    return f"{_tmm(model).submodel_name(node_submodel)}:{node_number}"
+    try:
+        name = _tmm(model).submodel_name(node_submodel)
+    except ValueError:
+        name = f"#{node_submodel}"
+    return f"{name}:{node_number}"
 
 
 def parse(model: Any, text: str) -> int | None:

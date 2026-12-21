@@ -26,6 +26,16 @@ a dense series is the node at the same position of ``node_numbers``. The
 coupling histories are CSR matrices of ``shape`` (an attribute of their group)
 that share one sparsity pattern, so ``indptr`` and ``indices`` are stored once
 and ``data`` holds one row of values per step.
+
+Two nodes of different submodels may share a number, so beside a
+``node_numbers`` with nodes of submodels (in ``/state`` or in a model) the file
+also has::
+
+    node_submodels            (n,)            uint16, 0 for a node of no submodel
+    submodel_names            (ids,)          str, the name of submodel id i at i
+
+and ``format_version`` is 2, so that a pycanha that would read the numbers alone
+refuses the file. A file without submodels has neither and stays version 1.
 """
 
 # pyright: reportMissingTypeStubs=false
@@ -42,12 +52,17 @@ import pycanha_core as pcc
 from scipy.sparse import csr_matrix
 
 from pycanha import log
+from pycanha.tmm import keys as node_keys
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from numpy.typing import ArrayLike, NDArray
+
 FORMAT_NAME: Final[str] = "pycanha-results"
-FORMAT_VERSION: Final[int] = 1
+#: The newest version read. A file is written as version 1 unless it has nodes of submodels.
+FORMAT_VERSION: Final[int] = 2
+_VERSION_WITHOUT_SUBMODELS: Final[int] = 1
 
 _STATE_GROUP: Final[str] = "state"
 _MODELS_GROUP: Final[str] = "models"
@@ -60,6 +75,9 @@ _MATRIX: Final[str] = "matrix"
 # core has it, so the flows of a loaded run are those of the run; a core without
 # it ignores it on reading.
 _STEFAN_BOLTZMANN: Final[str] = "stefan_boltzmann"
+
+# No node has this key: it is below the smallest node number.
+_NO_NODE: Final[int] = np.iinfo(np.int64).min
 
 _ATTRIBUTES: Final = pcc.tmm.DataModelAttribute.__members__
 _SPARSE_ATTRIBUTES: Final[frozenset[str]] = frozenset({"KL", "KR"})
@@ -118,13 +136,13 @@ def save_results(
 
     with h5py.File(Path(filepath), "w") as handle:
         handle.attrs["format"] = FORMAT_NAME
-        handle.attrs["format_version"] = FORMAT_VERSION
+        handle.attrs["format_version"] = _VERSION_WITHOUT_SUBMODELS
         handle.attrs["model_name"] = tmm.name
         handle.attrs["pycanha_version"] = _package_version("pycanha")
         handle.attrs["pycanha_core_version"] = _package_version("pycanha-core")
 
         if state:
-            _write_state(handle.create_group(_STATE_GROUP), tmm.nodes)
+            _write_state(handle.create_group(_STATE_GROUP), tmm)
 
         models_group = handle.create_group(_MODELS_GROUP)
         for name in names:
@@ -147,7 +165,8 @@ def load_results(
 
     Each data model of the file is added to ``tmm.thermal_data.models`` under
     its own name. The model does not have to hold the same nodes as the one
-    that was saved: a data model carries its own node numbers.
+    that was saved: a data model carries its own node numbers and submodels.
+    The saved state is matched to the model by node number and submodel name.
 
     The names, the node numbers and the file are checked before anything is
     changed, so any of the errors below leaves ``model`` as it was.
@@ -208,15 +227,7 @@ def load_results(
             _check_data_model_group(models_group[name], name)
 
         state_group: Any = handle[_STATE_GROUP] if state and _STATE_GROUP in handle else None
-        if state_group is not None:
-            node_numbers = np.asarray(state_group["node_numbers"], dtype=np.int64)
-            absent = [int(number) for number in node_numbers if not tmm.nodes.is_node(int(number))]
-            if absent:
-                msg = (
-                    f"Nodes {absent} of the saved state are not in the model; "
-                    "pass state=False to read the data models alone"
-                )
-                raise ValueError(msg)
+        saved_state = None if state_group is None else _read_state(state_group, tmm)
 
         started: list[str] = []
         try:
@@ -231,8 +242,8 @@ def load_results(
                 store.remove_model(name)
             raise
 
-        if state_group is not None:
-            _read_state(state_group, tmm.nodes)
+        if saved_state is not None:
+            node_keys.set_values(tmm, pcc.tmm.NodeAttribute.T, *saved_state)
 
     return names
 
@@ -240,20 +251,34 @@ def load_results(
 # --------------------------------------------------------------------- writing
 
 
-def _write_state(group: Any, nodes: pcc.tmm.Nodes) -> None:
-    node_numbers = np.array(
-        [nodes.get_node_num_from_idx(index) for index in range(nodes.num_nodes)],
-        dtype=np.int64,
-    )
-    temperatures = np.array([nodes.get_T(int(number)) for number in node_numbers], dtype=float)
-    group.create_dataset("node_numbers", data=node_numbers)
-    group.create_dataset("T", data=temperatures)
+def _write_state(group: Any, tmm: pcc.tmm.ThermalMathematicalModel) -> None:
+    numbers, submodels = node_keys.split_arrays(node_keys.keys(tmm))
+    names = [""] * (int(submodels.max(initial=0)) + 1)
+    for submodel in np.unique(submodels).tolist():
+        names[submodel] = tmm.submodel_name(submodel)
+    _write_nodes(group, numbers, submodels, names)
+    # Every node in internal order, the order of the keys.
+    group.create_dataset("T", data=np.asarray(tmm.nodes.get_values(pcc.tmm.NodeAttribute.T)))
+
+
+def _write_nodes(
+    group: Any, numbers: ArrayLike, submodels: ArrayLike, submodel_names: Sequence[str]
+) -> None:
+    """The nodes of ``group``: their numbers and, when one is of a submodel, their submodels."""
+    group.create_dataset("node_numbers", data=np.asarray(numbers, dtype=np.int64))
+    ids = np.asarray(submodels, dtype=np.uint16)
+    if np.any(ids != node_keys.ROOT):
+        group.create_dataset("node_submodels", data=ids)
+        group.create_dataset("submodel_names", data=list(submodel_names), dtype=h5py.string_dtype())
+        group.file.attrs["format_version"] = FORMAT_VERSION
 
 
 def _write_data_model(
     group: Any, name: str, data_model: pcc.tmm.DataModel, compression: str | int | None
 ) -> None:
-    group.create_dataset("node_numbers", data=np.asarray(data_model.node_numbers, dtype=np.int64))
+    _write_nodes(
+        group, data_model.node_numbers, data_model.node_submodels, data_model.submodel_names
+    )
     stefan_boltzmann = getattr(data_model, _STEFAN_BOLTZMANN, None)
     if stefan_boltzmann is not None:
         group.attrs[_STEFAN_BOLTZMANN] = float(stefan_boltzmann)
@@ -312,15 +337,62 @@ def _write_matrix(
 # --------------------------------------------------------------------- reading
 
 
-def _read_state(group: Any, nodes: pcc.tmm.Nodes) -> None:
-    node_numbers = np.asarray(group["node_numbers"], dtype=np.int64)
+def _read_nodes(group: Any) -> tuple[list[int], list[int], list[str]] | None:
+    """The numbers, submodel ids and submodel names of ``group``; None without submodels."""
+    if "node_submodels" not in group:
+        return None
+    numbers = np.asarray(group["node_numbers"], dtype=np.int64).tolist()
+    submodels = np.asarray(group["node_submodels"], dtype=np.int64).tolist()
+    names = [str(name) for name in group["submodel_names"].asstr()[()]]
+    if len(submodels) != len(numbers) or max(submodels, default=0) >= len(names):
+        msg = f"{group.name}: node_submodels and submodel_names do not fit node_numbers"
+        raise ValueError(msg)
+    return numbers, submodels, names
+
+
+def _read_state(
+    group: Any, tmm: pcc.tmm.ThermalMathematicalModel
+) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """The keys in ``tmm`` of the nodes saved, and their temperatures; refuses a node it lacks."""
+    saved = _read_nodes(group)
+    if saved is None:
+        found = np.asarray(group["node_numbers"], dtype=np.int64)
+        labels = found.astype(str).tolist()
+    else:
+        numbers, submodels, names = saved
+        # By name: the model may have given its submodels other ids.
+        labels = [
+            str(n) if s == node_keys.ROOT else f"{names[s]}:{n}"
+            for n, s in zip(numbers, submodels, strict=True)
+        ]
+        ids = [node_keys.ROOT, *(tmm.submodel_id(name) if name else None for name in names[1:])]
+        found = np.array(
+            [
+                _NO_NODE if (s := ids[saved_id]) is None else node_keys.key(n, s)
+                for n, saved_id in zip(numbers, submodels, strict=True)
+            ],
+            dtype=np.int64,
+        )
+    absent = np.flatnonzero(~np.isin(found, np.asarray(node_keys.keys(tmm), dtype=np.int64)))
+    if absent.size:
+        msg = (
+            f"Nodes [{', '.join(labels[i] for i in absent)}] of the saved state are not in the "
+            "model; pass state=False to read the data models alone"
+        )
+        raise ValueError(msg)
     temperatures = np.asarray(group["T"], dtype=np.float64)
-    for number, temperature in zip(node_numbers, temperatures, strict=True):
-        nodes.set_T(int(number), float(temperature))
+    if temperatures.shape != found.shape:
+        msg = f"{group.name}: {temperatures.size} temperatures for {found.size} nodes"
+        raise ValueError(msg)
+    return found, temperatures
 
 
 def _read_data_model(group: Any, data_model: pcc.tmm.DataModel) -> None:
-    data_model.node_numbers = [int(number) for number in group["node_numbers"]]
+    nodes = _read_nodes(group)
+    if nodes is None:
+        data_model.node_numbers = [int(number) for number in group["node_numbers"]]
+    else:
+        data_model.set_node_numbers(*nodes)
     if _STEFAN_BOLTZMANN in group.attrs and hasattr(data_model, _STEFAN_BOLTZMANN):
         setattr(data_model, _STEFAN_BOLTZMANN, float(group.attrs[_STEFAN_BOLTZMANN]))
 
@@ -406,6 +478,7 @@ def _check_data_model_group(group: Any, name: str) -> None:
     if unknown:
         msg = f"Data model {name!r} has attributes this pycanha does not know: {unknown}"
         raise ValueError(msg)
+    _read_nodes(group)
 
 
 def _attribute_names(group: Any) -> list[str]:
