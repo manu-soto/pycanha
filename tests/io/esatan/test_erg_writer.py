@@ -548,3 +548,27 @@ def test_the_feature_model_survives_a_write_intact() -> None:
             item.primitive.surface_area(),
             rel=CONE_PRECISION if is_cone else FORMAT_PRECISION,
         ), name
+
+
+def test_what_the_file_cannot_carry_is_named(tmp_path: Path) -> None:
+    """A lumped solid's volume nodes and a bulk's temperature tables stay behind."""
+    bulk = pcc.gmm.BulkMaterial("B", 2700.0, 120.0, 900.0)
+    bulk.conductivity_table = "K_OF_T"
+    solid = pcc.gmm.LumpedSolid.box(
+        "BLOCK",
+        np.array([0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 0.0]),
+        np.array([0.0, 1.0, 0.0]),
+        np.array([0.0, 0.0, 1.0]),
+        [1, 1, 1],
+        100,
+        1,
+        bulk,
+    )
+    model = GeometryModel("M")
+    model.add(solid.surface_group())
+    model.add_lumped_solid(solid)
+    path = tmp_path / "written.erg"
+    notes = {note.code: note.message for note in model.io.write_esatan_erg(path)}
+    assert "'BLOCK'" in notes["ERG_WRITE_LUMPED_SOLID"]
+    assert "K_OF_T" in notes["ERG_WRITE_TABLE"]

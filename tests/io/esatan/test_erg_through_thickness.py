@@ -214,3 +214,46 @@ def test_a_side_with_a_conductivity_table_follows_it_through_the_thickness(
     assert report.conductance_formulas >= 1
     # k(300 K) = 150: the two half-slabs of 1 mm each in series.
     assert gl(model, 101, 111) == pytest.approx(150.0 * PAIR / 0.002, rel=1e-9)
+
+
+def test_the_setting_survives_a_write(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        plate(1)
+        + plate(2, ', through_cond = "NONE"')
+        + plate(3, ', through_cond = "EFFECTIVE", conductance = 12.5, emittance = 0.03'),
+        "T1 + T2 + T3",
+    )
+    path = tmp_path / "written.erg"
+    model.gmm.io.write_esatan_erg(path, on_diagnostic=lambda _note: None)
+    text = path.read_text(encoding="utf-8")
+    assert text.count("through_cond") == 2  # BULK is the format's own default
+
+    back = pc.ThermalModel("M")
+    back.gmm.io.read_esatan_erg(path, on_diagnostic=lambda _note: None)
+    back.build_tmm_from_gmm()
+    for p in (1, 2, 3):
+        for cell in (1, 2):
+            pair = (100 * p + cell, 100 * p + 10 + cell)
+            assert gl(back, *pair) == pytest.approx(gl(model, *pair), rel=1e-6)
+            assert gr(back, *pair) == pytest.approx(gr(model, *pair), rel=1e-6)
+    assert gl(back, 101, 111) == pytest.approx(BULK)
+    assert gl(back, 201, 211) == 0.0
+    assert gl(back, 301, 311) == pytest.approx(12.5 * PAIR)
+
+
+def test_two_sides_the_core_leaves_apart_are_written_apart(tmp_path: Path) -> None:
+    """The core's default joins two conducting sides only; ESATAN's BULK any two active ones."""
+    mesh = pc.gmm.ThermalMesh()
+    mesh.radiative_active_side = pc.gmm.ActiveSide.BOTH
+    mesh.conductive_active_side = pc.gmm.ActiveSide.SIDE1
+    mesh.node1_start, mesh.node2_start = 1, 11
+    bulk = pc.gmm.BulkMaterial("B", 2700.0, K, 900.0)
+    mesh.side1_material = mesh.side2_material = bulk
+    mesh.side1_thick = mesh.side2_thick = 0.001
+    model = pc.ThermalModel("M")
+    shape = pc.gmm.Rectangle((0, 0, 0), (0.2, 0, 0), (0, 0.3, 0))
+    model.gmm.add(pc.gmm.GeometryItem("P", shape, mesh))
+    path = tmp_path / "written.erg"
+    model.gmm.io.write_esatan_erg(path, on_diagnostic=lambda _note: None)
+    assert 'through_cond = "NONE"' in path.read_text(encoding="utf-8")

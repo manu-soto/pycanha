@@ -1282,11 +1282,11 @@ class _Builder:
         return True
 
     def _report_partial_edges(self) -> None:
-        """Name the edge interfaces with cell pairs that share part of an edge only.
+        """Name the edge interfaces with cell pairs the build leaves unjoined.
 
-        The source format scales such a pair's factors by a ratio that is not
-        known here, so the build leaves the pair unjoined; the core's parts of
-        the model's interfaces say which.
+        A pair sharing part of an edge is joined by its cells' far fields to
+        that part where both are flat; on a curved cell it is not, and the
+        core's parts of the model's interfaces say which.
         """
         if not self.model.edge_interfaces:
             return
@@ -1297,7 +1297,7 @@ class _Builder:
                 if diagnostic.code == partial:
                     self.diagnostics.unsupported(
                         "ERG_INTERFACE_PARTIAL_EDGE",
-                        f"{diagnostic.message} (the factor over part of an edge is not known)",
+                        diagnostic.message,
                     )
 
     def _remove_face(self, call: ast.Call) -> bool:

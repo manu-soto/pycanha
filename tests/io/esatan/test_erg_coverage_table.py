@@ -115,7 +115,8 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
     # relative to the working directory and so is covered by its own tests,
     # and for the constructs whose tests are inline models until FEATURES.erg
     # carries them: the half space, the cutters that keep their inside, the
-    # node without geometry, the control-flow statements, the geometry vector.
+    # node without geometry, the control-flow statements, the geometry vector,
+    # the fused interface of two shells.
     supported = {row.construct for row in unexercised if row.pycanha_status == "supported"}
     # Any closed cutter keeps its inside on a core whose cuts hold a sense.
     sensed = {"cut (-), sense = +1"} if hasattr(pcc.gmm, "CutSense") else set()
@@ -130,6 +131,7 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
         "NON_GEOMETRIC_THERMAL_NODE",
         "IF / SWITCH",
         "FOR / WHILE / REPEAT",
+        "DEFINE_CONDUCTIVE_INTERFACE",
         "DELETE",
         "GEOMETRY vector",
         "SOLID_RECTANGLE_POINTS / SOLID_CYLINDER_POINTS, lumped",

@@ -109,3 +109,34 @@ def test_another_connection_type_stays_a_record(tmp_path: Path) -> None:
     )
     assert links(model) == {}
     assert "ERG_NOT_IMPLEMENTED" in diagnostics.codes()
+
+
+def test_an_interface_survives_a_write_with_its_shells_placed(tmp_path: Path) -> None:
+    """The ends are in the first shell's own frame, which a written file puts in the model's."""
+    model, _ = build(tmp_path, joint("[0.4, 0.0, 0.0]", "[0.4, 0.2, 0.0]"))
+    # The same file, its model turned and moved as a whole.
+    placed = pc.ThermalModel("M")
+    placed.gmm.io.read_esatan_erg(tmp_path / "model.erg", on_diagnostic=lambda _note: None)
+    (root,) = placed.gmm.children
+    root.transform = pc.gmm.CoordinateTransformation.from_euler((1.0, 2.0, 3.0), (0.3, 0.2, 0.1))
+    placed.build_tmm_from_gmm()
+    assert links(placed) == pytest.approx(links(model), rel=1e-9)
+
+    path = tmp_path / "written.erg"
+    placed.gmm.io.write_esatan_erg(path, on_diagnostic=lambda _note: None)
+    back = pc.ThermalModel("M")
+    back.gmm.io.read_esatan_erg(path, on_diagnostic=lambda _note: None)
+    back.build_tmm_from_gmm()
+    assert set(links(back)) == {(2, 11), (4, 12)}
+    assert links(back) == pytest.approx(links(model), rel=1e-6)
+
+
+def test_an_interface_of_a_shell_not_in_the_file_is_skipped_by_name(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, "")
+    model.gmm.add_edge_interface(
+        pc.gmm.EdgeInterface("GHOST", "A", "nowhere", (0.4, 0.0, 0.0), (0.4, 0.2, 0.0))
+    )
+    path = tmp_path / "written.erg"
+    notes = model.gmm.io.write_esatan_erg(path, on_diagnostic=lambda _note: None)
+    assert "ERG_WRITE_INTERFACE" in notes.codes()
+    assert "CONDUCTIVE_INTERFACE" not in path.read_text(encoding="utf-8")
