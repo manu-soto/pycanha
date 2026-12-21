@@ -14,6 +14,7 @@ import pycanha as pc
 from pycanha import gmm
 from pycanha.plot import results
 from pycanha.plot.results import LIVE_CASE, RESULT_KEY
+from pycanha.tmm import keys
 
 #: The nodes the stored case carries, in the order it stores them.
 CASE_NODES = [100, 101, 110, 111]
@@ -63,6 +64,24 @@ def add_case(tm: pc.ThermalModel, name: str = "hot case") -> pc.ThermalModel:
     for step, time in enumerate(CASE_TIMES):
         load.set_row(step, time, np.array([1.0, 2.0, 3.0, 4.0]))
     tm.tmm.thermal_data.models.add_model(name, model)
+    return tm
+
+
+def add_submodel_twins(tm: pc.ThermalModel) -> pc.ThermalModel:
+    """Give submodel 'unit' nodes 100 and 101 at 900 K, the numbers of two faces.
+
+    The case 'twins' holds them too, before the nodes of the faces, as a solver
+    stores a diffusive node of a submodel before a boundary node of none.
+    """
+    unit = tm.tmm.add_submodel("unit")
+    for number in (100, 101):
+        tm.tmm.add_node(pcc.tmm.Node(number), unit)
+        tm.tmm.nodes.set_T(number, 900.0, unit)
+    model = pcc.tmm.DataModel([100, 101, 100, 101], [unit, unit, 0, 0], ["root", "unit"])
+    model.T.resize(len(CASE_TIMES), 4)
+    for step, time in enumerate(CASE_TIMES):
+        model.T.set_row(step, time, np.array([900.0, 900.0, 300.0 + step, 310.0 + step]))
+    tm.tmm.thermal_data.models.add_model("twins", model)
     return tm
 
 
@@ -233,3 +252,29 @@ def test_the_placeholder_coloring_is_all_missing() -> None:
     assert placeholder.key == RESULT_KEY
     assert placeholder.values.shape == (8,)
     assert np.all(np.isnan(placeholder.values))
+
+
+# ── nodes of submodels with the number of a face ──────────────────────────
+@pytest.mark.parametrize("case", [LIVE_CASE, "twins"])
+def test_a_face_shows_its_own_node_not_a_submodels(solved: pc.ThermalModel, case: str) -> None:
+    tm = add_submodel_twins(solved)
+    series = results.series(tm, case, "T")
+    assert series is not None
+    faces = [100, 101, 100, -1]
+    np.testing.assert_array_equal(
+        results.face_values(series, 0, faces), [300.0, 310.0, 300.0, np.nan]
+    )
+    # The color scale is of the nodes drawn, so the submodel's 900 K are not in it.
+    clim = series.clim([100, 101])
+    assert clim is not None
+    assert clim[1] <= 312.0
+
+
+def test_the_history_of_a_submodels_node_is_read_by_key(solved: pc.ThermalModel) -> None:
+    tm = add_submodel_twins(solved)
+    series = results.series(tm, "twins", "T")
+    assert series is not None
+    unit = tm.tmm.submodel_id("unit")
+    assert unit is not None
+    np.testing.assert_array_equal(series.history(100), [300.0, 301.0, 302.0])
+    np.testing.assert_array_equal(series.history(keys.key(100, unit)), [900.0, 900.0, 900.0])
