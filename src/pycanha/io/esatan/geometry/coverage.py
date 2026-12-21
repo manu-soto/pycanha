@@ -244,9 +244,7 @@ _INVENTORY: Mapping[str, _Entry] = {
     "through_cond / conductance / emittance": _Entry(
         "attribute",
         "BULK, NONE and EFFECTIVE applied by the conduction build per face pair, the values "
-        "taken where given; a cut shell whose sides do not both conduct, or a side with a "
-        "conductivity table, keeps the build's own conductor (reported); another kind is "
-        "recorded",
+        "taken where given; another kind is recorded",
         status="supported",
     ),
     "insulation1 / insulation2": _Entry("attribute", status="dropped"),
@@ -354,8 +352,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
     "DEFINE_CONDUCTIVE_INTERFACE": _Entry(
         "conductor",
-        "kept as a record of the read; no conductors are generated",
-        status="unsupported",
+        "FUSED between two shells: joined by the conduction build; another connection type is "
+        "kept as a record of the read",
+        status="supported",
     ),
     "DEFINE_CONTACT_ZONE": _Entry(
         "conductor",

@@ -47,8 +47,8 @@ UNMODELLED = {
     "insulation2",
     # Lumped-parameter is the only analysis type represented.
     "analysis_type",
-    # Held beside the shapes (GeometryModel.through_thickness), not on the shell
-    # the writer reads.
+    # Held on the shell's thermal mesh (ThermalMesh.through_thickness), which
+    # the writer does not write back.
     "through_cond",
     "conductance",
     "emittance",

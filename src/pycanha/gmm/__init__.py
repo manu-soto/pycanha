@@ -22,10 +22,9 @@ from __future__ import annotations
 import pycanha_core as pcc
 
 from . import mesh, ops
-from .interfaces import EdgeInterface
+from .entities import EdgeInterface, LumpedSolid, NonGeometricNode
 from .materials import BulkMaterial, Color, OpticalMaterial
 from .model import GeometryModel
-from .nongeometric import NonGeometricNode
 from .primitives import (
     Cone,
     Cube,
@@ -39,7 +38,6 @@ from .primitives import (
     TriangularPrism,
 )
 from .scene import CutSense, Geometry, GeometryGroup, GeometryGroupCutted, GeometryItem
-from .solids import LumpedSolid, VolumeNode
 from .thermalmesh import (
     ActiveSide,
     ThermalMesh,
@@ -49,7 +47,6 @@ from .thermalmesh import (
     subdivide,
     with_side,
 )
-from .through import ThroughThickness
 from .transformations import CoordinateTransformation
 from .trimesh import TriMeshD, TriMeshF
 
@@ -72,6 +69,10 @@ FacePairGeometry = pcc.gmm.FacePairGeometry
 FacePairGeometryEvaluator = pcc.gmm.FacePairGeometryEvaluator
 
 face_pair_geometry = pcc.gmm.face_pair_geometry
+
+#: How a shell's two sides are joined through its thickness
+#: (``ThermalMesh.through_thickness``).
+ThroughThickness = pcc.gmm.ThroughThickness
 
 __all__ = [
     "ActiveSide",
@@ -106,7 +107,6 @@ __all__ = [
     "Triangle",
     "TriangularPrism",
     "UvMesher",
-    "VolumeNode",
     "active_side",
     "active_sides",
     "face_pair_geometry",

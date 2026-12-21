@@ -185,12 +185,14 @@ def test_a_cut_item_is_built_and_says_what_the_cut_removed() -> None:
     assert report.nodes_created == 8
     assert report.face_pairs_cut == 1
     assert report.face_pairs_removed == 0
-    assert report.links_removed > 0
+    # Its links stay, from the far field of what the cut keeps of it.
+    assert report.links_trimmed > 0
+    assert report.links_removed == 0
 
     codes = {item.code: item.severity for item in pc.conduction.diagnostics(report)}
     assert codes["CutFacePairs"] is Severity.WARNING
     text = pc.conduction.summary(report)
-    assert f"cuts: 1 face pairs cut, 0 removed, {report.links_removed} in-plane" in text
+    assert f"cuts: 1 face pairs cut, 0 removed, {report.links_trimmed} in-plane" in text
 
     # The cut face pair keeps the area that survives, so less capacity.
     full = 2700.0 * 900.0 * 0.002 * 0.25

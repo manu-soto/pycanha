@@ -83,12 +83,19 @@ def test_a_stretch_joins_only_the_cells_inside_it(tmp_path: Path) -> None:
     assert set(links(model)) == {(2, 11)}
 
 
-def test_cells_sharing_part_of_an_edge_are_refused_by_name(tmp_path: Path) -> None:
-    """2 cells against 3: every pair shares part of an edge, whose factor is not known."""
+def test_cells_sharing_part_of_an_edge_join_by_their_far_fields(tmp_path: Path) -> None:
+    """2 cells against 3: each pair that shares part of an edge is joined.
+
+    Each half is ESATAN's far field of its cell to the part it shares (the core's
+    cell_far_field), as ESATAN does across an interface whose meshes do not match.
+    """
     model, diagnostics = build(tmp_path, joint("[0.4, 0.0, 0.0]", "[0.4, 0.2, 0.0]"), along=3)
-    assert links(model) == {}
-    (note,) = [d for d in diagnostics if d.code == "ERG_INTERFACE_PARTIAL_EDGE"]
-    assert "4 pair(s)" in note.message
+    found = links(model)
+    assert set(found) == {(2, 11), (2, 12), (4, 12), (4, 13)}
+    assert "ERG_INTERFACE_PARTIAL_EDGE" not in diagnostics.codes()
+    # The two outer pairs and the two middle ones are mirror images.
+    assert found[(2, 11)] == pytest.approx(found[(4, 13)], rel=2e-3)
+    assert found[(2, 12)] == pytest.approx(found[(4, 12)], rel=2e-3)
 
 
 def test_shells_that_only_touch_are_not_joined(tmp_path: Path) -> None:
@@ -102,3 +109,34 @@ def test_another_connection_type_stays_a_record(tmp_path: Path) -> None:
     )
     assert links(model) == {}
     assert "ERG_NOT_IMPLEMENTED" in diagnostics.codes()
+
+
+def test_an_interface_survives_a_write_with_its_shells_placed(tmp_path: Path) -> None:
+    """The ends are in the first shell's own frame, which a written file puts in the model's."""
+    model, _ = build(tmp_path, joint("[0.4, 0.0, 0.0]", "[0.4, 0.2, 0.0]"))
+    # The same file, its model turned and moved as a whole.
+    placed = pc.ThermalModel("M")
+    placed.gmm.io.read_esatan_erg(tmp_path / "model.erg", on_diagnostic=lambda _note: None)
+    (root,) = placed.gmm.children
+    root.transform = pc.gmm.CoordinateTransformation.from_euler((1.0, 2.0, 3.0), (0.3, 0.2, 0.1))
+    placed.build_tmm_from_gmm()
+    assert links(placed) == pytest.approx(links(model), rel=1e-9)
+
+    path = tmp_path / "written.erg"
+    placed.gmm.io.write_esatan_erg(path, on_diagnostic=lambda _note: None)
+    back = pc.ThermalModel("M")
+    back.gmm.io.read_esatan_erg(path, on_diagnostic=lambda _note: None)
+    back.build_tmm_from_gmm()
+    assert set(links(back)) == {(2, 11), (4, 12)}
+    assert links(back) == pytest.approx(links(model), rel=1e-6)
+
+
+def test_an_interface_of_a_shell_not_in_the_file_is_skipped_by_name(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, "")
+    model.gmm.add_edge_interface(
+        pc.gmm.EdgeInterface("GHOST", "A", "nowhere", (0.4, 0.0, 0.0), (0.4, 0.2, 0.0))
+    )
+    path = tmp_path / "written.erg"
+    notes = model.gmm.io.write_esatan_erg(path, on_diagnostic=lambda _note: None)
+    assert "ERG_WRITE_INTERFACE" in notes.codes()
+    assert "CONDUCTIVE_INTERFACE" not in path.read_text(encoding="utf-8")

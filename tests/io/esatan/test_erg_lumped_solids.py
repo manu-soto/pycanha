@@ -4,7 +4,8 @@ A box gives one volume node per cell (the cell's capacity, no area), then one
 surface node per boundary cell face (its area, no capacity), joined by the
 bulk's conductivity times area over length.  A cylinder gives the same node set;
 along its axis it conducts over area and length, across it by the far-field
-conductance of each cell's cross-section; around its axis nothing is built.
+conductance of each cell's cross-section as ESATAN meshes it (12 x 12), and
+around its axis and to a sector's flat faces by the far field to a straight edge.
 """
 
 from __future__ import annotations
@@ -15,12 +16,17 @@ from typing import TYPE_CHECKING
 import pytest
 
 import pycanha as pc
-from pycanha.io.esatan.geometry.far_field import arc_conductance
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pycanha.io.diagnostics import DiagnosticCollector
+
+
+def arc_conductance(span: float, inner: float, outer: float, *, to_outer: bool) -> float:
+    """A cell section's far-field conductance to an arc, on ESATAN's 12 x 12 mesh."""
+    return float(pc.conduction.sector_arc_conductance(span, inner / outer, to_outer, 12))
+
 
 RHO, CP, K = 2000.0, 800.0, 150.0
 _COMMON = (
@@ -101,11 +107,11 @@ def test_a_cylinder_gives_its_nodes_and_its_end_conductors(tmp_path: Path) -> No
     # To its curved face: the sector's far-field conductance over its length.
     curved = arc_conductance(span, 0.0, 0.1, to_outer=True)
     assert gl(700, 704) == pytest.approx(K * 0.3 * curved)
-    # Around the axis nothing is built, and that is said.
-    assert gl(700, 701) == 0.0
-    messages = [d.message for d in diagnostics if d.code == "ERG_SOLID_CONDUCTORS"]
-    assert messages
-    assert "around the axis" in messages[0]
+    # Around the axis, the two neighbours' far fields to their edge in series,
+    # all the way round.
+    assert gl(700, 701) > 0.0
+    assert gl(703, 700) == pytest.approx(gl(700, 701))
+    assert "ERG_SOLID_CONDUCTORS" not in diagnostics.codes()
 
 
 def test_a_one_cell_cylinder_is_built_whole(tmp_path: Path) -> None:
@@ -193,13 +199,13 @@ def test_a_sector_adds_its_two_flat_faces_after_the_top(tmp_path: Path) -> None:
         + 1.0 / arc_conductance(span, 0.0, 0.05, to_outer=True)
     )
     assert gl(300, 302) == pytest.approx(K * 0.2 * ring)
-    # Around the axis and to the flat faces nothing is built, and that is said.
-    assert gl(300, 301) == 0.0
-    assert all(gl(300, flat) == 0.0 for flat in range(314, 318))
-    messages = [d.message for d in diagnostics if d.code == "ERG_SOLID_CONDUCTORS"]
-    assert messages
-    assert "around the axis" in messages[0]
-    assert "flat faces" in messages[0]
+    # Around the axis, the two halves to the shared edge in series; to its flat
+    # face, a cell's whole half: twice as much.  No wrap: it is a sector.
+    around = gl(300, 301)
+    assert around > 0.0
+    assert gl(300, 314) == pytest.approx(2.0 * around)
+    assert gl(301, 316) == pytest.approx(2.0 * around)
+    assert "ERG_SOLID_CONDUCTORS" not in diagnostics.codes()
 
 
 def test_a_sector_turns_counter_clockwise_about_its_axis(tmp_path: Path) -> None:

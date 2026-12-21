@@ -45,8 +45,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     import numpy.typing as npt
+    from pycanha_core.gmm import EdgeInterface, NonGeometricNode
 
-    from pycanha.gmm.nongeometric import NonGeometricNode
     from pycanha.io.diagnostics import Diagnostic
 
 
@@ -100,6 +100,28 @@ def _rotated(
     return rotated
 
 
+def _through_thickness(mesh: pcc.gmm.ThermalMesh) -> Arguments:
+    """How the two sides are joined, where that is not the format's ``"BULK"``.
+
+    The core's default joins two sides that both conduct, which is ``"BULK"``;
+    two sides of which one only radiates it leaves apart, which is ``"NONE"``.
+    """
+    modes = pcc.gmm.ThroughThickness
+    mode = mesh.through_thickness
+    if mode == modes.EFFECTIVE:
+        return [
+            ("through_cond", '"EFFECTIVE"'),
+            ("conductance", format_real(float(mesh.through_conductance))),
+            ("emittance", format_real(float(mesh.through_emittance))),
+        ]
+    conduct = all(mesh.is_conductive_active(side) for side in _SIDES)
+    active = all(
+        mesh.is_conductive_active(side) or mesh.is_radiative_active(side) for side in _SIDES
+    )
+    apart = mode == modes.CONDUCTIVE_SIDES and active and not conduct
+    return [("through_cond", '"NONE"')] if mode == modes.NONE or apart else []
+
+
 class _Writer:
     """One pass over a model, producing the lines of one file."""
 
@@ -112,6 +134,9 @@ class _Writer:
         self.structure: list[str] = []
         self._named: set[str] = set()
         self._anonymous = 0
+        #: Each item's name in the file and its placement in the model, by its
+        #: name in the model: what an edge interface refers to.
+        self._written: dict[str, tuple[str, Placement]] = {}
 
     # -- entry point -------------------------------------------------------
 
@@ -145,7 +170,9 @@ class _Writer:
             "bound variable": self._materials(),
             "primitive": self.primitives,
             "structure": [*self.structure, *self._root_assignment(name, roots)],
+            "conductive interface": self._interfaces(),
         }
+        self._report_not_written()
         for name_of_block in BLOCKS:
             lines.extend(block(name_of_block, bodies.get(name_of_block, ())))
             lines.append("")
@@ -164,7 +191,7 @@ class _Writer:
 
     # -- naming ------------------------------------------------------------
 
-    def _name_of(self, geometry: Geometry | NonGeometricNode) -> str:
+    def _name_of(self, geometry: Geometry | NonGeometricNode | EdgeInterface) -> str:
         """A unique ESATAN identifier for *geometry*.
 
         Names have to be unique in a file and syntactically legal, and a pycanha
@@ -262,6 +289,7 @@ class _Writer:
             return None
         function, points = arguments
         name = self._name_of(item)
+        self._written.setdefault(item.name, (name, transform))
         # The format's default is `sense = 1`, which keeps what the cutter
         # encloses.  This model only ever means the other one, so a cutter
         # written without it would read back as the cut this reader refuses.
@@ -299,6 +327,65 @@ class _Writer:
             self.primitives.append("")
             names.append(name)
         return names
+
+    def _interfaces(self) -> list[str]:
+        """The model's edge interfaces, as fused CONDUCTIVE_INTERFACEs.
+
+        The ends are in the first item's own frame, here as in the format; a
+        shell is written by points in model coordinates, so its frame is the
+        model's and the ends go through its placement.
+        """
+        lines: list[str] = []
+        for joint in self.model.edge_interfaces:
+            missing = [side for side in (joint.first, joint.second) if side not in self._written]
+            if missing:
+                self.diagnostics.warning(
+                    "ERG_WRITE_INTERFACE",
+                    f"edge interface '{joint.name}' joins '{missing[0]}', which is not in the "
+                    "file; it was skipped",
+                )
+                continue
+            (first, placement), (second, _) = (
+                self._written[joint.first],
+                self._written[joint.second],
+            )
+            name = self._name_of(joint)
+            lines.append(f"CONDUCTIVE_INTERFACE {name};")
+            lines.extend(
+                indent_arguments(
+                    "DEFINE_CONDUCTIVE_INTERFACE",
+                    [
+                        ("conductive_interface", name),
+                        ("primitiveA", first),
+                        ("primitiveB", second),
+                        ("start_point", format_vector(_placed(joint.start, placement))),
+                        ("end_point", format_vector(_placed(joint.end, placement))),
+                        ("connect_type", '"FUSED"'),
+                    ],
+                )
+            )
+            lines.append("")
+        return lines
+
+    def _report_not_written(self) -> None:
+        """Name what the conduction build reads and this file does not carry."""
+        for solid in self.model.lumped_solids:
+            self.diagnostics.warning(
+                "ERG_WRITE_LUMPED_SOLID",
+                f"lumped solid '{solid.name}' is written as the shells of its surface: its volume "
+                "nodes and their conductors are not in the file",
+            )
+        for name in sorted(self.bulks):
+            bulk = self.bulks[name]
+            tables = [
+                table for table in (bulk.conductivity_table, bulk.specific_heat_table) if table
+            ]
+            if tables:
+                self.diagnostics.warning(
+                    "ERG_WRITE_TABLE",
+                    f"bulk '{name}' is written with its numbers: its temperature tables "
+                    f"({', '.join(tables)}) are not in the file",
+                )
 
     def _attributes(self, item: pcc.gmm.GeometryItem) -> list[tuple[str, str]]:
         """The per-side attributes, in the order ESATAN writes them."""
@@ -346,6 +433,7 @@ class _Writer:
                 out.append((f"colour{side}", f'"{nearest_name(colour)}"'))
 
         out.extend(self._composition(mesh))
+        out.extend(_through_thickness(mesh))
         return out
 
     def _composition(self, mesh: pcc.gmm.ThermalMesh) -> list[tuple[str, str]]:
