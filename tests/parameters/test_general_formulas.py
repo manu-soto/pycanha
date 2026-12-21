@@ -61,7 +61,7 @@ def test_general_formulas_stay_after_generated_formulas() -> None:
     tmm.add_conductive_coupling(2, 3, 1.0)
     tmm.formulas.add_formulas(
         template,
-        {"a": np.array([1, 2], dtype=np.int32), "b": np.array([2, 3], dtype=np.int32)},
+        {"a": np.array([1, 2], dtype=np.int64), "b": np.array([2, 3], dtype=np.int64)},
         {"g": np.array([1.0, 2.0])},
     )
     report = tmm.formulas.add_generated_formulas(

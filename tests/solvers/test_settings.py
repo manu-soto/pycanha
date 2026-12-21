@@ -48,7 +48,7 @@ def strip_model() -> pc.ThermalModel:
     """A conduction chain built with the bulk calls, with a known steady state."""
     tm = pc.ThermalModel("strip")
     tmm = tm.tmm
-    numbers = np.arange(1, N + 1, dtype=np.int32)
+    numbers = np.arange(1, N + 1, dtype=np.int64)
     qi = np.zeros(N)
     qi[0] = Q
     tmm.add_nodes(numbers, T=np.full(N, 273.15), C=np.full(N, 1.0), qi=qi)
@@ -67,7 +67,7 @@ def solved_temperatures(tm: pc.ThermalModel, solver: solvers.Solver) -> np.ndarr
     solver.initialize()
     solver.solve()
     solver.deinitialize()
-    return tm.tmm.nodes.get_values(pc.tmm.NodeAttribute.T, np.arange(1, N + 1, dtype=np.int32))
+    return tm.tmm.nodes.get_values(pc.tmm.NodeAttribute.T, np.arange(1, N + 1, dtype=np.int64))
 
 
 def test_settings_are_pycanha_names() -> None:

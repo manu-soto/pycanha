@@ -194,7 +194,7 @@ def test_traced_maps_match_a_planet_traced_at_each_position() -> None:
         part.part_id = 1 if planet else 0
     table = model.material_table()
     scene = rad.RadiativeScene(rad.Device.create(), parts, table)
-    node_numbers = np.asarray(model.mesh.node_numbers, dtype=np.int32)
+    node_numbers = np.asarray(model.mesh.node_numbers, dtype=np.int64)
     emitters = np.flatnonzero(np.isin(node_numbers, nodes) & np.asarray(table.face_active))
     settings = rad.TraceSettings(rays_per_face=RAYS, seed=11)
     per_position = np.zeros((len(tl), len(nodes)))

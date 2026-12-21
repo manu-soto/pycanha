@@ -18,7 +18,7 @@ from pycanha.io.esatan.ops import (
     ThermalModelView,
     parse_block,
 )
-from pycanha.io.esatan.ops.ftypes import FType
+from pycanha.io.esatan.ops.ftypes import FType, Value
 from pycanha.io.esatan.ops.heaters import TABLE_PREFIX
 from pycanha.io.esatan.ops.routines import default_library
 from pycanha.io.esatan.ops.run import OpsRun
@@ -55,7 +55,7 @@ def _model() -> tuple[ThermalModel, ThermalModelView]:
         "FAC": FArray("FAC", FType.DOUBLE, [(1, 2)], [0.25, 0.75]),
         "LAW": FArray("LAW", FType.DOUBLE, [(1, 2), (1, 2)], [0.0, 10.0, 100.0, 30.0]),
     }
-    control = {"STEFAN": STEFAN}
+    control: dict[str, Value] = {"STEFAN": STEFAN}
     view = ThermalModelView(tm, arrays=arrays, control=control, temperature_offset=TABS)
     return tm, view
 
@@ -115,6 +115,7 @@ def test_heater_define_gives_a_native_heater() -> None:
     tm, view = _model()
     _block(view, _define(temp="'#3,1'", load="'#3,2'", factors="FAC", method="3"))
     heater = tm.tmm.heaters.thermostat("H1")
+    assert heater is not None
     assert heater.nodes.sensors == [1, 3]
     assert heater.nodes.measure == pcc.tmm.MeasureMethod.MAXIMUM
     # The factors follow the load nodes in ascending number.
@@ -132,6 +133,7 @@ def test_heater_define_gives_a_native_heater() -> None:
         _define("HEATER_QR_DEFINE", name="'H2'", mode_tr="2", init="1", mode_ss="3", setp="12.5D0"),
     )
     other = tm.tmm.heaters.thermostat("H2")
+    assert other is not None
     assert other.nodes.load == pcc.tmm.HeaterLoad.QR
     assert other.transient_mode == pcc.tmm.TransientMode.PROPORTIONAL
     assert other.initially_on
@@ -156,6 +158,7 @@ def test_a_load_array_becomes_a_table(
     tm, view = _model()
     _block(view, _define(depend=depend, var="LAW", period="60.0D0"))
     heater = tm.tmm.heaters.thermostat("H1")
+    assert heater is not None
     assert heater.power_dependence == getattr(pcc.tmm.PowerDependence, kind)
     assert heater.power_table == TABLE_PREFIX + "H1"
     assert heater.power_period == period

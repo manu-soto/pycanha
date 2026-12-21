@@ -177,7 +177,7 @@ class _Study(ABC):
 
     def _temperatures(self) -> tuple[Any, NDArray[np.float64]]:
         nodes = self._model.tmm.nodes
-        nums = np.asarray(nodes.node_numbers(), dtype=np.int32)
+        nums = np.asarray(nodes.node_numbers(), dtype=np.int64)
         return nums, np.asarray(nodes.get_values(_node_attribute_t(), nums), dtype=np.float64)
 
     def _set_temperatures(self, state: tuple[Any, NDArray[np.float64]]) -> None:
@@ -501,7 +501,7 @@ class SteadyStudy(_Study):
         return tuple(Kmo("T", n) for n in self._outputs)
 
     def _read(self) -> NDArray[np.float64]:
-        nums = np.asarray(self._outputs, dtype=np.int32)
+        nums = np.asarray(self._outputs, dtype=np.int64)
         return np.asarray(
             self._model.tmm.nodes.get_values(_node_attribute_t(), nums), dtype=np.float64
         )

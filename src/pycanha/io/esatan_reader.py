@@ -336,8 +336,8 @@ class _PendingFormula:
         """Build the pycanha-core ``Entity`` this formula targets."""
         if self.node2 is not None:
             entity = pcc.parameters.Entity
-            factory = {"GL": entity.gl, "GR": entity.gr, "GF": entity.gf}[self.kind]
-            return factory(network, self.node1, self.node2)
+            factories: dict[str, Any] = {"GL": entity.gl, "GR": entity.gr, "GF": entity.gf}
+            return factories[self.kind](network, self.node1, self.node2)
         factory = getattr(pcc.parameters.Entity, ESATAN_NODE_ATTRS[self.kind].lower())
         return factory(network, self.node1)
 
