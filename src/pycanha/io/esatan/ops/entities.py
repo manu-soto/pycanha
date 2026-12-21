@@ -54,7 +54,7 @@ from .storage import Constant, FArray, Ref
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 
-__all__ = ["CONTROL_CONSTANTS", "ThermalModelView"]
+__all__ = ["CONTROL_CONSTANTS", "CONTROL_DEFAULTS", "ThermalModelView"]
 
 _R, _I, _C = FType.DOUBLE, FType.INTEGER, FType.CHARACTER
 _REAL_CONTROLS = (
@@ -90,6 +90,36 @@ CONTROL_CONSTANTS: dict[str, tuple[FType, int | None]] = {
     "TFORMF": (_C, 132),
     "THEAD": (_C, 132),
     "TIMELA": (_C, 3),
+}
+
+#: The default of each control constant that has one (user manual, table of
+#: control constants).  The others are undefined until the model or a solver
+#: sets them: ``NLOOP``, ``RELXCA``, ``DTIMEI``, ``OUTINT`` and what a solver
+#: computes; so are ``NLOOPH`` and ``NLOOPT``, the loops of fluid solutions.
+CONTROL_DEFAULTS: dict[str, Value] = {
+    **dict.fromkeys(("ARITH", "DTMIN", "ENBALA", "ENBALR", "PABS"), 0.0),
+    **dict.fromkeys(("GRAVX", "GRAVY", "GRAVZ", "TIMEM", "TIMEN", "TIMEND", "TIMEO"), 0.0),
+    **dict.fromkeys(("DTMAX", "DTPMAX", "DTROCA", "INBALA"), 1.0e10),
+    "DAMPM": 0.5,
+    "DAMPT": 1.0,
+    "INBALR": 1.0,
+    "MINDP": 1.0e-3,
+    "MINFLO": 1.0e-8,
+    "RLCOUR": 0.5,
+    "STEFAN": 5.6686e-8,
+    "TABS": 273.15,
+    **dict.fromkeys(("LOOPCT", "METHOD", "MSHORT", "STEPCT", "SUMFLL", "SUMTHL", "TRACE"), 0),
+    "LENGTH": 1_000_000_000,
+    "MLEVEL": 2,
+    "PRGFBK": 10,
+    "WIDTH": 80,
+    **dict.fromkeys(("FORMAT", "TFORM", "TFORMF"), "*"),
+    **dict.fromkeys(("HEADER", "MODULE", "OPBLOK", "SOLTYP", "SOLVER"), " "),
+    "LINTYP": "SOLID",
+    "OUTIME": "ALL",
+    "PARNAM": "ORIGINAL",
+    "QTRSOL": "YES",
+    "TIMELA": "NO",
 }
 
 _NODE_ENTITY_RE = re.compile(r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L)([0-9]+)", re.I)
@@ -704,4 +734,8 @@ class ThermalModelView:
 
     def _control(self, name: str) -> _Stored:
         ftype, length = CONTROL_CONSTANTS[name]
-        return _Stored(name, ftype, length, self.control.get, self.control.__setitem__)
+
+        def read(key: str) -> Value | None:
+            return self.control.get(key, CONTROL_DEFAULTS.get(key))
+
+        return _Stored(name, ftype, length, read, self.control.__setitem__)
