@@ -32,6 +32,26 @@ def parse_expression(tokens: Sequence[Token], *, line: int = 0, source: str = ""
     return expr
 
 
+# The node entities a node of a submodel can be named with (T:panel:3), and the
+# conductors whose nodes can be (GL(panel:1, 5)), as pycanha-core writes them.
+_SUBMODEL_ENTITIES = frozenset(
+    {"T", "C", "QA", "QE", "QI", "QS", "QR", "A", "ALP", "EPS", "FX", "FY", "FZ", "L"}
+    | {"QAI", "QEI", "QSI"}
+)
+_SUBMODEL_CONDUCTORS = frozenset({"GL", "GR", "GF", "GV", "GP", "M"})
+
+
+def _submodel_node(arg: ir.Expr | ir.Slice) -> ir.Expr | ir.Slice:
+    """``panel:1`` among a conductor's nodes (parsed as a range) as the text ``"panel:1"``."""
+    if (
+        isinstance(arg, ir.Slice)
+        and isinstance(arg.lower, ir.Name)
+        and isinstance(arg.upper, ir.IntConst)
+    ):
+        return ir.CharConst(f"{arg.lower.name}:{arg.upper.value}")
+    return arg
+
+
 def _literal(token: Token) -> ir.Expr | None:
     """The constant a token stands for, or ``None`` if it is not a literal."""
     kind = token.kind
@@ -54,6 +74,8 @@ class ExpressionParser:
         self.pos = 0
         self.line = line
         self.source = source
+        # Depth of argument lists: ``name:n`` there is a range, or a node of a submodel.
+        self._argument_depth = 0
 
     # -- token access ------------------------------------------------------
 
@@ -189,12 +211,10 @@ class ExpressionParser:
 
     def _named(self, token: Token) -> ir.Expr:
         if self.at_op(":"):
-            raise OpsUnsupportedError(
-                "submodel reference",
-                f"{token.text}:... names a submodel entity; submodels are not supported yet",
-                line=self.line,
-                source=self.source,
-            )
+            if self._argument_depth and token.text.upper() not in _SUBMODEL_ENTITIES:
+                # A(I:J), or GL(panel:1, 5): the argument becomes a range.
+                return ir.Name(token.text)
+            return self._submodel_entity(token)
         if not self.at_op("("):
             return ir.Name(token.text)
         self.take()
@@ -203,7 +223,29 @@ class ExpressionParser:
             raise OpsUnsupportedError(
                 "substring of an array element", line=self.line, source=self.source
             )
+        if token.text.upper() in _SUBMODEL_CONDUCTORS:
+            # GL(panel:1, 5): a node of a submodel goes to the model view as its text.
+            args = tuple(_submodel_node(arg) for arg in args)
         return ir.Apply(token.text, args)
+
+    def _submodel_entity(self, token: Token) -> ir.Expr:
+        """``T:panel:3``: an entity of node 3 of submodel ``panel``, as pycanha-core writes it."""
+        if token.text.upper() not in _SUBMODEL_ENTITIES:
+            raise OpsUnsupportedError(
+                "submodel reference",
+                f"{token.text}:... names something of a submodel other than a node entity",
+                line=self.line,
+                source=self.source,
+            )
+        self.expect_op(":")
+        submodel = self.take()
+        if submodel.kind is not TokenKind.NAME:
+            raise self.error(f"{token.text}: needs a submodel name")
+        self.expect_op(":")
+        number = _literal(self.take())
+        if not isinstance(number, ir.IntConst):
+            raise self.error(f"{token.text}:{submodel.text}: needs a node number")
+        return ir.Name(f"{token.text.upper()}:{submodel.text}:{number.value}")
 
     def arguments(self) -> tuple[ir.Expr | ir.Slice, ...]:
         """The arguments after an opening parenthesis, through the closing one."""
@@ -211,13 +253,17 @@ class ExpressionParser:
         if self.at_op(")"):
             self.take()
             return ()
-        while True:
-            args.append(self._argument())
-            if self.at_op(","):
-                self.take()
-                continue
-            self.expect_op(")")
-            return tuple(args)
+        self._argument_depth += 1
+        try:
+            while True:
+                args.append(self._argument())
+                if self.at_op(","):
+                    self.take()
+                    continue
+                self.expect_op(")")
+                return tuple(args)
+        finally:
+            self._argument_depth -= 1
 
     def _argument(self) -> ir.Expr | ir.Slice:
         lower = None if self.at_op(":") else self.expression()

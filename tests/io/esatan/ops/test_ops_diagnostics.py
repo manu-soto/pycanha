@@ -59,7 +59,7 @@ def test_known_names_not_implemented_are_refused_by_name(statement: str, code: s
 
 def test_parse_reports_refused_statements() -> None:
     diagnostics = DiagnosticCollector()
-    text = "      X = T:PANEL:10\n  Y = 1\n      Z = 1; W = 2\n"
+    text = "      X = PANEL:QP\n  Y = 1\n      Z = 1; W = 2\n"
     block = parse_block(text, diagnostics=diagnostics)
     assert [r.construct for r in block.refused()] == [
         "submodel reference",
@@ -76,7 +76,7 @@ def test_a_strict_collector_raises_at_parse() -> None:
 
 def test_a_refused_block_head_stops_the_read() -> None:
     with pytest.raises(OpsUnsupportedError):
-        parse("IF (T:PANEL:10 .GT. 0) THEN", "X = 1", "END IF")
+        parse("IF (PANEL:QP .GT. 0) THEN", "X = 1", "END IF")
 
 
 def test_select_case_without_parentheses() -> None:

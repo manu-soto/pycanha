@@ -70,6 +70,23 @@ def _t(tm: pc.ThermalModel, node: int) -> float:
     return float(tm.tmm.nodes.get_T(node)) if tm.tmm.nodes.is_node(node) else float("nan")
 
 
+def _sm(tm: pc.ThermalModel, name: str) -> int:
+    """The id of a pycanha-core submodel by name (0 when there is none: never a node there)."""
+    found = tm.tmm.submodel_id(name)
+    return found if found is not None else 0
+
+
+def _t_sm(tm: pc.ThermalModel, name: str, node: int) -> float:
+    submodel = _sm(tm, name)
+    nodes = tm.tmm.nodes
+    return float(nodes.get_T(node, submodel)) if nodes.is_node(node, submodel) else float("nan")
+
+
+def _gl_sm(tm: pc.ThermalModel, n1: int, n2: int, name1: str, name2: str) -> float:
+    conductive = tm.tmm.conductive_couplings
+    return float(conductive.get_coupling_value(n1, n2, _sm(tm, name1), _sm(tm, name2)))
+
+
 def _param(tm: pc.ThermalModel, name: str) -> object:
     params = tm.tmm.parameters
     return params.get_parameter(name) if params.contains(name) else None
@@ -126,7 +143,9 @@ EXAMPLES: dict[str, Example] = {
     "submodels, $MODEL ... $ENDMODEL inside a model": Example(
         _SUBA + _TWO_NODES,
         probe=lambda tm, r: (
-            r.submodel_nodes == {"SUBA:5": 5, "SUBA:12": 12} and _t(tm, 12) == 275.15
+            r.submodel_nodes == {"SUBA:5": "suba:5", "SUBA:12": "suba:12"}
+            and _t_sm(tm, "suba", 12) == 275.15
+            and not tm.tmm.nodes.is_node(12)
         ),
     ),
     "submodel after the blocks of the model that holds it": Example(
@@ -135,18 +154,20 @@ EXAMPLES: dict[str, Example] = {
     "$MODEL ..., TEMP = unit of a submodel": Example(
         "$MODEL SUBA, TEMP = K\n$NODES\nD5 = 'c', T = 300.0, C = 1.0;\n$ENDMODEL SUBA\n"
         + _TWO_NODES,
-        probe=lambda tm, _r: _t(tm, 5) == pytest.approx(300.0) and _t(tm, 1) == 293.15,
+        probe=lambda tm, _r: _t_sm(tm, "suba", 5) == pytest.approx(300.0) and _t(tm, 1) == 293.15,
     ),
     "$REPEAT of a submodel of the file": Example(
         _SUBA + "$MODEL SUBB\n$REPEAT SUBA\n$ENDMODEL SUBB\n" + _TWO_NODES,
-        probe=lambda tm, r: r.submodel_nodes["SUBB:12"] == 212 and _t(tm, 212) == 275.15,
+        probe=lambda tm, r: (
+            r.submodel_nodes["SUBB:12"] == "subb:12" and _t_sm(tm, "subb", 12) == 275.15
+        ),
     ),
     "$ELEMENT / $EXTERNAL / $VIRTUAL, or $REPEAT in the main model": Example("$REPEAT OTHER\n"),
     "name of another model without its concatenation": Example(
         "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0, QI = QMAIN;\n$ENDMODEL SUBA\n"
         + _TWO_NODES
         + "$CONSTANTS\n$REAL\nQMAIN = 4.0;\n",
-        probe=lambda tm, _r: tm.tmm.nodes.get_qi(5) == 4.0,
+        probe=lambda tm, _r: tm.tmm.nodes.get_qi(5, _sm(tm, "suba")) == 4.0,
     ),
     "$CONTROL constants of a submodel": Example(
         "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0;\n"
@@ -306,8 +327,8 @@ EXAMPLES: dict[str, Example] = {
         _SUBA + _TWO_NODES + "D8 = 'S' = SUBA:5 + SUBA:12, T = 1.0;\n",
         probe=lambda tm, r: (
             tm.tmm.nodes.is_node(8)
-            and not tm.tmm.nodes.is_node(5)
-            and r.supernodes == {8: ("SUBA:5", "SUBA:12")}
+            and not tm.tmm.nodes.is_node(5, _sm(tm, "suba"))
+            and r.supernodes == {"8": ("SUBA:5", "SUBA:12")}
         ),
     ),
     "supernode of a submodel the file does not define": Example(
@@ -388,7 +409,7 @@ EXAMPLES: dict[str, Example] = {
     "unrecognised conductor definition": Example(_TWO_NODES + "$CONDUCTORS\nGX(1, 2) = 0.5;\n"),
     "conductor to a submodel node, GL(SUB:n, m)": Example(
         _SUBA + _TWO_NODES + "$CONDUCTORS\nGL(SUBA:5, 2) = 0.5;\n",
-        probe=lambda tm, _r: _gl(tm, 5, 2) == 0.5,
+        probe=lambda tm, _r: _gl_sm(tm, 5, 2, "suba", "root") == 0.5,
     ),
     "conductor to a submodel the file does not define": Example(
         _TWO_NODES + "$CONDUCTORS\nGL(SUB:1, 2) = 0.5;\n"
@@ -411,7 +432,9 @@ EXAMPLES: dict[str, Example] = {
         "$NODES\nD9 = 'p' = LEAF:5, T = 1.0, C = 1.0;\n$ENDMODEL MID\n"
         + _TWO_NODES
         + "$CONDUCTORS\nGL(MID:LEAF:5, 1) = 0.5;\n",
-        probe=lambda tm, _r: tm.tmm.nodes.is_node(9) and _gl(tm, 9, 1) == 0.5,
+        probe=lambda tm, _r: (
+            tm.tmm.nodes.is_node(9, _sm(tm, "mid")) and _gl_sm(tm, 9, 1, "mid", "root") == 0.5
+        ),
     ),
     "two-dimensional real array": Example(
         _CX_ARRAY + _TWO_NODES,

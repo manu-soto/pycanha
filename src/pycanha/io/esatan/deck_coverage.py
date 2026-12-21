@@ -656,6 +656,7 @@ OTHER_CODES: dict[str, str] = {
     "DECK_LOCAL_TYPE_MISMATCH": "a local constant given a value of another type",
     "DECK_LOOKUP_TABLE": "an array that could not be registered as a lookup table",
     "DECK_MODEL_OPTION": "a $MODEL option the reader does not apply",
+    "DECK_SUBMODEL_NODES_PLACED": "the nodes of the submodels placed in pycanha-core submodels",
     "DECK_SUBMODEL_NODE": "a reference to a node that the submodel it names does not have",
     "DECK_SUBMODEL_UNKNOWN": "a concatenated name that names no submodel, or more than one",
     "DECK_SUPERNODE_NOT_READ": "a supernode of fluid nodes, or a constituent of two supernodes",

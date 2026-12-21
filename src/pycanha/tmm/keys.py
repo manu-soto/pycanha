@@ -1,0 +1,167 @@
+"""Nodes by key, for code that works on models with submodels.
+
+pycanha-core identifies a node by its number and its submodel (``tmm.add_submodel``),
+and holds the pair as one 64-bit key (:func:`pycanha.tmm.node_key`): the number itself
+for a node of ROOT, so a model without submodels keeps plain node numbers.  A model with
+nodes in submodels refuses the functions that answer with numbers alone
+(``nodes.node_numbers()``, ``couplings.to_arrays()``), because two nodes may share a
+number; the functions here answer with keys instead, and read or write a node's values
+from its key.  On a model without submodels every key is the node's number.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pycanha_core as pcc
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+__all__ = [
+    "ROOT",
+    "column_labels",
+    "columns",
+    "coupling_keys",
+    "get",
+    "is_node",
+    "key",
+    "keys",
+    "label",
+    "node_type",
+    "number",
+    "parse",
+    "set_value",
+    "split",
+    "submodel",
+]
+
+#: The submodel of every node a model was given without one.
+ROOT = 0
+# key(s, n) = s * 2**48 + n + 2**47 for a named submodel s (pycanha-core, submodels.hpp).
+_SUBMODEL_BASE = 2**48
+_NUMBER_BIAS = 2**47
+
+
+def key(number: int, submodel: int = ROOT) -> int:
+    """The key of node ``number`` of ``submodel`` (``number`` itself for ROOT)."""
+    return int(pcc.tmm.node_key(number, submodel))
+
+
+def number(node_key: int) -> int:
+    """The node number a key holds."""
+    return int(pcc.tmm.node_key_number(node_key))
+
+
+def submodel(node_key: int) -> int:
+    """The submodel a key holds (0 for ROOT)."""
+    return int(pcc.tmm.node_key_submodel(node_key))
+
+
+def split(node_key: int) -> tuple[int, int]:
+    """(number, submodel) of a key."""
+    return number(node_key), submodel(node_key)
+
+
+def keys(nodes: Any) -> list[int]:
+    """The key of every node of ``nodes`` (a Nodes, a model or a ThermalModel), internal order."""
+    return [int(k) for k in _nodes(nodes).node_keys()]
+
+
+def is_node(nodes: Any, node_key: int) -> bool:
+    """Whether the node with this key exists."""
+    node_number, node_submodel = split(node_key)
+    store = _nodes(nodes)
+    if node_submodel == ROOT:
+        return bool(store.is_node(node_number))
+    return bool(store.is_node(node_number, node_submodel))
+
+
+def get(nodes: Any, attribute: str, node_key: int) -> float:
+    """A value of a node by key: ``attribute`` is the getter's suffix (``"T"``, ``"qi"``...)."""
+    getter = getattr(_nodes(nodes), f"get_{attribute}")
+    node_number, node_submodel = split(node_key)
+    if node_submodel == ROOT:
+        return float(getter(node_number))
+    return float(getter(node_number, node_submodel))
+
+
+def node_type(nodes: Any, node_key: int) -> Any:
+    """The type of a node by key (a ``NodeType``)."""
+    store = _nodes(nodes)
+    node_number, node_submodel = split(node_key)
+    if node_submodel == ROOT:
+        return store.get_type(node_number)
+    return store.get_type(node_number, node_submodel)
+
+
+def set_value(nodes: Any, attribute: str, node_key: int, value: float) -> bool:
+    """Set a value of a node by key; False when the node does not exist."""
+    setter = getattr(_nodes(nodes), f"set_{attribute}")
+    node_number, node_submodel = split(node_key)
+    if node_submodel == ROOT:
+        return bool(setter(node_number, value))
+    return bool(setter(node_number, value, node_submodel))
+
+
+def label(model: Any, node_key: int) -> str:
+    """A node as pycanha-core writes it: ``"12"`` for ROOT, ``"panel:12"`` for a submodel's."""
+    node_number, node_submodel = split(node_key)
+    if node_submodel == ROOT:
+        return str(node_number)
+    return f"{_tmm(model).submodel_name(node_submodel)}:{node_number}"
+
+
+def parse(model: Any, text: str) -> int | None:
+    """The key of a node written ``"12"`` or ``"panel:12"``; None for an unknown submodel."""
+    head, _, tail = text.strip().rpartition(":")
+    if not head:
+        return int(tail)
+    found = _tmm(model).submodel_id(head.strip())
+    return None if found is None else key(int(tail), int(found))
+
+
+def coupling_keys(couplings: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every coupling of ``couplings`` as (key_1, key_2, values) arrays, in internal order."""
+    first, second, values, sub_1, sub_2 = couplings.to_arrays_sm()
+    return _keys_of(first, sub_1), _keys_of(second, sub_2), np.asarray(values, dtype=np.float64)
+
+
+def columns(data_model: Any) -> np.ndarray:
+    """The key of each column of a solver's output (a ``DataModel``), in column order.
+
+    The submodel ids are those of the model the data came from at the time of the solve.
+    """
+    numbers = np.asarray(data_model.node_numbers, dtype=np.int64)
+    submodels = getattr(data_model, "node_submodels", None)
+    if submodels is None or len(submodels) != len(numbers):
+        return numbers
+    return _keys_of(numbers, submodels)
+
+
+def column_labels(data_model: Any) -> list[str]:
+    """Each column of a ``DataModel`` written ``"12"`` or ``"panel:12"``, with the submodel
+    names stored with the data (they stay right after a later rename)."""
+    numbers = [int(n) for n in data_model.node_numbers]
+    submodels = list(getattr(data_model, "node_submodels", None) or [ROOT] * len(numbers))
+    names = list(getattr(data_model, "submodel_names", None) or [])
+    return [
+        str(n) if s == ROOT else f"{names[s] if s < len(names) else s}:{n}"
+        for n, s in zip(numbers, submodels, strict=True)
+    ]
+
+
+def _keys_of(numbers: Iterable[int], submodels: Iterable[int]) -> np.ndarray:
+    n = np.asarray(numbers, dtype=np.int64)
+    s = np.asarray(submodels, dtype=np.int64)
+    return np.where(s == ROOT, n, s * _SUBMODEL_BASE + n + _NUMBER_BIAS)
+
+
+def _tmm(model: Any) -> Any:
+    return model.tmm if hasattr(model, "tmm") else model
+
+
+def _nodes(model: Any) -> Any:
+    tmm = _tmm(model)
+    return tmm.nodes if hasattr(tmm, "nodes") else tmm

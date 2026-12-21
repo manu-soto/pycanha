@@ -229,6 +229,17 @@ def test_clashing_numbers_are_moved_up_per_submodel(flatten: Callable[..., Flatt
     assert not any(d.startswith(("D103", "D204", "D3=", "D4=")) for d in definitions)
     assert flat.names["PANEL:QP"] == "PANEL__QP"
     assert flat.names["PANEL:edge"] == "PANEL__edge"
+    # Where the nodes go in pycanha-core's submodels, with their numbers as written.
+    assert flat.core_names == {"PANEL": "panel", "BOX": "box"}
+    assert set(flat.placements) == {
+        ("PANEL", 1, 101),
+        ("PANEL", 2, 102),
+        ("BOX", 1, 201),
+        ("BOX", 2, 202),
+    }
+    assert flat.flat_labels == {101: "panel:1", 102: "panel:2", 201: "box:1", 202: "box:2"}
+    assert flat.core_labels["PANEL:3"] == "1"
+    assert flat.core_labels["BOX:2"] == "box:2"
     assert _codes(flat, "info") == {"DECK_SUBMODELS_JOINED"}
     assert not _codes(flat, "warning") | _codes(flat, "error")
 
@@ -410,9 +421,42 @@ def _network(tm: pc.ThermalModel) -> dict[str, Any]:
     return out
 
 
+def test_operations_text_in_the_core_syntax() -> None:
+    core_syntax = importlib.import_module("pycanha.io.esatan.submodels").core_syntax
+    labels = {101: "panel:1", 102: "panel:2"}
+    text = (
+        "      QI101 = 0.5 * T102 + T7\n"
+        "C     T101 in a comment line\n"
+        "      GL(101, 7) = GL(7, 102) * 2.0  # T101\n"
+        "      CALL PRINT('T101')"
+    )
+    assert core_syntax(text, labels) == (
+        "      QI:panel:1 = 0.5 * T:panel:2 + T7\n"
+        "C     T101 in a comment line\n"
+        "      GL(panel:1, 7) = GL(7, panel:2) * 2.0  # T101\n"
+        "      CALL PRINT('T101')"
+    )
+
+
 def test_a_model_of_submodels_reads_as_its_one_model_equivalent(tmp_path: Path) -> None:
     joined, reader = _read(tmp_path, _TWO_PANELS, "joined")
     by_hand, _ = _read(tmp_path, _TWO_PANELS_BY_HAND, "by_hand")
+    tmm = joined.tmm
+    panel, box = tmm.submodel_id("panel"), tmm.submodel_id("box")
+    assert panel is not None
+    assert box is not None
+    nodes = tmm.nodes
+    # Each submodel's nodes in its own submodel, numbered as in the file.
+    assert nodes.get_T(1, panel) == pytest.approx(293.15)
+    assert nodes.get_T(1, box) == pytest.approx(278.15)
+    assert nodes.get_qi(1, panel) == pytest.approx(6.0)
+    assert not nodes.is_node(3, panel)  # a constituent of supernode 1
+    assert nodes.is_node(1)
+    conductive = tmm.conductive_couplings
+    assert conductive.get_coupling_value(2, 1, panel, 0) == pytest.approx(0.8)
+    assert conductive.get_coupling_value(1, 2, panel, box) == pytest.approx(0.25)
+    # Flattened as the model written by hand numbers them, the same network.
+    tmm.flatten([panel, box], [100, 200])
     expected = _network(by_hand)
     got = _network(joined)
     assert got["nodes"].keys() == expected["nodes"].keys()
@@ -423,26 +467,47 @@ def test_a_model_of_submodels_reads_as_its_one_model_equivalent(tmp_path: Path) 
         for pair, value in expected[kind].items():
             assert got[kind][pair] == pytest.approx(value), (kind, pair)
     assert reader.submodels == ("PANEL", "BOX")
-    assert reader.submodel_nodes["BOX:4"] == 1
-    assert reader.supernodes == {1: ("PANEL:3", "BOX:4")}
+    assert reader.submodel_nodes["PANEL:2"] == "panel:2"
+    assert reader.submodel_nodes["BOX:4"] == "1"
+    assert reader.supernodes == {"1": ("PANEL:3", "BOX:4")}
     assert reader.submodel_names["BOX:QP"] == "BOX__QP"
-    assert "DECK_SUBMODELS_JOINED" in reader.diagnostics.codes()
+    assert reader.node_labels["panel:1"] == "PANEL_A"
+    assert "DECK_SUBMODEL_NODES_PLACED" in reader.diagnostics.codes()
     assert not [d.code for d in reader.diagnostics if d.severity != Severity.INFO]
 
 
 def test_entities_and_constants_of_submodels_in_expressions(tmp_path: Path) -> None:
     tm, reader = _read(tmp_path, _THREE_LEVELS, "stack")
-    nodes = tm.tmm.nodes
+    tmm = tm.tmm
+    leaf, mid = tmm.submodel_id("mid__leaf"), tmm.submodel_id("mid")
+    assert leaf is not None
+    assert mid is not None
+    nodes = tmm.nodes
     assert nodes.get_C(51) == pytest.approx(140.0)
     assert nodes.get_qi(51) == pytest.approx(1.5)
-    assert nodes.get_qi(11) == pytest.approx(3.0)
+    assert nodes.get_qi(11, leaf) == pytest.approx(3.0)
     assert nodes.get_C(50) == pytest.approx(120.0)
     assert nodes.get_qi(50) == pytest.approx(0.0)
-    for constituent in (13, 22, 30, 41):
-        assert not nodes.is_node(constituent)
-    assert tm.tmm.conductive_couplings.get_coupling_value(11, 31) == pytest.approx(0.35)
-    assert tm.tmm.conductive_couplings.get_coupling_value(12, 50) == pytest.approx(0.5)
-    assert reader.submodel_nodes["MID:BASE:22"] == 50
+    assert not nodes.is_node(13, leaf)
+    assert not nodes.is_node(30, mid)
+    conductive = tmm.conductive_couplings
+    assert conductive.get_coupling_value(11, 31, leaf, mid) == pytest.approx(0.35)
+    assert conductive.get_coupling_value(12, 50, leaf, 0) == pytest.approx(0.5)
+    assert reader.submodel_nodes["MID:BASE:22"] == "50"
+    assert reader.submodel_nodes["MID:LEAF:12"] == "mid__leaf:12"
+
+
+def test_operations_name_the_placed_nodes(tmp_path: Path) -> None:
+    sub = _SUB.replace(
+        "$ENDMODEL SUB",
+        "$VARIABLES1\n      QI1 = 0.5 * T2\n      GL(1, 2) = 0.3\n$ENDMODEL SUB",
+    )
+    text = _model(_MAIN_NODES + "$CONDUCTORS\nGL(SUB:1, 1) = 0.2;\n", submodels=sub)
+    tm, reader = _read(tmp_path, text, "ops")
+    variables1 = reader.block_texts["$VARIABLES1"]
+    assert "QI:sub:1 = 0.5 * T:sub:2" in variables1
+    assert "GL(sub:1, sub:2) = 0.3" in variables1
+    assert tm.tmm.submodel_id("sub") is not None
 
 
 def test_strict_stops_at_what_esatan_refuses(tmp_path: Path) -> None:
@@ -454,8 +519,3 @@ def test_strict_stops_at_what_esatan_refuses(tmp_path: Path) -> None:
         _read(tmp_path, text, "strict", strict=True)
     _, reader = _read(tmp_path, text, "lenient")
     assert "DECK_SUBMODEL_GV" in reader.diagnostics.codes()
-
-
-def test_submodel_numbers_is_checked() -> None:
-    with pytest.raises(ValueError, match="submodel_numbers"):
-        ESATANReader(pc.tmm.ThermalMathematicalModel("x"), submodel_numbers="shift")  # type: ignore[arg-type]
