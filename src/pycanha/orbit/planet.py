@@ -632,7 +632,8 @@ class SceneMapProvider:
     is the body frame of the attitude laws.
 
     ``face_nodes`` gives the node number of each scene face (for a thermal
-    model, ``model.gmm.mesh.node_numbers``), negative to leave a face out.
+    model, ``model.gmm.mesh.node_numbers``), negative to leave a face out; a
+    node of a submodel goes by its key (:func:`pycanha.tmm.keys.key`).
     The tally's grid has ``resolution x resolution`` cells
     (:meth:`DirectionGrid.octahedral`, ``samples x samples`` samples per cell
     for the fold). ``config`` is the accumulator configuration (the engine's

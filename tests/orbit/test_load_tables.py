@@ -17,6 +17,9 @@ import pytest
 
 import pycanha as pc
 from pycanha import orbit as orb
+from pycanha.tmm import keys
+
+from ..submodels import key, repeated_numbers
 
 needs_tables = pytest.mark.skipif(
     not hasattr(pcc.parameters, "Origin"),
@@ -110,7 +113,7 @@ def entries_at(
         for t in np.atleast_1d(times):
             tmm.time = float(t)
             tmm.callback_solver_loop()
-            rows.append(tmm.nodes.get_values(ENTRY[kind], np.asarray(nodes, dtype=np.int64)))
+            rows.append(keys.get_values(tmm, ENTRY[kind], nodes))
     finally:
         tmm.formulas.unlock_parameters()
     return np.array(rows)
@@ -129,6 +132,12 @@ def test_table_names() -> None:
     assert orb.table_name("solar", 12) == "orbit_qs_12"
     assert orb.table_name("albedo", 0) == "orbit_qa_0"
     assert orb.table_name("infrared", 7) == "orbit_qe_7"
+    assert orb.table_name("solar", 12, 1) == "orbit_qs_12_1"
+    assert orb.table_name("solar", 12, submodel="Panel") == "orbit_qs_panel__12"
+    # Share 2 of node 1 of "p", and node 2 of "p_1" or "p__1": three tables.
+    assert orb.table_name("solar", 1, 2, submodel="p") == "orbit_qs_p__1_2"
+    assert orb.table_name("solar", 2, submodel="p_1") == "orbit_qs_p_1__2"
+    assert orb.table_name("solar", 2, submodel="p__1") == "orbit_qs_p__1__2"
     with pytest.raises(ValueError, match="kind is one of"):
         orb.table_name("ir", 1)
 
@@ -504,3 +513,98 @@ def test_timing_of_1000_nodes_and_200_positions() -> None:
     assert write_s < 30.0
     assert rewrite_s < 30.0
     assert callback_us < 50_000.0
+
+
+# ---------------------------------------------------- nodes of submodels with the same number
+
+
+@needs_tables
+def test_loads_of_nodes_of_no_submodel_beside_submodels() -> None:
+    time = np.array([0.0, 50.0, 100.0])
+    tm = repeated_numbers()
+    solar = random_loads([1, 2], time, 21, closed=True)
+    orb.OrbitalLoads(solar=solar).write(tm)
+    assert orbital_table_names(tm) == {"orbit_qs_1", "orbit_qs_2"}
+    twins = [key(tm, "panel", 1), key(tm, "box", 1)]
+    got = entries_at(tm, time[:2], "solar", [1, 2, *twins])
+    np.testing.assert_allclose(got[:, :2], solar.values[:2])
+    np.testing.assert_array_equal(got[:, 2:], 0.0)
+
+
+@needs_tables
+def test_loads_of_the_same_number_in_two_submodels() -> None:
+    time = np.array([0.0, 50.0, 100.0])
+    tm = repeated_numbers()
+    nodes = [key(tm, "box", 1), 1, key(tm, "panel", 1)]
+    solar = random_loads(nodes, time, 22, closed=True)
+    report = orb.OrbitalLoads(solar=solar).write(tm)
+    assert (report.tables, report.formulas, report.failed) == (3, 3, ())
+    names = {"orbit_qs_1", "orbit_qs_panel__1", "orbit_qs_box__1"}
+    assert orbital_table_names(tm) == names
+    np.testing.assert_allclose(entries_at(tm, time[:2], "solar", nodes), solar.values[:2])
+
+    # The entry a later write no longer drives is set to zero, in its own submodel, also
+    # when the submodel has another name by now.
+    box = tm.tmm.submodel_id("box")
+    assert box is not None
+    tm.tmm.rename_submodel(box, "case")
+    fewer = random_loads(nodes[1:], time, 23, closed=True)
+    report = orb.OrbitalLoads(solar=fewer).write(tm)
+    assert report.removed == ("orbit_qs_box__1",)
+    got = entries_at(tm, time[:1], "solar", nodes)[0]
+    np.testing.assert_allclose(got, [0.0, *fewer.values[0]])
+
+    assert orb.remove_orbital_loads(tm) == 2
+    np.testing.assert_array_equal(keys.get_values(tm, ENTRY["solar"], nodes), 0.0)
+
+
+@needs_tables
+def test_a_tabled_load_follows_the_temperature_of_its_own_node() -> None:
+    time = np.array([0.0, 50.0, 100.0])
+    tm = repeated_numbers()
+    panel = key(tm, "panel", 1)
+    # absorptance = T / 1000, traced at 0.3
+    tm.tmm.parameters.add_table(
+        "paint", pcc.tmm.LookupTable1D(np.array([0.0, 1000.0]), np.array([0.0, 1.0]))
+    )
+    columns = orb.TabledColumns(
+        nodes=np.array([panel]), tables=("paint",), reference=np.array([0.3])
+    )
+    values = np.full((3, 1), 60.0)
+    loads = orb.NodeLoads(
+        time=time,
+        nodes=np.array([panel]),
+        values=values,
+        tabled=orb.TabledShares(columns=columns, values=values),
+    )
+    report = orb.OrbitalLoads(solar=loads).write(tm)
+    assert report.failed == ()
+    assert orbital_table_names(tm) == {"orbit_qs_panel__1", "orbit_qs_panel__1_1"}
+    # panel:1 is at 311 K, node 1 at 291 K.
+    np.testing.assert_allclose(entries_at(tm, time[:1], "solar", [panel])[0], 60.0 * 0.311 / 0.3)
+
+
+@needs_tables
+def test_a_user_formula_added_since_keeps_its_entry() -> None:
+    time = np.array([0.0, 50.0, 100.0])
+    tm = model_with([1, 2])
+    tm.tmm.formulas.add_formula("QS2", 5.0)
+    orb.OrbitalLoads(solar=random_loads([1, 2], time, 24, closed=True)).write(tm)
+    tm.tmm.formulas.apply_formulas()
+    orb.remove_orbital_loads(tm)
+    np.testing.assert_array_equal(keys.get_values(tm, ENTRY["solar"], [1, 2]), [0.0, 5.0])
+
+
+def test_refused_nodes_of_submodels_are_named() -> None:
+    time = np.array([0.0, 50.0, 100.0])
+    tm = repeated_numbers()
+    absent = [key(tm, "panel", 5), keys.key(1, 7)]
+    with pytest.raises(ValueError, match="nodes the model lacks: panel:5, #7:1"):
+        orb.OrbitalLoads(solar=random_loads([1, *absent], time, 0, closed=True)).write(tm)
+    with pytest.raises(ValueError, match="non-negative node numbers"):
+        orb.OrbitalLoads(solar=random_loads([key(tm, "panel", -1)], time, 0, closed=True)).write(tm)
+    opened = orb.NodeLoads(
+        time=time, nodes=np.array([key(tm, "box", 2)]), values=np.array([[1.0], [2.0], [3.0]])
+    )
+    with pytest.raises(ValueError, match="load of node box:2 changes"):
+        orb.OrbitalLoads(solar=opened).write(tm)
