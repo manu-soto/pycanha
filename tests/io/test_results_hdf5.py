@@ -11,6 +11,9 @@ from scipy.sparse import csr_matrix
 
 import pycanha as pc
 import pycanha.tmm as pm
+from pycanha.tmm import keys
+
+from .. import submodels
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -242,7 +245,7 @@ def test_file_is_plain_hdf5(tmp_path: Path) -> None:
         )
 
     assert attrs["format"] == "pycanha-results"
-    assert attrs["format_version"] == 1
+    assert attrs["format_version"] == 1  # what a pycanha without submodels reads
     assert attrs["model_name"] == "results"
     np.testing.assert_array_equal(state_numbers, [10, 15, 20, 25, 99])
     np.testing.assert_array_equal(node_numbers, original.node_numbers)
@@ -360,3 +363,98 @@ def test_stefan_boltzmann_of_the_run_is_kept(tmp_path: Path) -> None:
     fresh.load_results(path)
     loaded: Any = fresh.tmm.thermal_data.models.get_model("esatan")
     assert loaded.stefan_boltzmann == 5.6704e-8
+
+
+# --------------------------------------------------- nodes of submodels with the same number
+
+
+def test_state_goes_back_to_the_submodel_of_each_node(tmp_path: Path) -> None:
+    model = submodels.repeated_numbers(("panel", "box"))
+    path = tmp_path / "state.h5"
+    assert model.save_results(path) == []
+
+    # The same submodels made in the other order, so with each other's ids.
+    fresh = submodels.repeated_numbers(("box", "panel"))
+    assert fresh.tmm.submodel_id("panel") != model.tmm.submodel_id("panel")
+    for k in keys.keys(fresh):
+        keys.set_value(fresh, "T", k, 0.0)
+    fresh.load_results(path)
+    assert submodels.temperatures(fresh) == submodels.temperatures(model)
+    assert submodels.temperatures(fresh)["panel:1"] == 311.0
+
+
+def test_a_run_keeps_the_submodel_of_each_column(tmp_path: Path) -> None:
+    model = submodels.repeated_numbers()
+    name, original = run_transient(model)
+    path = tmp_path / "transient.h5"
+    model.save_results(path)
+
+    empty = pc.ThermalModel("no nodes")
+    assert empty.load_results(path, state=False) == [name]
+    loaded = empty.tmm.thermal_data.models.get_model(name)
+    assert_same_data_model(loaded, original)
+    assert loaded.node_submodels == original.node_submodels
+    assert loaded.submodel_names == original.submodel_names
+    assert sorted(keys.column_labels(loaded)) == sorted(submodels.temperatures(model))
+
+
+def test_a_file_with_submodels_says_so(tmp_path: Path) -> None:
+    model = submodels.repeated_numbers()
+    path = tmp_path / "state.h5"
+    model.save_results(path)
+    with h5py.File(path) as handle:
+        # Version 2: a pycanha that reads the numbers alone refuses the file.
+        assert handle.attrs["format_version"] == 2
+        names = np.asarray(handle["state/submodel_names"].asstr()[()])  # type: ignore[union-attr]
+        owners = names[np.asarray(handle["state/node_submodels"])]
+        numbers = np.asarray(handle["state/node_numbers"])
+        found = dict(
+            zip(
+                zip(owners.tolist(), numbers.tolist(), strict=True),
+                np.asarray(handle["state/T"]).tolist(),
+                strict=True,
+            )
+        )
+    assert found["root", 1] == 291.0
+    assert found["panel", 1] == 311.0
+    assert found["box", 1] == 331.0
+
+
+def test_submodels_of_the_runs_alone_make_the_file_version_2(tmp_path: Path) -> None:
+    model = build_model()
+    path = tmp_path / "runs.h5"
+    model.save_results(path)
+    with h5py.File(path) as handle:
+        assert handle.attrs["format_version"] == 1
+        assert set(handle["state"]) == {"node_numbers", "T"}  # type: ignore[arg-type]
+    model.tmm.thermal_data.models.add_model(
+        "other", pm.DataModel([1, 1], [0, 1], ["root", "panel"])
+    )
+    model.save_results(path)
+    with h5py.File(path) as handle:
+        assert handle.attrs["format_version"] == 2
+
+
+def test_state_needs_the_saved_submodels(tmp_path: Path) -> None:
+    path = tmp_path / "state.h5"
+    submodels.repeated_numbers(("panel", "box")).save_results(path)
+    smaller = submodels.repeated_numbers(("panel",))
+    before = submodels.temperatures(smaller)
+    with pytest.raises(ValueError, match=r"Nodes \[box:1, box:2, box:9\]"):
+        smaller.load_results(path)
+    assert submodels.temperatures(smaller) == before
+
+
+@pytest.mark.parametrize("group", ["state", "models/run"])
+def test_a_file_whose_submodels_do_not_fit_changes_nothing(tmp_path: Path, group: str) -> None:
+    model = submodels.repeated_numbers()
+    data = pm.DataModel([1, 1], [0, 1], ["root", "panel"])
+    model.tmm.thermal_data.models.add_model("run", data)
+    path = tmp_path / "damaged.h5"
+    model.save_results(path)
+    with h5py.File(path, "a") as handle:
+        handle[group]["node_submodels"][-1] = 9  # type: ignore[index]
+    with pytest.raises(ValueError, match="submodel_names"):
+        model.load_results(path, overwrite=True)
+    kept = model.tmm.thermal_data.models.get_model("run")
+    assert kept.node_submodels == [0, 1]
