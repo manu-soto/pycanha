@@ -87,7 +87,7 @@ from .mappings import (
 from .palette import DEFAULT_COLOUR, colour_of
 
 #: The core's types for what a model holds beside its scene.
-ModelNode = pcc.gmm.NonGeometricNode
+type ModelNode = pcc.gmm.NonGeometricNode
 EdgeInterface = pcc.gmm.EdgeInterface
 LumpedSolid = pcc.gmm.LumpedSolid
 
@@ -1084,7 +1084,7 @@ class _Builder:
         """
         args = self._arguments(call)
         given = {key for key in ("bulk", "volume", "capacitance_override") if key in call.args}
-        node = ModelNode(name, 0)
+        node = pcc.gmm.NonGeometricNode(name, 0)
         reason = ""
         try:
             node.node_number = args.integer("node_number", 0)
