@@ -14,22 +14,29 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+import numpy as np
+import pycanha_core as pcc
 import pytest
 
+from pycanha import ThermalModel
 from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
-from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError, ir, parse_block
+from pycanha.io.esatan.ops import (
+    OpsRuntimeError,
+    OpsUnsupportedError,
+    ThermalModelView,
+    ir,
+    parse_block,
+)
 from pycanha.io.esatan.ops.library import Routine
 from pycanha.io.esatan.ops.routines import default_library
 from pycanha.io.esatan.ops.run import OpsRun
 
 from .blocks import fixed_form
-from .test_ops_run import CODATA_STEFAN, _model
+from .test_ops_run import CODATA_STEFAN, TABS, _model
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pycanha import ThermalModel
-    from pycanha.io.esatan.ops import ThermalModelView
     from pycanha.io.esatan.ops.ftypes import Value
     from pycanha.io.esatan.ops.library import CallContext, Library
     from pycanha.io.esatan.ops.storage import CName, FArray, Ref
@@ -129,6 +136,69 @@ def test_a_steady_solution_then_a_transient() -> None:
     assert records[first][1] == 1
     assert records[first][2] == records[first - 1][2]  # LOOPCT
     assert records[first + 1][:2] == ("OUT", 1)
+
+
+def _crank_nicolson(steps: int, dt: float) -> list[tuple[float, float]]:
+    """The two nodes of ``_damped_run`` by the trapezoidal rule, each step a 2 x 2 linear solve."""
+    capacity = np.diag([100.0, 100.0]) / dt
+    conductance = np.array([[3.4, -3.4], [-3.4, 3.5]])
+    load = np.array([5.0, 0.0])
+    t = np.array([50.0, 0.0])
+    ends = []
+    for _ in range(steps):
+        t = np.linalg.solve(capacity + conductance / 2, (capacity - conductance / 2) @ t + load)
+        ends.append((float(t[0]), float(t[1])))
+    return ends
+
+
+def _damped_run(dampt: str, *, strict: bool = False) -> tuple[list[tuple[float, float]], set[str]]:
+    tm = ThermalModel("damped")
+    for number, celsius, flux, boundary in (
+        (1, 50.0, 5.0, False),
+        (2, 0.0, 0.0, False),
+        (9, 0.0, 0.0, True),
+    ):
+        node = pcc.tmm.Node(number)
+        node.T, node.C, node.qi = celsius + TABS, 0.0 if boundary else 100.0, flux
+        if boundary:
+            node.type = pcc.tmm.NodeType.BOUNDARY
+        tm.tmm.add_node(node)
+    tm.tmm.add_conductive_coupling(1, 2, 3.4)
+    tm.tmm.add_conductive_coupling(2, 9, 0.1)
+    deck = {1: 50.0, 2: 0.0, 9: 0.0}
+    view = ThermalModelView(tm, control={}, temperature_offset=TABS, deck_temperatures=deck)
+    ends: list[tuple[float, float]] = []
+
+    def rec(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
+        del context, args
+        ends.append((tm.tmm.nodes.get_T(1) - TABS, tm.tmm.nodes.get_T(2) - TABS))
+
+    library = default_library()
+    library.register(Routine("REC", (), rec))
+    lines = ("TIMEO = 0.0D0", "TIMEND = 500.0D0", "DTIMEI = 100.0D0", "OUTINT = 100.0D0")
+    lines += ("RELXCA = 1.0D-9", "NLOOP = 1000", "METHOD = 2", dampt, "CALL SLCRNC")
+    blocks = {
+        "$VARIABLES2": parse_block(fixed_form("CALL REC"), name="$VARIABLES2"),
+        "$EXECUTION": parse_block(fixed_form(*lines), name="$EXECUTION"),
+    }
+    diagnostics = DiagnosticCollector(strict=strict)
+    OpsRun(tm, view, blocks, library=library, diagnostics=diagnostics).run()
+    return ends, diagnostics.codes()
+
+
+def test_dampt_does_not_change_the_temperatures() -> None:
+    ends, codes = _damped_run("DAMPT = 0.5D0")
+    expected = _crank_nicolson(5, 100.0)
+    assert len(ends) == len(expected)
+    for got, exact in zip(ends, expected, strict=True):
+        assert got == pytest.approx(exact, abs=1e-7)
+    assert "OPS_DAMPT" in codes
+
+
+def test_a_dampt_outside_its_range_is_refused() -> None:
+    with pytest.raises(OpsUnsupportedError) as caught:
+        _damped_run("DAMPT = 3.0D0", strict=True)
+    assert caught.value.construct == "SLCRNC with DAMPT outside (0, 2]"
 
 
 @pytest.mark.parametrize(

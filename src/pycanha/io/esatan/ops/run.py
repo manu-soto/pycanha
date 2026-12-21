@@ -39,9 +39,17 @@ temperatures), and from ``LOOPCT`` 2 on the temperatures ``$VARIABLES1``
 sees and the number of iterations are the direct solve's own; the converged
 temperatures of each step are what both compute.  A time step that
 would change (one that does not divide ``OUTINT`` and the run, or lies
-outside ``DTMIN`` .. ``DTMAX``; ``DTPMAX``, ``DTROCA``, ``ARITH``, ``DAMPT``
-set), ``METHOD`` other than 0 and 2, and a node status changed during the
+outside ``DTMIN`` .. ``DTMAX``; ``DTPMAX``, ``DTROCA``, ``ARITH`` set),
+``METHOD`` other than 0 and 2, and a node status changed during the
 iterations of a step are refused by name.
+
+``DAMPT`` damps, in ESATAN, each node's change in the iterations of a step
+after the forward one; what the iterations converge to does not depend on
+it.  pycanha's direct solve converges without it, and the core's point
+iteration has no damping, so with ``DAMPT`` set SLCRNC solves its steps
+directly and says so (``OPS_DAMPT``): the iterates ``$VARIABLES1`` sees after
+the forward step and ``LOOPCT`` are then the direct solve's own.  A ``DAMPT``
+outside (0, 2] is refused by name.
 
 The counters and times ``STEPCT``, ``LOOPCT``, ``TIMEO``, ``TIMEN`` and
 ``TIMEM`` start at 0, as ESATAN's do.  During a solution ``SOLVER`` is
@@ -91,7 +99,7 @@ _TRANSIENT_SOLVERS = ("SLFWBK", "SLFRWD", "SLGEAR", "SLGRDJ", "SOLCYC")
 #: How SLCRNC iterates a step: ESATAN's point iteration when the core has it, or the direct solve.
 _ITERATIONS = frozenset({"esatan", "direct"})
 #: SLCRNC's time-step controls and the value that leaves a fixed step alone.
-_STEP_CONTROLS = {"ARITH": 0.0, "DAMPT": 1.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
+_STEP_CONTROLS = {"ARITH": 0.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
 #: Relative tolerance of the time step dividing the output interval and the run.
 _STEP_TOLERANCE = 1e-9
 #: The counters and times ESATAN starts at 0.
@@ -140,6 +148,7 @@ class OpsRun:
         self._progress: _Progress | None = None
         self._forward = ForwardStep()
         self._point_iteration = False
+        self._dampt_noted: set[float] = set()
         library = library if library is not None else default_library()
         library.register(Routine("SOLVFM", (), self._solvfm, doc="Steady state"), replace=True)
         library.register(Routine("SLCRNC", (), self._slcrnc, doc="Crank-Nicolson"), replace=True)
@@ -211,6 +220,26 @@ class OpsRun:
         if control.get("RELXCA") is not None:
             solver.tolerance = float(control["RELXCA"])
 
+    def _damping(self, solver: Any) -> None:
+        """``DAMPT`` of the deck: the steps are solved directly, which converges without it."""
+        dampt = float(self.view.control.get("DAMPT", 1.0))
+        if dampt == 1.0:
+            return
+        if not 0.0 < dampt <= 2.0:
+            raise OpsUnsupportedError(
+                "SLCRNC with DAMPT outside (0, 2]", f"DAMPT = {dampt} is not run here"
+            )
+        if self._point_iteration:
+            self._point_iteration = _choose_iteration(solver, esatan=False)
+        if dampt not in self._dampt_noted:
+            self._dampt_noted.add(dampt)
+            self.interpreter.diagnostics.info(
+                "OPS_DAMPT",
+                f"DAMPT = {dampt}: SLCRNC solves its steps directly, undamped; the damping does "
+                "not change what a step converges to, but the iterates $VARIABLES1 sees after "
+                "the forward step and LOOPCT are not those of a damped iteration",
+            )
+
     def _slcrnc(self, context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
         del context, args
         start, step, steps, per_output = self._time_steps()
@@ -219,6 +248,7 @@ class OpsRun:
         solver = _transient_solver(self.model)
         self._iteration_settings(solver)
         self._point_iteration = _choose_iteration(solver, esatan=self.iteration == "esatan")
+        self._damping(solver)
         _schedule_formulas(solver, every_iteration=grid.every_iteration)
         self._set("SOLVER", "TRTH")
         self._set("MODULE", "SLCRNC")
