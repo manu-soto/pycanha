@@ -8,6 +8,8 @@ import pytest
 
 from pycanha.tmm import keys
 
+from ..submodels import key, repeated_numbers
+
 
 def _model() -> tuple[pcc.tmm.ThermalMathematicalModel, int]:
     """Node 1 of ROOT and nodes 1, 2 of submodel "panel", joined by conductors."""
@@ -88,3 +90,37 @@ def test_columns_without_submodels_are_the_numbers() -> None:
     data = pcc.tmm.DataModel([4, 7])
     assert keys.columns(data).tolist() == [4, 7]
     assert keys.column_labels(data) == ["4", "7"]
+
+
+def test_many_nodes_in_one_call() -> None:
+    model = repeated_numbers()
+    tmm = model.tmm
+    wanted = [key(model, "box", 2), 1, key(model, "panel", 1), 77, key(model, "box", 5)]
+    temperature = pcc.tmm.NodeAttribute.T
+    np.testing.assert_array_equal(
+        keys.get_values(model, temperature, wanted), [332.0, 291.0, 311.0, np.nan, np.nan]
+    )
+    keys.set_values(model, temperature, wanted[:3], [1.0, 2.0, 3.0])
+    assert keys.get(tmm, "T", key(model, "box", 2)) == 1.0
+    assert keys.get(tmm, "T", 1) == 2.0
+    assert keys.get(tmm, "T", key(model, "panel", 1)) == 3.0
+    assert keys.get(tmm, "T", key(model, "box", 1)) == 331.0
+
+
+def test_arrays_of_keys_split_as_one_key_does() -> None:
+    last = pcc.tmm.MAX_SUBMODEL_ID
+    pairs = [(12, 0), (-3, 0), (12, 1), (-3, 1), (pcc.tmm.MAX_NODE_NUM, last), (0, last)]
+    pairs.append((pcc.tmm.MIN_NODE_NUM, 1))
+    numbers, submodels = keys.split_arrays([keys.key(n, s) for n, s in pairs])
+    assert list(zip(numbers.tolist(), submodels.tolist(), strict=True)) == pairs
+
+
+def test_diffusive_nodes_come_in_internal_order() -> None:
+    model = repeated_numbers(("panel",))
+    panel = [key(model, "panel", n) for n in (1, 2)]
+    assert keys.diffusive(model) == [1, 2, *panel]
+    assert keys.keys(model) == [1, 2, *panel, 9, key(model, "panel", 9)]
+
+
+def test_label_of_a_submodel_the_model_lacks() -> None:
+    assert keys.label(repeated_numbers(), keys.key(12, 7)) == "#7:12"
