@@ -11,8 +11,7 @@ readers of TMD files (pycanha's among them) take it:
   attributes (temperature in the deck's units, capacitance, heat sources,
   area, absorptivity, emissivity, incident fluxes, coordinates), their type
   and label; ``CONDUCTORS`` the GL and GR conductors whose two nodes are in
-  the group; ``CONSTANTS`` the user constants (REAL and INTEGER) and the
-  control constants.
+  the group; ``CONSTANTS`` the user constants and the control constants.
 * The file is ``<FNAME>.TMD``, or ``<model name>.TMD`` for a blank
   ``FNAME``.  A later call with the same ``FNAME`` adds a time to the file
   when ``TIMEN`` has grown since the last one, and otherwise starts the next
@@ -20,10 +19,11 @@ readers of TMD files (pycanha's among them) take it:
   same within a file.
 
 pycanha holds no incident fluxes (``QAI``, ``QEI``, ``QSI``): they are
-written as 0.  A control constant the run never set is written as unset
-(NaN, 2147483647, or blank), where ESATAN writes its default.  CHARACTER
-user constants and user nodal entities are not written.  The attribute
-``ESATAN_version`` holds ``pycanha``.
+written as 0.  A control constant the run never set is written with
+its documented default (:data:`~.entities.CONTROL_DEFAULTS`), or as unset
+(NaN, 2147483647, blank) when it has none; what only an ESATAN solver computes
+(``ENBALA``, ``CSGMIN``...) stays at that value.  User nodal entities are
+not written.  The attribute ``ESATAN_version`` holds ``pycanha``.
 """
 
 from __future__ import annotations
@@ -36,12 +36,14 @@ import h5py
 import numpy as np
 
 from . import utilities
+from .entities import CONTROL_DEFAULTS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .fluxes import DEFAULT_STEFAN, DEFAULT_TABS, control_value
 from .ftypes import FType
 from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network, NodeStatus
+from .network import conductors_between
 from .nodes import node_table
 from .storage import Ref
 
@@ -191,21 +193,17 @@ class _Snapshot:
             raise OpsUnsupportedError(f"DMPTMD of {refused[0]}", f"pycanha holds no {refused[0]}")
         if not isinstance(self.model, Network):
             raise OpsUnsupportedError("conductors without a network", "DMPTMD of conductors")
-        index = {n: i + 1 for i, n in enumerate(numbers)}
+        nodes = np.array(numbers, dtype=np.int64)
         for kind in kinds:
-            pairs = sorted(
-                (min(index[a], index[b]), max(index[a], index[b]), g)
-                for a, b, g in self.model.couplings(kind)
-                if a in index and b in index
-            )
-            if not pairs:
+            first, second, value = conductors_between(self.model, kind, numbers, numbers)
+            once = first < second  # each conductor comes from both of its nodes
+            i, j = (np.searchsorted(nodes, end[once]) + 1 for end in (first, second))
+            if not len(i):
                 continue
-            self.static[f"conductors{kind}"] = np.array(
-                [[i, j, 1, 1] for i, j, _ in pairs], dtype="<i4"
-            )
-            self.data[f"conductorData{kind}"] = np.array(
-                [[g, 1.0] for _, _, g in pairs], dtype="<f8"
-            )
+            order = np.lexsort((j, i))
+            ones = np.ones(len(i), dtype=np.int64)
+            self.static[f"conductors{kind}"] = np.stack([i, j, ones, ones], 1)[order].astype("<i4")
+            self.data[f"conductorData{kind}"] = np.stack([value[once], ones], 1)[order]
 
     def _constants(self) -> None:
         model = self.model
@@ -213,6 +211,7 @@ class _Snapshot:
         names: list[str] = list(listing()) if listing is not None else []
         real: list[tuple[str, float]] = []
         integer: list[tuple[str, int]] = []
+        string: list[tuple[str, bytes]] = []
         for name in sorted(names, key=str.upper):
             found = model.lookup(name)
             if not isinstance(found, Ref):  # pragma: no cover - the view lists its own names
@@ -221,7 +220,13 @@ class _Snapshot:
                 integer.append((name, int(found.get())))
             elif found.ftype in (FType.DOUBLE, FType.REAL):
                 real.append((name, float(found.get())))
-        for label, values, dtype in (("Real", real, "<f8"), ("Integer", integer, "<i4")):
+            elif found.ftype is FType.CHARACTER:
+                string.append((name, str(found.get()).rstrip().encode("latin-1")))
+        for label, values, dtype in (
+            ("Real", real, "<f8"),
+            ("Integer", integer, "<i4"),
+            ("String", string, "S132"),
+        ):
             if values:
                 self.static[f"userConstants{label}"] = np.array(
                     [(n.upper().encode("latin-1"), 1) for n, _ in values], dtype=_CONSTANT_TYPE
@@ -232,7 +237,7 @@ class _Snapshot:
         control = getattr(model, "control", {})
 
         def given(name: str) -> Any:
-            return control.get(name)
+            return control.get(name, CONTROL_DEFAULTS.get(name))
 
         self.static["controlConstantsReal"] = _bytes(REAL_CONTROLS, 6)
         self.data["controlConstantsRealData"] = np.array(

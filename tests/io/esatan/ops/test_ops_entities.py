@@ -7,9 +7,13 @@ import pytest
 
 from pycanha import ThermalModel
 from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError
-from pycanha.io.esatan.ops.entities import ThermalModelView
-from pycanha.io.esatan.ops.ftypes import FType, Value
-from pycanha.io.esatan.ops.storage import FArray
+from pycanha.io.esatan.ops.entities import (
+    CONTROL_CONSTANTS,
+    CONTROL_DEFAULTS,
+    ThermalModelView,
+)
+from pycanha.io.esatan.ops.ftypes import FType, Value, type_of
+from pycanha.io.esatan.ops.storage import FArray, Ref
 
 from .blocks import run_block
 
@@ -91,7 +95,7 @@ def test_control_constants_are_typed_and_kept_in_their_store(model: ThermalModel
     assert control["OUTIME"] == "NONE"
     assert model.tmm.nodes.get_qi(10) == 60.0
     with pytest.raises(OpsRuntimeError, match="no value"):
-        run_block(ThermalModelView(model), "QI10 = TIMEM")
+        run_block(ThermalModelView(model), "QI10 = DTIMEU")
 
 
 def test_arrays_handed_to_the_view(model: ThermalModel) -> None:
@@ -187,3 +191,27 @@ def test_forms_pycanha_does_not_hold_are_refused(
     with pytest.raises(OpsUnsupportedError) as caught:
         run_block(view, statement)
     assert caught.value.construct == construct
+
+
+def test_a_control_constant_nobody_set_reads_its_default(model: ThermalModel) -> None:
+    control: dict[str, Value] = {"INBALA": 5.0}
+    view = ThermalModelView(model, control=control)
+    names = ("STEFAN", "DAMPT", "INBALA", "WIDTH", "OUTIME")
+    refs = [view.lookup(name) for name in names]
+    values = [ref.get() for ref in refs if isinstance(ref, Ref)]
+    assert values == [5.6686e-8, 1.0, 5.0, 80, "ALL"]
+    assert control == {"INBALA": 5.0}  # reading sets nothing
+
+
+@pytest.mark.parametrize("name", ["NLOOP", "RELXCA", "DTIMEI", "OUTINT"])
+def test_a_control_constant_without_a_default_is_undefined(model: ThermalModel, name: str) -> None:
+    ref = ThermalModelView(model).lookup(name)
+    assert isinstance(ref, Ref)
+    with pytest.raises(OpsRuntimeError) as caught:
+        ref.get()
+    assert caught.value.code == "OPS_UNDEFINED"
+
+
+def test_every_default_has_the_type_of_its_constant() -> None:
+    for name, value in CONTROL_DEFAULTS.items():
+        assert type_of(value) is CONTROL_CONSTANTS[name][0], name

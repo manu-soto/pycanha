@@ -39,6 +39,7 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pycanha_core as pcc
 
 from pycanha.tmm import keys as node_keys
@@ -46,13 +47,14 @@ from pycanha.tmm import keys as node_keys
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
+from .network import CouplingIndex
 from .nodes import internal_number
 from .storage import Constant, FArray, Ref
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 
-__all__ = ["CONTROL_CONSTANTS", "ThermalModelView"]
+__all__ = ["CONTROL_CONSTANTS", "CONTROL_DEFAULTS", "ThermalModelView"]
 
 _R, _I, _C = FType.DOUBLE, FType.INTEGER, FType.CHARACTER
 _REAL_CONTROLS = (
@@ -90,6 +92,36 @@ CONTROL_CONSTANTS: dict[str, tuple[FType, int | None]] = {
     "TIMELA": (_C, 3),
 }
 
+#: The default of each control constant that has one (user manual, table of
+#: control constants).  The others are undefined until the model or a solver
+#: sets them: ``NLOOP``, ``RELXCA``, ``DTIMEI``, ``OUTINT`` and what a solver
+#: computes; so are ``NLOOPH`` and ``NLOOPT``, the loops of fluid solutions.
+CONTROL_DEFAULTS: dict[str, Value] = {
+    **dict.fromkeys(("ARITH", "DTMIN", "ENBALA", "ENBALR", "PABS"), 0.0),
+    **dict.fromkeys(("GRAVX", "GRAVY", "GRAVZ", "TIMEM", "TIMEN", "TIMEND", "TIMEO"), 0.0),
+    **dict.fromkeys(("DTMAX", "DTPMAX", "DTROCA", "INBALA"), 1.0e10),
+    "DAMPM": 0.5,
+    "DAMPT": 1.0,
+    "INBALR": 1.0,
+    "MINDP": 1.0e-3,
+    "MINFLO": 1.0e-8,
+    "RLCOUR": 0.5,
+    "STEFAN": 5.6686e-8,
+    "TABS": 273.15,
+    **dict.fromkeys(("LOOPCT", "METHOD", "MSHORT", "STEPCT", "SUMFLL", "SUMTHL", "TRACE"), 0),
+    "LENGTH": 1_000_000_000,
+    "MLEVEL": 2,
+    "PRGFBK": 10,
+    "WIDTH": 80,
+    **dict.fromkeys(("FORMAT", "TFORM", "TFORMF"), "*"),
+    **dict.fromkeys(("HEADER", "MODULE", "OPBLOK", "SOLTYP", "SOLVER"), " "),
+    "LINTYP": "SOLID",
+    "OUTIME": "ALL",
+    "PARNAM": "ORIGINAL",
+    "QTRSOL": "YES",
+    "TIMELA": "NO",
+}
+
 _NODE_ENTITY_RE = re.compile(r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L)([0-9]+)", re.I)
 # An entity of a node of a submodel, as pycanha-core writes it: T:panel:3.
 _SUBMODEL_ENTITY_RE = re.compile(
@@ -101,6 +133,7 @@ _USER_ENTITY_RE = re.compile(r"([A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)([0-9]+)")
 USER_ENTITY_LENGTH = 24
 _NOT_HELD = frozenset({"QAI", "QEI", "QSI"})
 _COUPLINGS = {"GL": "conductive_couplings", "GR": "radiative_couplings"}
+_VERSIONS = {"GL": "conductive", "GR": "radiative"}  # of tmm.structure_versions()
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
 
 
@@ -387,6 +420,7 @@ class ThermalModelView:
                 self._deck_temperatures[key] = (float(deck), held)
         self._numbers: list[int] = []
         self._pairs: dict[str, set[tuple[int, int]]] = {}
+        self._indices: dict[str, tuple[int, CouplingIndex]] = {}
         self._constant_names: dict[str, str] = {}
         self.refresh()
 
@@ -473,6 +507,33 @@ class ThermalModelView:
             raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")
         first, second, values = node_keys.coupling_keys(getattr(self.tmm, attribute))
         return [(int(a), int(b), float(g)) for a, b, g in zip(first, second, values, strict=True)]
+
+    def conductors_between(
+        self, kind: str, first: Collection[int], second: Collection[int]
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(i, j, value)``: the ``GL`` or ``GR`` conductors between a node ``i``
+        of ``first`` and a node ``j`` of ``second``, nodes by key, with their
+        present values; one with both nodes in both sets comes twice.
+
+        The conductors are sorted by node once for each structure of the
+        network (:class:`~.network.CouplingIndex`), so a request does not read
+        them all.
+        """
+        attribute = _COUPLINGS.get(kind.upper())
+        if attribute is None:
+            raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")
+        couplings = getattr(self.tmm, attribute)
+        version = getattr(self.tmm.structure_versions(), _VERSIONS[kind.upper()])
+        held = self._indices.get(kind.upper())
+        if held is None or held[0] != version:
+            held = version, CouplingIndex(*node_keys.coupling_keys(couplings)[:2])
+            self._indices[kind.upper()] = held
+        i, j, _ = held[1].between(first, second)
+        if len(i) and node_keys.submodel(int(max(i.max(), j.max()))) != node_keys.ROOT:
+            # The bulk read takes node numbers; the nodes of ROOT have the lowest keys.
+            pairs = zip(i.tolist(), j.tolist(), strict=True)
+            return i, j, np.array([Conductor(couplings, kind, a, b).get() for a, b in pairs])
+        return i, j, couplings.get_values(i, j)
 
     # -- ModelView -----------------------------------------------------------
 
@@ -674,4 +735,8 @@ class ThermalModelView:
 
     def _control(self, name: str) -> _Stored:
         ftype, length = CONTROL_CONSTANTS[name]
-        return _Stored(name, ftype, length, self.control.get, self.control.__setitem__)
+
+        def read(key: str) -> Value | None:
+            return self.control.get(key, CONTROL_DEFAULTS.get(key))
+
+        return _Stored(name, ftype, length, read, self.control.__setitem__)

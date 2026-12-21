@@ -222,11 +222,33 @@ def test_dmptmd_of_a_subset_and_of_the_constants(model: ThermalModel, tmp_path: 
     cons = _read(tmp_path / "CONS.TMD")
     assert cons["AnalysisSet1/userConstantsReal"]["name"].tolist() == [b"UCR"]
     assert cons["AnalysisSet1/DataGroup1/userConstantsIntegerData"].tolist() == [[3]]
+    assert cons["AnalysisSet1/userConstantsString"]["name"].tolist() == [b"TAG"]
+    assert cons["AnalysisSet1/DataGroup1/userConstantsStringData"].tolist() == [[b"X"]]
     names = cons["AnalysisSet1/controlConstantsReal"].tolist()
     values = cons["AnalysisSet1/DataGroup1/controlConstantsRealData"][0]
     assert values[names.index(b"TIMEN")] == 5.0
     assert math.isnan(values[names.index(b"DTIMEI")])
     assert "AnalysisSet1/thermalNodes" not in cons
+
+
+def test_a_dump_holds_the_defaults_of_the_control_constants(
+    model: ThermalModel, tmp_path: Path
+) -> None:
+    view = _view(model)
+    view.control.update({"DAMPT": 0.25, "WIDTH": 132, "OUTIME": "NONE"})
+    _run(view, Output(tmp_path), "CALL DMPTMD(' ', 'CONSTANTS', CURRENT, ' ')")
+    cons = _read(tmp_path / "FILES.TMD")
+
+    def value(kind: str, name: bytes) -> Any:
+        names = cons[f"AnalysisSet1/controlConstants{kind}"].tolist()
+        return cons[f"AnalysisSet1/DataGroup1/controlConstants{kind}Data"][0][names.index(name)]
+
+    assert [value("Real", n) for n in (b"DAMPT", b"DAMPM", b"INBALA")] == [0.25, 0.5, 1.0e10]
+    assert [value("Integer", n) for n in (b"WIDTH", b"PRGFBK")] == [132, 10]
+    assert [value("String", n) for n in (b"OUTIME", b"FORMAT")] == [b"NONE", b"*"]
+    # No default: undefined until the model or a solver sets them.
+    assert math.isnan(value("Real", b"RELXCA"))
+    assert value("Integer", b"NLOOP") == 2**31 - 1
 
 
 def test_a_dump_reads_back_into_a_pycanha_model(model: ThermalModel, tmp_path: Path) -> None:

@@ -26,13 +26,17 @@ that sets neither takes ESATAN's documented defaults, 5.6686E-8 and 273.15.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType
 from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network, NodeTable
+from .network import conductors_between
 from .storage import Ref
 
 if TYPE_CHECKING:
@@ -92,34 +96,23 @@ def heat_flow(
     """The heat flowing into the nodes ``first`` from the nodes ``second``
     through the conductors of ``kinds`` (``"GL"``, ``"GR"``) of ``network``,
     with the temperatures, ``STEFAN`` and ``TABS`` of ``view``."""
-    temperature: dict[int, float] = {}
 
-    def t(number: int) -> float:
-        if number not in temperature:
-            ref = view.lookup(f"T{number}")
-            if not isinstance(ref, Ref):  # pragma: no cover - every node has a T
-                raise OpsRuntimeError(f"no temperature for node {number}")
-            temperature[number] = float(ref.get())
-        return temperature[number]
+    def temperature(number: int) -> float:
+        ref = view.lookup(f"T{number}")
+        if not isinstance(ref, Ref):  # pragma: no cover - every node has a T
+            raise OpsRuntimeError(f"no temperature for node {number}")
+        return float(ref.get())
 
-    def linear(i: int, j: int) -> float:
-        return t(j) - t(i)
-
-    sigma = control_value(view, "STEFAN", DEFAULT_STEFAN)
-    tabs = control_value(view, "TABS", DEFAULT_TABS)
-
-    def radiative(i: int, j: int) -> float:
-        return sigma * ((t(j) + tabs) ** 4 - (t(i) + tabs) ** 4)
-
-    total = 0.0
+    flows: list[float] = []
     for kind in kinds:
-        weight = linear if kind == "GL" else radiative
-        for a, b, value in network.couplings(kind):
-            if a in first and b in second:
-                total += value * weight(a, b)
-            if b in first and a in second:
-                total += value * weight(b, a)
-    return total
+        i, j, value = conductors_between(network, kind, first, second)
+        nodes, place = np.unique(np.concatenate([i, j]), return_inverse=True)
+        t = np.array([temperature(n) for n in nodes.tolist()], dtype=np.float64)
+        if kind == "GR":
+            tabs = control_value(view, "TABS", DEFAULT_TABS)
+            t = control_value(view, "STEFAN", DEFAULT_STEFAN) * (t + tabs) ** 4
+        flows += (value * (t[place[len(i) :]] - t[place[: len(i)]])).tolist()
+    return math.fsum(flows)
 
 
 def _flow(kinds: tuple[str, ...]) -> Callable[..., Value]:

@@ -35,6 +35,7 @@ from .ftypes import FType
 from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
+from .network import conductors_between
 from .nodes import node_table
 from .output import fortran_number
 from .storage import Ref
@@ -91,9 +92,14 @@ def _entity(model: ModelView, entity: str, number: int) -> float:
 
 
 def _columns(
-    model: ModelView, numbers: Sequence[int], entities: Sequence[str], order: str
+    model: ModelView,
+    everyone: Sequence[int],
+    numbers: Sequence[int],
+    entities: Sequence[str],
+    order: str,
 ) -> list[tuple[str, float]]:
-    """The (name, value) of every column of a PRNCSV row."""
+    """The (name, value) of every column of a PRNCSV row for the nodes
+    ``numbers`` of the model's nodes ``everyone``."""
     columns: list[tuple[str, float]] = []
     if order == "NODE":
         if any(e in _CONDUCTORS for e in entities):
@@ -108,13 +114,9 @@ def _columns(
             continue
         if not isinstance(model, Network):
             raise OpsUnsupportedError("conductors without a network", "PRNCSV of conductors")
-        attached: dict[int, list[tuple[int, float]]] = {n: [] for n in numbers}
-        for a, b, g in model.couplings(entity):
-            for here, there in ((a, b), (b, a)):
-                if here in group:
-                    attached[here].append((there, g))
-        for number in numbers:
-            columns += [(f"{entity}:({number};{o})", g) for o, g in sorted(attached[number])]
+        attached = conductors_between(model, entity, group, everyone)
+        rows = sorted(zip(*(array.tolist() for array in attached), strict=True))
+        columns += [(f"{entity}:({here};{there})", g) for here, there, g in rows]
     return columns
 
 
@@ -128,7 +130,8 @@ def _prncsv(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     path = output.file(_text(args[4]).strip(), context.name)
     numbers = group_nodes(node_table(context), zlabel)
     entities = [e.strip().upper() for e in zents.split(",") if e.strip()]
-    columns = _columns(model, numbers, entities, order)
+    everyone = node_table(context).node_numbers()
+    columns = _columns(model, everyone, numbers, entities, order)
     row = [fortran_number(control_value(model, "TIMEN", 0.0), "ES", 22, 15)]
     row += [fortran_number(value, "ES", 22, 15).lstrip() for _, value in columns]
     lines = []

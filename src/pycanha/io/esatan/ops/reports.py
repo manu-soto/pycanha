@@ -28,7 +28,10 @@ of their sum, with a note, where ESATAN prints one line per conductor.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from . import utilities
 from .errors import OpsRuntimeError, OpsUnsupportedError
@@ -37,6 +40,7 @@ from .ftypes import FType
 from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
+from .network import conductors_between
 from .nodes import node_table
 from .output import LINE_WIDTH, fortran_number, number_format
 from .storage import Ref
@@ -208,8 +212,10 @@ def _prtnsm(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
         if key in _CONDUCTORS:
             if not isinstance(model, Network):
                 raise OpsUnsupportedError("conductor sums without a network", "PRTNSM")
-            group = set(numbers)
-            total = sum(g for a, b, g in model.couplings(key) if a in group or b in group)
+            here, there, g = conductors_between(model, key, numbers, table.node_numbers())
+            # A conductor between two nodes of the group comes from both ends: count one.
+            once = ~np.isin(there, numbers) | (here < there)
+            total = math.fsum(g[once].tolist())
         else:
             total = sum(float(_value(model, key, n).get()) for n in numbers)
         lines += [
@@ -250,23 +256,16 @@ def _prqnod(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
         return float(_value(model, "T", number).get())
 
     for kind_name, title in (("GL", "LINEAR    HEAT FLUX"), ("GR", "RADIATIVE HEAT FLUX")):
-        attached: dict[int, list[tuple[int, float]]] = {n: [] for n in numbers}
-        for a, b, g in model.couplings(kind_name):
-            for here, there in ((a, b), (b, a)):
-                if here in attached:
-                    attached[here].append((there, g))
+        attached = conductors_between(model, kind_name, numbers, table.node_numbers())
         items: list[tuple[str, float]] = []
-        for here in numbers:
-            for there, g in sorted(attached[here]):
-                if (kind_name, min(here, there), max(here, there)) in parallel:
-                    context.note(
-                        "OPS_PARALLEL_SUMMED", "parallel conductors are printed as their sum"
-                    )
-                if kind_name == "GL":
-                    flow = g * (t(there) - t(here))
-                else:
-                    flow = g * sigma * ((t(there) + tabs) ** 4 - (t(here) + tabs) ** 4)
-                items.append((f"({here},{there})", flow))
+        for here, there, g in sorted(zip(*(a.tolist() for a in attached), strict=True)):
+            if (kind_name, min(here, there), max(here, there)) in parallel:
+                context.note("OPS_PARALLEL_SUMMED", "parallel conductors are printed as their sum")
+            if kind_name == "GL":
+                flow = g * (t(there) - t(here))
+            else:
+                flow = g * sigma * ((t(there) + tabs) ** 4 - (t(here) + tabs) ** 4)
+            items.append((f"({here},{there})", flow))
         if items:
             lines += ["", " " + title, *_flux_lines(items, (kind, width, decimals))]
     output.report(lines, model, utilities.now())
