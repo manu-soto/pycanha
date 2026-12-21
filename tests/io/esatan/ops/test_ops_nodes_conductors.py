@@ -80,9 +80,28 @@ def test_internal_number_helpers() -> None:
     assert [user_number(numbers, i) for i in (1, 4, 0, 5)] == [1, 20, None, None]
 
 
-def test_a_node_identifier_of_no_node_is_an_error(model: ThermalModel) -> None:
+def test_a_node_identifier_may_be_written_with_any_type_letter(model: ThermalModel) -> None:
+    # As in ESATAN-TMS, whatever the node's own type: B5 and D5 are the
+    # boundary node 5, B10 and X10 the diffusion node 10.
+    view = ThermalModelView(model)
+    diagnostics = _run(
+        view, "I1 = B5", "I2 = D5", "I3 = B10", "I4 = X10", "G1 = GETGR(CURRENT, D20, B5)"
+    )
+    assert [_get(model, f"I{i}") for i in range(1, 5)] == [2, 2, 3, 3]
+    assert _get(model, "G1") == 0.125
+    assert not diagnostics.codes()  # not a local variable by the implicit rule
+
+
+def test_a_user_entity_called_x_is_not_a_node_identifier(model: ThermalModel) -> None:
+    view = ThermalModelView(model, user_node_entities={"X": FType.DOUBLE})
+    _run(view, "X10 = 2.5D0", "G1 = X10", "I1 = B10")
+    assert (_get(model, "G1"), _get(model, "I1")) == (2.5, 3)
+
+
+@pytest.mark.parametrize("name", ["D7", "B7", "X7"])
+def test_a_node_identifier_of_no_node_is_an_error(model: ThermalModel, name: str) -> None:
     with pytest.raises(OpsRuntimeError) as caught:
-        _run(ThermalModelView(model), "I1 = D7")
+        _run(ThermalModelView(model), f"I1 = {name}")
     assert caught.value.code == "OPS_UNKNOWN_NODE"
 
 
