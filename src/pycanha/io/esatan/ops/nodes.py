@@ -6,7 +6,10 @@ are diffusive or boundary nodes (ESATAN-TMS 2026 gives nodes defined as 20,
 5 (boundary), 10, 1 the internal numbers 4, 2, 3, 1).  Routines that take a
 node reference (``GETGL``, ``SETGR``, ``FLUXL``...) take this number, which a
 block writes either as ``INTNOD(CURRENT, n)`` or as the node identifier
-``Dn``; ``Dn`` is also a plain INTEGER value in an expression.
+``Dn``; ``Dn`` is also a plain INTEGER value in an expression.  ``Bn`` and
+``Xn`` name node ``n`` as well, whatever its type: ESATAN-TMS 2026 gives the
+same number for ``B5`` and ``D5`` of a boundary node, and for ``D10``,
+``B10`` and ``X10`` of a diffusion node.
 
 ``INTNOD(CNAME, NODE)`` returns the internal number of user node ``NODE``,
 and 0 for a number that is not a node of the model, without a message, as

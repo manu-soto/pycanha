@@ -10,8 +10,8 @@
   ``GL(1, 2, 1)``; of a pair the deck defined more than once, each by its
   sequence number (``GL(1, 2, 2)``; ``GL(1, 2)`` is the first, as in
   ESATAN-TMS) when the view is given their values (``conductor_parts``);
-* node identifiers ``D12``: the node's internal number (:mod:`.nodes`), an
-  INTEGER;
+* node identifiers ``D12``, ``B12``, ``X12``: the node's internal number
+  (:mod:`.nodes`), an INTEGER, whichever of the three letters is written;
 * user nodal entities declared to the view (``TMIN12``), whose values the
   view keeps;
 * user constants (the model's parameters, typed by their value: an ``int`` is
@@ -89,7 +89,7 @@ CONTROL_CONSTANTS: dict[str, tuple[FType, int | None]] = {
 }
 
 _NODE_ENTITY_RE = re.compile(r"(ALP|EPS|QAI|QEI|QSI|QA|QE|QI|QR|QS|FX|FY|FZ|T|C|A|L)([0-9]+)", re.I)
-_NODE_ID_RE = re.compile(r"D([0-9]+)", re.I)
+_NODE_ID_RE = re.compile(r"([DBX])([0-9]+)", re.I)
 _USER_ENTITY_RE = re.compile(r"([A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)([0-9]+)")
 #: Length of a CHARACTER user nodal entity (user manual, user-defined nodal entities).
 USER_ENTITY_LENGTH = 24
@@ -472,8 +472,9 @@ class ThermalModelView:
                 return self._label(number)
             return self._node_entity(entity, number)
         identifier = _NODE_ID_RE.fullmatch(name)
-        if identifier is not None:
-            return self._node_id(int(identifier.group(1)))
+        # A user entity the view declares as B or X keeps its name: X12 is its value at node 12.
+        if identifier is not None and identifier.group(1).upper() not in self._user_entities:
+            return self._node_id(name, int(identifier.group(2)))
         user = _USER_ENTITY_RE.fullmatch(name)
         if user is not None and user.group(1).upper() in self._user_entities:
             return self._user_entity(user.group(1).upper(), int(user.group(2)))
@@ -495,10 +496,10 @@ class ThermalModelView:
         found = self._user_entities.get(name.strip().upper())
         return found[0] if found is not None else None
 
-    def _node_id(self, number: int) -> Constant:
+    def _node_id(self, name: str, number: int) -> Constant:
         internal = internal_number(self._numbers, number)
         if internal == 0:
-            msg = f"D{number}: node {number} does not exist"
+            msg = f"{name}: node {number} does not exist"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")
         return Constant(internal, FType.INTEGER)
 
