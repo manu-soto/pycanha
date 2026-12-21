@@ -250,3 +250,26 @@ def test_products_need_an_analysis_case(tmp_path: Path) -> None:
     erk.write_text(_RADIATIVE, encoding="utf-8")
     with pytest.raises(CaseSelectionError, match="define none"):
         load_case(erk, products="esatan", on_diagnostic=quiet)
+
+
+def test_the_environment_is_not_a_submodels_node_of_that_number(tmp_path: Path) -> None:
+    # A submodel may have its own nodes 900 and 901, which are not the case's.
+    panel = (
+        "  $MODEL PANEL\n  $NODES\n"
+        "    D900 = 'ENVIRONMENT', T = 50.0, C = 10.0;\n"
+        "    D901 = 'plate', T = 60.0, C = 10.0;\n"
+        "  $CONDUCTORS\n    GL(900, 901) = 0.5;\n  $ENDMODEL PANEL\n"
+    )
+    work = tmp_path / "work"
+    load(tmp_path)
+    deck = work / "RUN.d"
+    text = deck.read_text(encoding="utf-8").replace("$MODEL RUN\n", "$MODEL RUN\n" + panel, 1)
+    deck.write_text(text, encoding="utf-8")
+    case = load(tmp_path, write_deck=False)
+    assert differences(case) == []
+    model = case.thermal_model
+    assert model is not None
+    submodel = model.tmm.submodel_id("panel")
+    assert submodel is not None
+    assert model.tmm.nodes.get_T(900, submodel) == pytest.approx(323.15)
+    assert model.tmm.nodes.get_T(900) == pytest.approx(3.15)
