@@ -11,7 +11,18 @@ import pycanha as pc
 from pycanha import uq
 from pycanha.solvers.steady import SteadyState
 
-from .models import G2B, G12, ONE_THREAD, QA, QB, chain, chain_temperatures, radiating_chain
+from .. import submodels
+from .models import (
+    G2B,
+    G12,
+    ONE_THREAD,
+    QA,
+    QB,
+    add_submodel_twin,
+    chain,
+    chain_temperatures,
+    radiating_chain,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -22,7 +33,7 @@ HAS_CORE_JACOBIAN = hasattr(SteadyState, "jacobian")
 def steady(
     model: pc.ThermalModel,
     params: Sequence[uq.UncertainParameter],
-    outputs: Sequence[int] | None = None,
+    outputs: Sequence[int | str] | None = None,
 ) -> uq.SteadyStudy:
     return uq.SteadyStudy(model, params, outputs, settings=ONE_THREAD)
 
@@ -259,3 +270,42 @@ def test_inputs_are_checked() -> None:
         study.sensitivity(derivatives="guess")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="fd_step"):
         study.linearity(fd_step=0.0)
+
+
+# ------------------------------------------------------- nodes of a submodel, same numbers
+
+
+def test_outputs_of_a_submodel_go_by_name() -> None:
+    model = add_submodel_twin(chain())
+    everything = steady(model, ten_percent("qa"))
+    assert everything.outputs == (1, 2, "unit:1", "unit:2")
+    study = steady(model, ten_percent("qa"), ["UNIT:2", 2])
+    assert study.outputs == ("unit:2", 2)
+    assert study.kmos == (uq.Kmo("T", "unit:2"), uq.Kmo("T", 2))
+    with pytest.raises(ValueError, match="node unit:9 is a boundary node"):
+        steady(model, ten_percent("qa"), ["unit:9"])
+    for unknown in ("unit:3", "wing:1", 3):
+        with pytest.raises(ValueError, match=f"node {unknown} is not in the model"):
+            steady(model, ten_percent("qa"), [unknown])
+
+
+@pytest.mark.parametrize("derivatives", ["auto", "finite-difference"])
+def test_the_same_number_in_a_submodel_is_another_output(derivatives: str) -> None:
+    names = ("qa", "qb", "g12", "g2b")
+    study = steady(add_submodel_twin(chain()), ten_percent(*names), ["unit:2", 1, "unit:1", 2])
+    sens = study.sensitivity(derivatives=derivatives)  # type: ignore[arg-type]
+    own, twin = chain_temperatures(), chain_temperatures(2.0 * QA, 2.0 * QB)
+    np.testing.assert_allclose(sens.nominal, [twin[1], own[0], twin[0], own[1]], atol=1e-7)
+    # Twice the loads: every derivative of the twin is twice the one of the chain.
+    expected = JACOBIAN * (0.1 * np.array([QA, QB, G12, G2B]))
+    rows = np.array([2.0 * expected[1], expected[0], 2.0 * expected[0], expected[1]])
+    np.testing.assert_allclose(sens.plus, rows.T, rtol=1e-5, atol=1e-6)
+    assert sens.index("T", "unit:1") == 2
+    assert "T[unit:1]" in study.classical().summary()
+
+
+def test_the_state_of_every_submodel_is_put_back() -> None:
+    model = add_submodel_twin(chain())
+    before = submodels.temperatures(model)
+    steady(model, ten_percent("qa"), [1]).sensitivity("direct")
+    assert submodels.temperatures(model) == before

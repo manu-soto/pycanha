@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from pycanha.tmm import keys as node_keys
+
 from .parameters import Range, UncertainParameter, items_of
 from .results import Classical, Kmo, Linearity, MonteCarlo, Sensitivity, SurrogateCheck
 
@@ -84,7 +86,7 @@ class _Study(ABC):
         self,
         model: ThermalModel,
         parameters: Sequence[UncertainParameter],
-        outputs: Sequence[int] | None,
+        outputs: Sequence[int | str] | None,
         settings: Any,
     ) -> None:
         self._model = model
@@ -99,7 +101,9 @@ class _Study(ABC):
             msg = f"parameters not in the model: {missing}"
             raise ValueError(msg)
         self._settings = settings
+        # By key (pycanha.tmm.keys): two nodes of different submodels may share a number.
         self._outputs = self._resolve_outputs(outputs)
+        self._output_names = tuple(self._node_name(k) for k in self._outputs)
         self._tag = f"uq_study_{next(_STUDY_COUNTER)}"
 
     # -- what a study is made of -------------------------------------------------
@@ -114,44 +118,45 @@ class _Study(ABC):
         return tuple(item.name for item in self._items)
 
     @property
-    def outputs(self) -> tuple[int, ...]:
-        """The diffusive nodes whose temperatures are the key model outputs."""
-        return self._outputs
+    def outputs(self) -> tuple[int | str, ...]:
+        """The diffusive nodes whose temperatures are the key model outputs.
+
+        A node by its number, or as ``"panel:12"`` when it is of a submodel.
+        """
+        return self._output_names
 
     @property
     @abstractmethod
     def kmos(self) -> tuple[Kmo, ...]:
         """The key model outputs, in the order of every result's columns."""
 
-    def _resolve_outputs(self, outputs: Sequence[int] | None) -> tuple[int, ...]:
-        nodes = self._model.tmm.nodes
-        diffusive = self._diffusive_nodes()
+    def _node_name(self, node_key: int) -> int | str:
+        if node_keys.submodel(node_key) == node_keys.ROOT:
+            return node_key
+        return node_keys.label(self._model, node_key)
+
+    def _resolve_outputs(self, outputs: Sequence[int | str] | None) -> tuple[int, ...]:
+        diffusive = node_keys.diffusive(self._model)
         if outputs is None:
             if not diffusive:
                 msg = "the model has no diffusive node"
                 raise ValueError(msg)
             return tuple(diffusive)
-        chosen = tuple(int(n) for n in outputs)
         known = set(diffusive)
-        for n in chosen:
-            if n in known:
-                continue
-            if nodes.is_node(n):
+        chosen: list[int] = []
+        for n in outputs:
+            k = node_keys.parse(self._model, n) if isinstance(n, str) else int(n)
+            if k is None or (k not in known and not node_keys.is_node(self._model, k)):
+                msg = f"node {n} is not in the model"
+                raise ValueError(msg)
+            if k not in known:
                 msg = f"node {n} is a boundary node: its temperature is an input, not an output"
                 raise ValueError(msg)
-            msg = f"node {n} is not in the model"
-            raise ValueError(msg)
+            chosen.append(k)
         if len(set(chosen)) != len(chosen):
             msg = "an output node is given more than once"
             raise ValueError(msg)
-        return chosen
-
-    def _diffusive_nodes(self) -> list[int]:
-        import pycanha_core as pcc  # noqa: PLC0415
-
-        nodes = self._model.tmm.nodes
-        diffusive = pcc.tmm.NodeType.DIFFUSIVE
-        return [int(n) for n in nodes.node_numbers() if nodes.get_type(int(n)) == diffusive]
+        return tuple(chosen)
 
     # -- the model's state -------------------------------------------------------
 
@@ -176,13 +181,14 @@ class _Study(ABC):
         self._model.tmm.formulas.apply_formulas()
 
     def _temperatures(self) -> tuple[Any, NDArray[np.float64]]:
-        nodes = self._model.tmm.nodes
-        nums = np.asarray(nodes.node_numbers(), dtype=np.int64)
-        return nums, np.asarray(nodes.get_values(_node_attribute_t(), nums), dtype=np.float64)
+        # Every node in internal order, for the keys and for the values.
+        keys = np.asarray(node_keys.keys(self._model), dtype=np.int64)
+        values = self._model.tmm.nodes.get_values(_node_attribute_t())
+        return keys, np.asarray(values, dtype=np.float64)
 
     def _set_temperatures(self, state: tuple[Any, NDArray[np.float64]]) -> None:
-        nums, temps = state
-        self._model.tmm.nodes.set_values(_node_attribute_t(), nums, temps)
+        keys, temps = state
+        node_keys.set_values(self._model, _node_attribute_t(), keys, temps)
 
     def _registry(self) -> Any:
         return self._model.tmm.formulas.parameters_with_derivatives
@@ -469,7 +475,7 @@ class _Study(ABC):
 
     def _diffusive_rows(self) -> list[int]:
         """Rows of the outputs in the core's derivative matrices (diffusive nodes, model order)."""
-        order = {n: i for i, n in enumerate(self._diffusive_nodes())}
+        order = {k: i for i, k in enumerate(node_keys.diffusive(self._model))}
         return [order[n] for n in self._outputs]
 
 
@@ -477,7 +483,8 @@ class SteadyStudy(_Study):
     """Uncertainty of a steady state.
 
     ``outputs`` are the diffusive nodes whose temperatures are the key model
-    outputs (all of them by default). ``settings`` (a
+    outputs (all of them by default): node numbers, or ``"panel:12"`` for node
+    12 of submodel ``panel``. ``settings`` (a
     :class:`pycanha.solvers.Settings`) are applied to the steady-state solver
     the study creates; by default it has the solver's defaults. Each draw
     starts from the nominal solution.
@@ -487,7 +494,7 @@ class SteadyStudy(_Study):
         self,
         model: ThermalModel,
         parameters: Sequence[UncertainParameter],
-        outputs: Sequence[int] | None = None,
+        outputs: Sequence[int | str] | None = None,
         *,
         settings: Any = None,
     ) -> None:
@@ -498,13 +505,10 @@ class SteadyStudy(_Study):
 
     @property
     def kmos(self) -> tuple[Kmo, ...]:
-        return tuple(Kmo("T", n) for n in self._outputs)
+        return tuple(Kmo("T", n) for n in self._output_names)
 
     def _read(self) -> NDArray[np.float64]:
-        nums = np.asarray(self._outputs, dtype=np.int64)
-        return np.asarray(
-            self._model.tmm.nodes.get_values(_node_attribute_t(), nums), dtype=np.float64
-        )
+        return node_keys.get_values(self._model, _node_attribute_t(), self._outputs)
 
     def _open(self, nominal: NDArray[np.float64]) -> None:
         from ..solvers.steady import SteadyState  # noqa: PLC0415
@@ -646,7 +650,7 @@ class TransientStudy(_Study):
         self,
         model: ThermalModel,
         parameters: Sequence[UncertainParameter],
-        outputs: Sequence[int] | None = None,
+        outputs: Sequence[int | str] | None = None,
         *,
         start_time: float,
         end_time: float,
@@ -673,8 +677,8 @@ class TransientStudy(_Study):
 
     @property
     def kmos(self) -> tuple[Kmo, ...]:
-        return tuple(Kmo("T_max", n) for n in self._outputs) + tuple(
-            Kmo("T_min", n) for n in self._outputs
+        return tuple(Kmo("T_max", n) for n in self._output_names) + tuple(
+            Kmo("T_min", n) for n in self._output_names
         )
 
     def _configure(self, solver: Any, name: str, *, propagation: bool = False) -> None:
@@ -696,7 +700,7 @@ class TransientStudy(_Study):
         """Temperatures of the outputs at the window's times (rows: times)."""
         times = np.asarray(output_model.T.times, dtype=np.float64)
         values = np.asarray(output_model.T.values, dtype=np.float64)
-        order = {int(n): i for i, n in enumerate(np.asarray(output_model.node_numbers))}
+        order = {int(k): i for i, k in enumerate(node_keys.columns(output_model))}
         columns = [order[n] for n in self._outputs]
         if self._mask is None:
             # Output times are sums of time steps: compare them with a tolerance.

@@ -23,13 +23,15 @@ class Kmo(NamedTuple):
 
     ``quantity`` is ``"T"`` for a steady temperature, ``"T_max"`` and ``"T_min"``
     for the highest and lowest temperature of a transient over its window.
+    ``node`` is the node's number, or ``"panel:12"`` for node 12 of submodel
+    ``panel``.
     """
 
     quantity: str
-    node: int
+    node: int | str
 
 
-def _index(kmos: tuple[Kmo, ...], quantity: str, node: int) -> int:
+def _index(kmos: tuple[Kmo, ...], quantity: str, node: int | str) -> int:
     try:
         return kmos.index(Kmo(quantity, node))
     except ValueError:
@@ -62,7 +64,7 @@ class Sensitivity:
     plus_values: NDArray[np.float64]
     derivative_sources: Mapping[str, str] = field(default_factory=dict)
 
-    def index(self, quantity: str, node: int) -> int:
+    def index(self, quantity: str, node: int | str) -> int:
         """Column of a key model output."""
         return _index(self.kmos, quantity, node)
 
@@ -78,7 +80,7 @@ class Sensitivity:
         """Per item and output, the largest change of the two ends in either direction."""
         return np.maximum(np.abs(self.plus), np.abs(self.minus))
 
-    def ranking(self, quantity: str, node: int) -> list[tuple[str, float, float]]:
+    def ranking(self, quantity: str, node: int | str) -> list[tuple[str, float, float]]:
         """Items by decreasing effect on one output: (item, change at +, change at -)."""
         col = self.index(quantity, node)
         order = np.argsort(-self.magnitude()[:, col], kind="stable")
@@ -233,7 +235,7 @@ class MonteCarlo:
     check: SurrogateCheck | None = None
     derivative_sources: Mapping[str, str] = field(default_factory=dict)
 
-    def index(self, quantity: str, node: int) -> int:
+    def index(self, quantity: str, node: int | str) -> int:
         """Column of a key model output."""
         return _index(self.kmos, quantity, node)
 

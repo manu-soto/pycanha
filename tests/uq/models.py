@@ -97,3 +97,34 @@ def rc() -> pc.ThermalModel:
     tmm.formulas.add_formula(ent.capacity(1), "c")
     tmm.formulas.apply_formulas()
     return model
+
+
+def add_submodel_twin(model: pc.ThermalModel, scale: float = 2.0) -> pc.ThermalModel:
+    """Repeat the network of ``model`` in submodel "unit", same numbers, its loads ``scale`` times.
+
+    The loads of the twin come from a parameter ``twin`` (``scale``), the rest from the
+    parameters of ``model``.
+    """
+    tmm = model.tmm
+    unit = tmm.add_submodel("unit")
+    numbers = [int(n) for n in tmm.nodes.node_numbers_sm()[0]]
+    for number in numbers:
+        old = tmm.nodes.get_node_from_node_num(number)
+        boundary = old.type == pm.NodeType.BOUNDARY
+        tmm.add_node(_node(number, old.T, boundary=boundary, capacity=old.C), unit)
+    first, second, values, *_ = tmm.conductive_couplings.to_arrays_sm()
+    for n1, n2, value in zip(first, second, values, strict=True):
+        tmm.conductive_couplings.add_coupling(int(n1), int(n2), float(value), unit, unit)
+    model.parameters.add_parameter("twin", scale)
+    for formula in tmm.formulas.formulas:
+        target = formula.entity.string_representation()
+        text = formula.parameter_dependencies[0]
+        if target.startswith("GL("):
+            n1, n2 = target[3:-1].split(",")
+            tmm.formulas.add_formula(f"GL(unit:{n1.strip()}, unit:{n2.strip()})", text)
+        elif target.startswith("QI"):
+            tmm.formulas.add_formula(f"QI:unit:{target[2:]}", f"twin * {text}")
+        else:
+            tmm.formulas.add_formula(f"C:unit:{target[1:]}", text)
+    tmm.formulas.apply_formulas()
+    return model
