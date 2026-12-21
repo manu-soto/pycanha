@@ -34,6 +34,7 @@ from .ftypes import FType
 from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network, NodeStatus
+from .network import conductors_between
 from .nodes import node_table
 from .storage import Ref
 
@@ -81,12 +82,8 @@ def sink_temperature(
     def absolute(number: int) -> float:
         return entity("T", number) + tabs
 
-    pairs: list[tuple[int, int, float]] = []
-    for a, b, value in network.couplings("GL" if kind == 4 else "GR"):
-        if a in item and b in environment:
-            pairs.append((a, b, value))
-        if b in item and a in environment:
-            pairs.append((b, a, value))
+    found = conductors_between(network, "GL" if kind == 4 else "GR", item, environment)
+    pairs = list(zip(*(array.tolist() for array in found), strict=True))
     weight = sum(value for _, _, value in pairs)
     if kind == 4:
         numerator = sum(value * absolute(j) for _, j, value in pairs)

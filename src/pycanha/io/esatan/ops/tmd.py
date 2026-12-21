@@ -42,6 +42,7 @@ from .ftypes import FType
 from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network, NodeStatus
+from .network import conductors_between
 from .nodes import node_table
 from .storage import Ref
 
@@ -191,21 +192,17 @@ class _Snapshot:
             raise OpsUnsupportedError(f"DMPTMD of {refused[0]}", f"pycanha holds no {refused[0]}")
         if not isinstance(self.model, Network):
             raise OpsUnsupportedError("conductors without a network", "DMPTMD of conductors")
-        index = {n: i + 1 for i, n in enumerate(numbers)}
+        nodes = np.array(numbers, dtype=np.int64)
         for kind in kinds:
-            pairs = sorted(
-                (min(index[a], index[b]), max(index[a], index[b]), g)
-                for a, b, g in self.model.couplings(kind)
-                if a in index and b in index
-            )
-            if not pairs:
+            first, second, value = conductors_between(self.model, kind, numbers, numbers)
+            once = first < second  # each conductor comes from both of its nodes
+            i, j = (np.searchsorted(nodes, end[once]) + 1 for end in (first, second))
+            if not len(i):
                 continue
-            self.static[f"conductors{kind}"] = np.array(
-                [[i, j, 1, 1] for i, j, _ in pairs], dtype="<i4"
-            )
-            self.data[f"conductorData{kind}"] = np.array(
-                [[g, 1.0] for _, _, g in pairs], dtype="<f8"
-            )
+            order = np.lexsort((j, i))
+            ones = np.ones(len(i), dtype=np.int64)
+            self.static[f"conductors{kind}"] = np.stack([i, j, ones, ones], 1)[order].astype("<i4")
+            self.data[f"conductorData{kind}"] = np.stack([value[once], ones], 1)[order]
 
     def _constants(self) -> None:
         model = self.model

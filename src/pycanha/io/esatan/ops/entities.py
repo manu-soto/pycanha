@@ -39,6 +39,7 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pycanha_core as pcc
 
 from pycanha.tmm import keys as node_keys
@@ -46,11 +47,12 @@ from pycanha.tmm import keys as node_keys
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
+from .network import CouplingIndex
 from .nodes import internal_number
 from .storage import Constant, FArray, Ref
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 
 __all__ = ["CONTROL_CONSTANTS", "ThermalModelView"]
 
@@ -101,6 +103,7 @@ _USER_ENTITY_RE = re.compile(r"([A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)([0-9]+)")
 USER_ENTITY_LENGTH = 24
 _NOT_HELD = frozenset({"QAI", "QEI", "QSI"})
 _COUPLINGS = {"GL": "conductive_couplings", "GR": "radiative_couplings"}
+_VERSIONS = {"GL": "conductive", "GR": "radiative"}  # of tmm.structure_versions()
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
 
 
@@ -387,6 +390,7 @@ class ThermalModelView:
                 self._deck_temperatures[key] = (float(deck), held)
         self._numbers: list[int] = []
         self._pairs: dict[str, set[tuple[int, int]]] = {}
+        self._indices: dict[str, tuple[int, CouplingIndex]] = {}
         self._constant_names: dict[str, str] = {}
         self.refresh()
 
@@ -473,6 +477,33 @@ class ThermalModelView:
             raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")
         first, second, values = node_keys.coupling_keys(getattr(self.tmm, attribute))
         return [(int(a), int(b), float(g)) for a, b, g in zip(first, second, values, strict=True)]
+
+    def conductors_between(
+        self, kind: str, first: Collection[int], second: Collection[int]
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(i, j, value)``: the ``GL`` or ``GR`` conductors between a node ``i``
+        of ``first`` and a node ``j`` of ``second``, nodes by key, with their
+        present values; one with both nodes in both sets comes twice.
+
+        The conductors are sorted by node once for each structure of the
+        network (:class:`~.network.CouplingIndex`), so a request does not read
+        them all.
+        """
+        attribute = _COUPLINGS.get(kind.upper())
+        if attribute is None:
+            raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")
+        couplings = getattr(self.tmm, attribute)
+        version = getattr(self.tmm.structure_versions(), _VERSIONS[kind.upper()])
+        held = self._indices.get(kind.upper())
+        if held is None or held[0] != version:
+            held = version, CouplingIndex(*node_keys.coupling_keys(couplings)[:2])
+            self._indices[kind.upper()] = held
+        i, j, _ = held[1].between(first, second)
+        if len(i) and node_keys.submodel(int(max(i.max(), j.max()))) != node_keys.ROOT:
+            # The bulk read takes node numbers; the nodes of ROOT have the lowest keys.
+            pairs = zip(i.tolist(), j.tolist(), strict=True)
+            return i, j, np.array([Conductor(couplings, kind, a, b).get() for a, b in pairs])
+        return i, j, couplings.get_values(i, j)
 
     # -- ModelView -----------------------------------------------------------
 
