@@ -10,7 +10,7 @@ import pytest
 import pycanha as pc
 from pycanha import uq
 
-from .models import END, ONE_THREAD, TB, C, G, Q, rc, rc_temperature
+from .models import END, ONE_THREAD, TB, C, G, Q, add_submodel_twin, rc, rc_temperature
 
 TIMES = {"start_time": 0.0, "end_time": END, "time_step": 0.05, "output_interval": 10.0}
 RUN = {**TIMES, "settings": ONE_THREAD}
@@ -130,3 +130,21 @@ def test_times_are_checked() -> None:
             time_step=1.0,
             output_interval=1.0,
         )
+
+
+def test_the_same_number_in_a_submodel_is_another_output() -> None:
+    params = [uq.UncertainParameter(n, 0.1, relative=True) for n in ("q", "g", "c")]
+    alone = study(*params).sensitivity()
+    both = uq.TransientStudy(
+        add_submodel_twin(rc()),
+        params,
+        ["unit:1", 1],
+        **RUN,  # type: ignore[arg-type]
+    ).sensitivity()
+    assert set(both.derivative_sources.values()) == {"core"}
+    own, twin = both.index("T_max", 1), both.index("T_max", "unit:1")
+    np.testing.assert_allclose(both.nominal[own], alone.nominal[0], atol=1e-6)
+    np.testing.assert_allclose(both.nominal[twin], rc_temperature(END, q=2.0 * Q), atol=5e-3)
+    np.testing.assert_allclose(both.plus[:, own], alone.plus[:, 0], rtol=1e-5, atol=1e-8)
+    # The load is twice as large and the network linear, so every change is too.
+    np.testing.assert_allclose(both.plus[:, twin], 2.0 * alone.plus[:, 0], rtol=1e-4, atol=1e-8)

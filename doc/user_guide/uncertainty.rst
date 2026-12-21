@@ -67,6 +67,9 @@ of the run.
        time_step=10.0, output_interval=60.0, window=(3000.0, 6000.0),
    )
 
+A node of a submodel goes by its name, ``outputs=[101, "panel:101"]``, also in
+the results (``mc.index("T", "panel:101")``).
+
 Every analysis leaves the model as it found it, and solves with solvers of its
 own; pass ``settings=pc.solvers.Settings(...)`` to set them (one thread is the
 fastest for a small model solved many times).
