@@ -16,6 +16,10 @@ the mesh's own node numbers - so the result becomes an ordinary
 :class:`~pycanha.plot.properties.FaceProperty` and the legend, the color
 scale, the property table and the node filter all keep working unchanged.
 
+A series names its nodes by key (:mod:`pycanha.tmm.keys`). The geometry's faces
+name nodes of no submodel, whose key is their number, so a face never shows the
+value of a submodel's node that has the same number.
+
 Nothing here imports Qt: the discovery, the frame lookup and the face mapping
 are plain numpy, and are what the tests assert on.
 """
@@ -27,6 +31,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pycanha_core as pcc
+
+from pycanha.tmm import keys as node_keys
 
 from .polydata import key_columns
 from .properties import FaceProperty
@@ -63,10 +69,8 @@ ATTRIBUTES: dict[str, tuple[str, str]] = {
     "FZ": ("Z coordinate", "m"),
 }
 
-#: The one attribute the live case can answer for. The node object carries the
-#: heat loads and the rest as well, but reading them means a Python call per
-#: node with no bulk accessor behind it, and temperature is what "what does the
-#: model look like right now" means.
+#: The one attribute the live case can answer for: temperature is what "what
+#: does the model look like right now" means.
 LIVE_ATTRIBUTE = "T"
 
 
@@ -84,7 +88,8 @@ class ResultSeries:
     """One case and attribute: the values, the nodes and the instants.
 
     ``values`` is ``(timestep, node index)`` and ``node_numbers`` names its
-    columns, exactly as a ``DataModel`` stores them. A live series is one row
+    columns: the node numbers a ``DataModel`` stores, or, for the nodes of a
+    submodel, their keys (:mod:`pycanha.tmm.keys`). A live series is one row
     with an empty ``times``, which is what "no time axis" looks like
     downstream: :attr:`num_steps` is 1 and the time controls disable
     themselves.
@@ -148,7 +153,7 @@ class ResultSeries:
         return _finite_range(self.values[:, kept])
 
     def history(self, node_number: int) -> npt.NDArray[np.float64] | None:
-        """The whole time history of one node, or ``None`` if it has none."""
+        """The whole time history of one node (number or key), or ``None`` if it has none."""
         columns, found = key_columns([node_number], self.node_numbers)
         if not bool(found[0]):
             return None
@@ -208,7 +213,7 @@ def series(thermal_model: Any, case: str, attribute: str) -> ResultSeries | None
         attribute=attribute,
         label=label,
         unit=unit,
-        node_numbers=np.asarray(model.node_numbers, dtype=np.int64),
+        node_numbers=node_keys.columns(model),
         times=np.asarray(dense.times, dtype=np.float64),
         values=np.atleast_2d(np.asarray(dense.values, dtype=np.float64)),
     )
@@ -223,29 +228,20 @@ def _stored_model(thermal_model: Any, case: str) -> Any:
 
 
 def _live_series(thermal_model: Any, attribute: str, label: str, unit: str) -> ResultSeries | None:
-    """The current node state as a one-instant series.
-
-    Read node by node: the network stores its nodes in its own order and
-    exposes no bulk temperature array, so the loop is the public way to ask.
-    """
+    """The current node state as a one-instant series."""
     if thermal_model is None or attribute != LIVE_ATTRIBUTE:
         return None
-    nodes = thermal_model.tmm.nodes
-    count = int(nodes.num_nodes)
-    numbers = np.empty(count, dtype=np.int64)
-    values = np.empty(count, dtype=np.float64)
-    for index in range(count):
-        node_number = nodes.get_node_num_from_idx(index)
-        numbers[index] = -1 if node_number is None else int(node_number)
-        values[index] = np.nan if node_number is None else float(nodes.get_T(node_number))
+    # Every node in internal order, for the keys and for the values.
+    keys = np.asarray(node_keys.keys(thermal_model), dtype=np.int64)
+    values = thermal_model.tmm.nodes.get_values(pcc.tmm.NodeAttribute[LIVE_ATTRIBUTE])
     return ResultSeries(
         case=LIVE_CASE,
         attribute=attribute,
         label=label,
         unit=unit,
-        node_numbers=numbers,
+        node_numbers=keys,
         times=np.empty(0, dtype=np.float64),
-        values=values.reshape(1, count),
+        values=np.asarray(values, dtype=np.float64).reshape(1, keys.size),
     )
 
 

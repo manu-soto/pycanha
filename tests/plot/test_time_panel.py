@@ -16,7 +16,14 @@ from pycanha.plot.results import LIVE_CASE, RESULT_KEY
 from pycanha.plot.state import DEFAULT_COLOR_BY, PickerMode, Selection
 from pycanha.plot.window import ViewerWindow
 
-from .test_results import CASE_NODES, CASE_TIMES, add_case, add_nodes, two_panel_model
+from .test_results import (
+    CASE_NODES,
+    CASE_TIMES,
+    add_case,
+    add_nodes,
+    add_submodel_twins,
+    two_panel_model,
+)
 
 
 @pytest.fixture
@@ -311,3 +318,23 @@ def test_item_granularity_has_no_one_node_to_plot(
     # menu would be about.
     window.state.picker_mode = PickerMode.ITEM
     assert "Plot time history of node 100" not in dict(window.context_actions())
+
+
+# ── a model with submodels ────────────────────────────────────────────────
+def test_the_window_opens_on_a_model_with_submodels(solved: pc.ThermalModel, qtbot: object) -> None:
+    del qtbot
+    add_submodel_twins(solved)
+    viewer = ViewerWindow(solved.gmm, view=QWidget(), thermal_model=solved)
+    try:
+        viewer.state.color_by = RESULT_KEY
+        live = viewer.current_series()
+        assert live is not None
+        assert live.case == LIVE_CASE
+        select_case(viewer, "twins")
+        viewer.plot_time_history(100)
+        assert viewer.time_history is not None
+        assert viewer.time_history.curve_count() == 1
+        curve = viewer.time_history.axes.get_lines()[0]
+        np.testing.assert_array_equal(curve.get_ydata(), [300.0, 301.0, 302.0])
+    finally:
+        viewer.close()
