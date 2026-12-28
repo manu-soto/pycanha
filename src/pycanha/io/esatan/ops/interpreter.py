@@ -44,13 +44,13 @@ from .library_names import ESATAN_LIBRARY
 from .storage import ArrayElement, CName, Constant, FArray, Ref, Substring, Variable
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Collection, Sequence
 
     from ...diagnostics import DiagnosticCollector
     from .model import ModelView
     from .output import Output
 
-__all__ = ["Interpreter", "OpsStop"]
+__all__ = ["Interpreter", "OpsStop", "refuse_known_name", "submodel_designator"]
 
 #: Most passes of a WHILE or REPEAT loop ESATAN allows.
 LOOP_LIMIT = 99_000
@@ -92,7 +92,24 @@ def _literal(text: str, double: bool) -> Value:
     return real_literal(text)
 
 
-def _refuse_known_name(name: str) -> None:
+def submodel_designator(arg: ir.Expr | ir.Slice, where: str) -> CName:
+    """The submodel designator ``arg``, argument ``where`` of a routine.
+
+    ``CURRENT`` and ``ONLY`` are the model the block belongs to; a submodel
+    given by its name is refused by name.
+    """
+    if not isinstance(arg, ir.Name):
+        msg = f"{where} must be a submodel designator such as CURRENT"
+        raise OpsRuntimeError(msg, code="OPS_CALL")
+    if arg.name.upper() not in _CNAMES:
+        raise OpsUnsupportedError(
+            "submodel designator other than CURRENT",
+            f"{where} is {arg.name}; a routine runs here on the whole model (CURRENT)",
+        )
+    return CName(arg.name.upper())
+
+
+def refuse_known_name(name: str) -> None:
     """Refuse by name an ESATAN routine or Fortran intrinsic not implemented here."""
     key = name.upper()
     if key in ESATAN_LIBRARY:
@@ -142,6 +159,9 @@ class Interpreter:
     argument's type differs from the routine's parameter (see
     :mod:`.library`).  Warnings go to ``diagnostics``.  ``output`` is where
     the output routines write their reports and files (:mod:`.output`).
+    ``skip`` names the unsupported constructs (or codes) whose statements may
+    be left out; reaching any other raises.  Without it, the diagnostics
+    decide for all of them: a strict collector raises, another skips them.
     """
 
     def __init__(
@@ -154,6 +174,7 @@ class Interpreter:
         argument_mismatch: Literal["refuse", "convert"] = "refuse",
         loop_limit: int = LOOP_LIMIT,
         output: Output | None = None,
+        skip: Collection[str] | None = None,
     ) -> None:
         if diagnostics is None:
             diagnostics = EsatanCollector(operation="Run ESATAN operations blocks")
@@ -164,6 +185,7 @@ class Interpreter:
         self.argument_mismatch = argument_mismatch
         self.loop_limit = loop_limit
         self.output = output
+        self.skip = None if skip is None else frozenset(name.upper() for name in skip)
         self._labels: dict[int, tuple[tuple[ir.Stmt, ...], dict[int, int]]] = {}
         self._warned: set[tuple[str, str, int, str]] = set()
         self._handlers: dict[type, Callable[[Any, _Frame], None]] = {
@@ -194,9 +216,9 @@ class Interpreter:
         A construct this package does not run is reported to the diagnostics
         as unsupported, once per statement, and that statement is skipped; a
         refused specification (``COMMON``, ``DATA``...) skips the whole block.
-        A strict collector makes either raise :class:`~.errors.OpsUnsupportedError`
-        instead.  Errors in the block itself (an undefined variable, an unknown
-        node...) raise.
+        A strict collector, or a ``skip`` that does not name it, makes either
+        raise :class:`~.errors.OpsUnsupportedError` instead.  Errors in the
+        block itself (an undefined variable, an unknown node...) raise.
         """
         self._run_frame(block, _Frame(block))
 
@@ -229,14 +251,16 @@ class Interpreter:
         """``place`` passed for a parameter of type ``ftype``, as Fortran would.
 
         Another numeric type is refused by name, or converted with a warning
-        when ``argument_mismatch`` is ``"convert"``.
+        when ``argument_mismatch`` is ``"convert"``.  A constant zero is taken
+        as zero, with a note: ESATAN reads practically zero there too.
         """
         if place.ftype is ftype:
             return place
         if not (place.ftype.numeric and ftype.numeric):
             msg = f"{where} must be {ftype.value}, not {place.ftype.value}"
             raise OpsRuntimeError(msg, code="OPS_CALL")
-        if self.argument_mismatch == "refuse":
+        zero = isinstance(place, Constant) and place.value == 0
+        if self.argument_mismatch == "refuse" and not zero:
             hint = (
                 " (write a D exponent for a double-precision constant)"
                 if place.ftype is FType.REAL and ftype is FType.DOUBLE
@@ -252,7 +276,8 @@ class Interpreter:
         if token not in self._warned:
             self._warned.add(token)
             msg = f"{where}: {place.ftype.value} value converted to {ftype.value}"
-            self.diagnostics.warning("OPS_ARGUMENT_CONVERTED", msg, line=line)
+            report = self.diagnostics.info if zero else self.diagnostics.warning
+            report("OPS_ARGUMENT_CONVERTED", msg, line=line)
         return _Converted(place, ftype)
 
     def _run_frame(self, block: ir.Block, frame: _Frame) -> None:
@@ -297,8 +322,12 @@ class Interpreter:
             i += 1
 
     def _refuse(self, error: OpsUnsupportedError, frame: _Frame) -> None:
-        """Report a refused construct once, or raise it under a strict collector."""
-        if getattr(self.diagnostics, "strict", False):
+        """Report a refused construct once, or raise it: see ``skip`` in the class."""
+        if self.skip is None:
+            refused = getattr(self.diagnostics, "strict", False)
+        else:
+            refused = self.skip.isdisjoint((error.construct.upper(), error.code))
+        if refused:
             raise error
         token = (error.code, frame.source, error.line, error.construct)
         if token not in self._warned:
@@ -356,7 +385,7 @@ class Interpreter:
         program, as with a routine's argument, so it is refused the same way.
         """
         kind = type_of(value)
-        if kind is target.ftype or not (kind.numeric and target.ftype.numeric):
+        if kind is target.ftype or not (kind.numeric and target.ftype.numeric) or value == 0:
             return
         if self.argument_mismatch == "refuse":
             raise OpsUnsupportedError(
@@ -371,7 +400,7 @@ class Interpreter:
     def _call(self, stmt: ir.Call, frame: _Frame) -> None:
         routine = self.library.get(stmt.name)
         if routine is None:
-            _refuse_known_name(stmt.name)
+            refuse_known_name(stmt.name)
             msg = f"CALL {stmt.name}: no such routine in the library or the model"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_ROUTINE")
         self._invoke(routine, stmt.args, frame, stmt.line, as_function=False)
@@ -685,7 +714,7 @@ class Interpreter:
             found = self.model.lookup_applied(expr.name, self._values(expr, frame, line))
             if found is not None:
                 return found.get()
-        _refuse_known_name(expr.name)
+        refuse_known_name(expr.name)
         msg = f"{expr.name}(...) is not an array, a function or a model reference"
         raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
 
@@ -700,14 +729,7 @@ class Interpreter:
         *,
         as_function: bool,
     ) -> Value | None:
-        if routine.is_function != as_function:
-            kind = "a FUNCTION" if routine.is_function else "a SUBROUTINE"
-            raise OpsRuntimeError(f"{routine.name} is {kind}", code="OPS_CALL")
-        most = len(routine.params)
-        least = most - routine.optional
-        if not least <= len(args) <= most:
-            msg = f"{routine.name} takes {least} to {most} arguments, got {len(args)}"
-            raise OpsRuntimeError(msg, code="OPS_CALL")
+        routine.check_call(len(args), as_function=as_function)
         actuals = [
             self._argument(routine, i, arg, param, frame, line)
             for i, (arg, param) in enumerate(zip(args, routine.params, strict=False))
@@ -737,13 +759,10 @@ class Interpreter:
         line: int,
     ) -> Ref | FArray | CName:
         where = f"argument {index + 1} of {routine.name}"
+        if param is Param.CNAME:
+            return submodel_designator(arg, where)
         if isinstance(arg, ir.Slice):
             raise OpsRuntimeError(f"{where} cannot be a range", code="OPS_CALL")
-        if param is Param.CNAME:
-            if isinstance(arg, ir.Name) and arg.name.upper() in _CNAMES:
-                return CName(arg.name.upper())
-            msg = f"{where} must be a submodel designator such as CURRENT"
-            raise OpsRuntimeError(msg, code="OPS_CALL")
         place = self._argument_place(arg, frame, line)
         if param is Param.ARRAY or param is Param.ANY:
             if param is Param.ARRAY and not isinstance(place, FArray):

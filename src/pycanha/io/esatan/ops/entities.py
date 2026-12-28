@@ -363,6 +363,9 @@ class ThermalModelView:
     their values: ``TMIN12`` is entity ``TMIN`` of node 12.  A REAL or INTEGER
     value starts at zero, as in ESATAN-TMS; a CHARACTER one starts blank (not
     measured).
+
+    ``inactive`` names the inactive nodes of the deck (type ``X``), which the
+    model does not hold: a block using one is refused by name.
     """
 
     def __init__(
@@ -381,6 +384,7 @@ class ThermalModelView:
         conductor_parts: Mapping[tuple[str, int, int], Sequence[float | None]]
         | Mapping[tuple[str, int | str, int | str], Sequence[float | None]]
         | None = None,
+        inactive: Iterable[int | str] = (),
     ) -> None:
         self.tmm = model.tmm if hasattr(model, "tmm") else model
         self.name = name if name is not None else str(getattr(self.tmm, "name", ""))
@@ -414,6 +418,7 @@ class ThermalModelView:
             else None
         )
         self.types = {name.upper(): ftype for name, ftype in (types or {}).items()}
+        self._inactive = frozenset(self._key_of(node) for node in inactive)
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
         for node, deck in (deck_temperatures or {}).items():
             key = self._key_of(node)
@@ -467,6 +472,11 @@ class ThermalModelView:
     def node_numbers(self) -> list[int]:
         """Every node of the model by key, ascending: the node numbers when it has no submodels."""
         return list(self._numbers)
+
+    def submodel_names(self) -> dict[int, str]:
+        """The name of each submodel that holds nodes, by its id in a node's key."""
+        ids = {node_keys.submodel(key) for key in self._numbers} - {node_keys.ROOT}
+        return {submodel: self.tmm.submodel_name(submodel) for submodel in sorted(ids)}
 
     def node_label(self, number: int) -> str | None:
         """The deck's label of a node (``""`` if it has none); ``None`` without labels."""
@@ -591,6 +601,12 @@ class ThermalModelView:
             raise OpsUnsupportedError(
                 f"node entity {entity}", f"{entity}{number}: pycanha holds no {entity} of a node"
             )
+        if number in self._inactive:
+            raise OpsUnsupportedError(
+                "entity of an inactive node",
+                f"{self._entity_text(entity, number)}: the node is inactive in the deck, and "
+                "pycanha's model does not hold it",
+            )
         if not node_keys.is_node(self.tmm, number):
             raise OpsRuntimeError(
                 f"node {self._text(number)} does not exist", code="OPS_UNKNOWN_NODE"
@@ -702,6 +718,12 @@ class ThermalModelView:
         sequence = int(args[2]) if len(args) == 3 else 1
         pair = (min(first, second), max(first, second))
         text = f"{kind}({self._text(first)}, {self._text(second)})"
+        if not self._inactive.isdisjoint(pair):
+            raise OpsUnsupportedError(
+                "conductor of an inactive node",
+                f"{text}: a node of it is inactive in the deck, and pycanha's model leaves out "
+                "such nodes and their conductors",
+            )
         parts = self.conductor_parts.get((kind, *pair))
         if parts is not None and pair in self._pairs[kind]:
             if not 1 <= sequence <= len(parts):

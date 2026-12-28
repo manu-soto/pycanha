@@ -20,7 +20,8 @@ program would read memory that holds another type, and ESATAN's manual warns
 against it.  By default the interpreter refuses such a call by name; it can be
 told to convert the value instead (``argument_mismatch="convert"``), with a
 warning.  Converting gives the value the deck's author meant, not the one
-ESATAN computes, which reads the REAL as a double precision number.
+ESATAN computes, which reads the REAL as a double precision number: for
+``20.0``, practically zero.  So a constant zero is passed either way.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
+
+from .errors import OpsRuntimeError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -69,6 +72,17 @@ class Routine:
     def is_function(self) -> bool:
         """True for a FUNCTION, false for a SUBROUTINE."""
         return self.result is not None
+
+    def check_call(self, count: int, *, as_function: bool) -> None:
+        """Raise unless the routine may be called so: its kind, and ``count`` arguments."""
+        if self.is_function != as_function:
+            kind = "a FUNCTION" if self.is_function else "a SUBROUTINE"
+            raise OpsRuntimeError(f"{self.name} is {kind}", code="OPS_CALL")
+        most = len(self.params)
+        least = most - self.optional
+        if not least <= count <= most:
+            msg = f"{self.name} takes {least} to {most} arguments, got {count}"
+            raise OpsRuntimeError(msg, code="OPS_CALL")
 
 
 class Library:

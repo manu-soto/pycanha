@@ -179,4 +179,4 @@ def test_transient_solvers_are_refused_by_name() -> None:
     blocks = {"$EXECUTION": _parse_block(fixed_form("CALL SLFWBK"))}
     with pytest.raises(OpsUnsupportedError) as caught:
         OpsRun(tm, view, blocks, diagnostics=DiagnosticCollector(strict=True)).run()
-    assert caught.value.construct == "SLFWBK solution"
+    assert caught.value.construct == "SLFWBK"
