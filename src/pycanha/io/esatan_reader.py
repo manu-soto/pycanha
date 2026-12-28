@@ -972,13 +972,14 @@ class ESATANReader:
             return
         tmm = self._tmm
         ids = {label: tmm.add_submodel(name) for label, name in joined.core_names.items()}
-        entries = sorted(
-            (flat, pcc.tmm.node_key_make(number, ids[label]))
-            for label, number, flat in joined.placements
+        entries = np.array(
+            sorted(
+                (flat, pcc.tmm.node_key_make(number, ids[label]))
+                for label, number, flat in joined.placements
+            ),
+            dtype=np.int64,
         )
-        tmm.unflatten(
-            pcc.tmm.FlattenMapping([flat for flat, _ in entries], [key for _, key in entries])
-        )
+        tmm.unflatten(pcc.tmm.FlattenMapping(entries[:, 0].copy(), entries[:, 1].copy()))
         labels = joined.flat_labels
         self._node_labels = {_placed(n, labels): text for n, text in self._node_labels.items()}
         self._inactive_nodes = {
@@ -2283,8 +2284,10 @@ class ESATANReader:
         """Keep and translate an operations block; say that it is not applied."""
         self._block_texts[block] = text
         self._translated_blocks[block] = translate_block(block, text)
-        # A call of VFAC is applied when the view factors are read.
-        count = count_statements(text) - len(_VFAC_ALONE_RE.findall(text))
+        # A call of VFAC is applied when the view factors are read, and a TABS
+        # sets the scale of the temperatures or has a warning of its own.
+        applied = len(_VFAC_ALONE_RE.findall(text)) + len(_assignments("TABS", text))
+        count = count_statements(text) - applied
         if count > 0:
             # The model is built without these statements (loads, boundary
             # temperatures, case switches...), so its results can differ.

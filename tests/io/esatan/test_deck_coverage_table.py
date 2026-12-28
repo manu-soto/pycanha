@@ -307,7 +307,7 @@ EXAMPLES: dict[str, Example] = {
         ),
     ),
     "TABS assigned in an operations block": Example(
-        _TWO_NODES + "$EXECUTION\n      TABS = 0.0\n      CALL SOLVFM\n",
+        _TWO_NODES + "$EXECUTION\n      TABS = 0.0\n",
         probe=lambda tm, _r: _t(tm, 1) == pytest.approx(20.0),
     ),
     "unit designator on a literal, 72.5[K]": Example(
