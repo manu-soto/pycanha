@@ -4,7 +4,9 @@ One with two capacitive nodes and conductors only (step 50 s), one with an
 arithmetic node and a radiative conductor (step 100 s, the model of
 test_ops_run).  A capacitive node takes one point-implicit step from the start
 temperatures, the radiation written as a conductance at the start; a node
-without capacitance then balances its neighbours.
+without capacitance then balances its neighbours.  A larger network, with nodes
+without capacitance next to each other, is checked against the same sums taken
+conductor by conductor.
 """
 
 from __future__ import annotations
@@ -15,18 +17,21 @@ import pycanha_core as pcc
 import pytest
 
 from pycanha import ThermalModel
-from pycanha.io.esatan.ops import parse_block
+from pycanha.io.esatan.ops import forward, parse_block
 from pycanha.io.esatan.ops.forward import ForwardStep
 from pycanha.io.esatan.ops.library import Routine
 from pycanha.io.esatan.ops.routines import default_library
 from pycanha.io.esatan.ops.run import OpsRun
 from pycanha.io.esatan.ops.storage import Ref
+from pycanha.tmm import keys as node_keys
 
 from .blocks import fixed_form
 from .test_ops_run import CODATA_STEFAN, TABS, _model
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    import numpy as np
 
     from pycanha.io.esatan.ops.library import CallContext
     from pycanha.io.esatan.ops.storage import CName, FArray
@@ -82,6 +87,99 @@ def test_the_forward_step_with_radiation_and_an_arithmetic_node() -> None:
     numbers, temps = ForwardStep().predict(tm.tmm, 100.0, offset=TABS, stefan=CODATA_STEFAN)
     assert list(numbers) == [1, 2]
     assert temps - TABS == pytest.approx(RADIATIVE, abs=1e-12)
+
+
+def _mixed(size: int = 40) -> ThermalModel:
+    """Nodes 1 to ``size`` in a ring with chords, every third one without capacitance and some
+    of those next to each other, and a boundary node 99 that some of them radiate to."""
+    tm = ThermalModel("mixed")
+    for number in (*range(1, size + 1), 99):
+        node = pcc.tmm.Node(number)
+        arithmetic = number % 3 == 0 or number % 10 == 1
+        node.T = TABS + (4.0 if number == 99 else 7.3 * (number % 11))
+        node.C = 0.0 if arithmetic or number == 99 else 40.0 + number
+        node.qi = 0.25 * (number % 5)
+        if number == 99:
+            node.type = pcc.tmm.NodeType.BOUNDARY
+        tm.tmm.add_node(node)
+    for number in range(1, size + 1):
+        tm.tmm.add_conductive_coupling(number, number % size + 1, 0.1 + 0.01 * number)
+        if number + 7 <= size:
+            tm.tmm.add_radiative_coupling(number, number + 7, 0.002 * number)
+        if number % 4 == 0:
+            tm.tmm.add_radiative_coupling(number, 99, 0.03)
+    return tm
+
+
+def _by_conductor(tm: ThermalModel, step: float) -> dict[int, float]:
+    """The forward step of the module's docstring, one conductor at a time."""
+    nodes = tm.tmm.nodes
+    numbers = [int(n) for n in node_keys.keys(tm.tmm)]
+    start = {n: float(nodes.get_T(n)) for n in numbers}
+    ends: dict[int, list[tuple[int, float]]] = {n: [] for n in numbers}
+    for couplings, radiative in (
+        (tm.tmm.conductive_couplings, False),
+        (tm.tmm.radiative_couplings, True),
+    ):
+        for a, b, value in zip(*node_keys.coupling_keys(couplings), strict=True):
+            i, j, g = int(a), int(b), float(value)
+            if radiative:
+                g *= CODATA_STEFAN * (start[i] ** 2 + start[j] ** 2) * (start[i] + start[j])
+            ends[i].append((j, g))
+            ends[j].append((i, g))
+    stepped = dict(start)
+    moving = [n for n in numbers if nodes.get_type(n) != pcc.tmm.NodeType.BOUNDARY]
+    for with_capacity in (True, False):
+        for n in sorted(moving):
+            capacity = float(nodes.get_C(n)) / step
+            if (capacity > 0.0) != with_capacity:
+                continue
+            known = start if with_capacity else stepped
+            flow = sum(g * known[j] for j, g in ends[n]) + float(nodes.get_qi(n))
+            total = sum(g for _, g in ends[n])
+            stepped[n] = (capacity * start[n] + flow) / (capacity + total)
+    return {n: stepped[n] for n in moving}
+
+
+def test_nodes_without_capacitance_next_to_each_other() -> None:
+    tm = _mixed()
+    numbers, temps = ForwardStep().predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)
+    expected = _by_conductor(tm, 30.0)
+    assert dict(zip(numbers.tolist(), temps.tolist(), strict=True)) == pytest.approx(
+        expected, abs=1e-10
+    )
+
+
+def test_the_conductors_of_the_balanced_nodes_are_looked_up_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step does not go through the whole network again for the nodes without
+    capacitance: only a new set of them, or a new conductor, asks for it."""
+    groupings: list[int] = []
+    group = forward._Balances.of
+
+    def counted(nodes: np.ndarray, *args: object) -> object:
+        groupings.append(len(nodes))
+        return group(nodes, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(forward._Balances, "of", counted)
+    tm, step = _mixed(), ForwardStep()
+
+    def check() -> None:
+        numbers, temps = step.predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)
+        got = dict(zip(numbers.tolist(), temps.tolist(), strict=True))
+        assert got == pytest.approx(_by_conductor(tm, 30.0), abs=1e-10)
+
+    check()
+    tm.tmm.nodes.set_T(5, TABS + 90.0)
+    check()
+    assert len(groupings) == 1
+    tm.tmm.nodes.set_C(5, 0.0)  # as $VARIABLES1 may do
+    check()
+    assert groupings[1:] == [groupings[0] + 1]
+    tm.tmm.add_conductive_coupling(5, 20, 2.0)
+    check()
+    assert len(groupings) == 3
 
 
 def _first_iterates(forward_step: bool) -> list[tuple[int, float, float]]:

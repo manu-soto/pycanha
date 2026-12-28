@@ -19,7 +19,8 @@ the ``$VARIABLES1`` of the first iteration reads it and pycanha's
 Crank-Nicolson solver takes it as its first iterate; the step's start stays
 what the solver stored before.  The layout of the network (node order, which
 nodes move, the conductors' ends) is read again only when its structure
-changes.
+changes, and the conductors of each node without capacitance are looked up
+again only when the layout or the set of those nodes does.
 """
 
 from __future__ import annotations
@@ -54,6 +55,35 @@ class _Layout:
     radiative: tuple[NDArray[np.intp], NDArray[np.intp]]
 
 
+@dataclass(frozen=True)
+class _Balances:
+    """The conductors of the nodes without capacitance, grouped by node.
+
+    The group of ``nodes[n]`` is ``starts[n]:starts[n + 1]`` of ``conductors``
+    (positions in the network's list, the conductive ones first) and of
+    ``others`` (the node at the other end of each).
+    """
+
+    nodes: NDArray[np.intp]
+    starts: NDArray[np.intp]
+    conductors: NDArray[np.intp]
+    others: NDArray[np.intp]
+
+    @classmethod
+    def of(
+        cls, nodes: NDArray[np.intp], i: NDArray[np.intp], j: NDArray[np.intp], size: int
+    ) -> _Balances:
+        balanced = np.zeros(size, dtype=bool)
+        balanced[nodes] = True
+        from_i, from_j = np.flatnonzero(balanced[i]), np.flatnonzero(balanced[j])
+        owners = np.concatenate((i[from_i], j[from_j]))
+        order = np.argsort(owners, kind="stable")
+        starts = np.append(np.searchsorted(owners[order], nodes), len(owners))
+        conductors = np.concatenate((from_i, from_j))[order]
+        others = np.concatenate((j[from_i], i[from_j]))[order]
+        return cls(nodes, starts, conductors, others)
+
+
 def _values(nodes: Any, attribute: str, numbers: NDArray[np.int64]) -> NDArray[np.float64]:
     name = attribute if attribute in {"T", "C"} else attribute.lower()
     if numbers.size and int(numbers.max()) >= _FIRST_SUBMODEL_KEY:
@@ -72,6 +102,7 @@ class ForwardStep:
     def __init__(self) -> None:
         self._key: object = None
         self._layout: _Layout | None = None
+        self._balances: _Balances | None = None
 
     def _layout_of(self, tmm: Any) -> _Layout:
         versions = getattr(tmm, "structure_versions", None)
@@ -89,7 +120,16 @@ class ForwardStep:
             a, b, _ = node_keys.coupling_keys(couplings)
             ends.append((np.searchsorted(numbers, np.asarray(a)), np.searchsorted(numbers, b)))
         self._key, self._layout = key, _Layout(numbers, moving, ends[0], ends[1])
+        self._balances = None
         return self._layout
+
+    def _balances_of(
+        self, nodes: NDArray[np.intp], i: NDArray[np.intp], j: NDArray[np.intp], size: int
+    ) -> _Balances:
+        """The conductors of ``nodes``, kept until the layout or the nodes change."""
+        if self._balances is None or not np.array_equal(self._balances.nodes, nodes):
+            self._balances = _Balances.of(nodes, i, j, size)
+        return self._balances
 
     def predict(
         self, tmm: Any, step: float, *, offset: float, tabs: float = _TABS, stefan: float = _STEFAN
@@ -118,11 +158,15 @@ class ForwardStep:
         result = temps.copy()
         diffusive = layout.moving & (capacity > 0.0)
         result[diffusive] = ((capacity * temps + loads + weighted) / (capacity + total))[diffusive]
-        for k in np.flatnonzero(layout.moving & (capacity <= 0.0)):  # in node order
-            near = np.concatenate((j[i == k], i[j == k]))
-            weights = np.concatenate((g[i == k], g[j == k]))
-            if weights.sum() > 0.0:
-                result[k] = (loads[k] + float(weights @ result[near])) / weights.sum()
+        balances = self._balances_of(np.flatnonzero(layout.moving & (capacity <= 0.0)), i, j, size)
+        conductances = g[balances.conductors]
+        ends = zip(balances.starts[:-1], balances.starts[1:], strict=True)
+        for k, (start, end) in zip(balances.nodes, ends, strict=True):  # in node order
+            weights = conductances[start:end]
+            weight = weights.sum()
+            if weight > 0.0:
+                near = result[balances.others[start:end]]
+                result[k] = (loads[k] + float(weights @ near)) / weight
         return numbers[layout.moving], result[layout.moving]
 
     def apply(self, model: Any, view: ThermalModelView, step: float) -> None:
