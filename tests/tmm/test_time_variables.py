@@ -51,6 +51,21 @@ def test_temperature_variable_evaluates() -> None:
     assert variable.lookup_table.size == 3
 
 
+def test_a_formula_calls_a_temperature_variable() -> None:
+    tmm = pc.tmm.ThermalMathematicalModel("temp")
+    tmm.add_node(1)
+    tmm.add_node(2)
+    tmm.nodes.set_T(1, 340.0)
+    tmm.nodes.set_T(2, 360.0)
+    tmm.add_conductive_coupling(1, 2, 0.0)
+
+    tmm.add_temperature_variable("kappa", [200.0, 300.0, 400.0], [2.0, 3.0, 4.0])
+    tmm.formulas.add_formula("GL(1,2)", "0.1 * kappa((T1 + T2) / 2)")
+    tmm.formulas.apply_formulas()
+
+    assert tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(0.35)
+
+
 def test_time_and_variable_sync_before_formulas() -> None:
     tmm = pc.tmm.ThermalMathematicalModel("variable-model")
     tmm.add_node(1)

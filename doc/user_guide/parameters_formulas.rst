@@ -20,13 +20,15 @@ Concepts
    value.
 
 **Formula**
-   A rule that writes into an entity when ``apply_formulas()`` is called.
+   A rule that writes into an entity.
 
-.. important::
+A solver applies the formulas before every linear solve, so a solve always
+uses the current parameters. Call ``tmm.formulas.apply_formulas()`` to see the
+effect of a parameter change on the model without solving, and set
+``tmm.formulas.active`` to ``False`` to solve without them.
 
-   Formulas are not applied automatically. Call
-   ``tmm.formulas.apply_formulas()`` to propagate a parameter change into the
-   model before solving.
+Formulas run in the order they were added, so one may read what an earlier
+one wrote. ``move_formula`` and ``move_formula_to_end`` change the order.
 
 Creating entities
 -----------------
@@ -76,7 +78,6 @@ Sweeping a parameter
 
    for k in k_values:
        tmm.parameters.set_parameter("k", k)
-       tmm.formulas.apply_formulas()
        solver.solve()
        temperatures.append(tmm.nodes.get_T(1))
 
@@ -85,15 +86,44 @@ Sweeping a parameter
 Fixed values
 ------------
 
-:class:`~pycanha.parameters.ValueFormula` keeps a value inside the formula
-object instead of taking it from a parameter. Use it to hold an entity at a
-constant that is changed from code:
+A formula may be a number. It holds the entity at that value:
 
 .. code-block:: python
 
-   from pycanha.parameters import ValueFormula
+   tmm.formulas.add_formula("QI1", 42.0)
 
-   vf = ValueFormula(tmm.entity("QI1"))
-   vf.set_value(42.0)
-   tmm.formulas.add_formula(vf)
-   tmm.formulas.apply_formulas()
+Values that change with time or temperature
+-------------------------------------------
+
+A table of the parameters gives a value against another one.
+``add_time_variable`` adds a table evaluated at the model time, which formulas
+read by its name, and ``add_temperature_variable`` one that formulas call at a
+temperature:
+
+.. code-block:: python
+
+   tmm.add_time_variable("load", [0.0, 600.0, 1200.0], [0.0, 5.0, 0.0])
+   tmm.formulas.add_formula("QI1", "2 * load")
+
+   tmm.add_temperature_variable("kappa", [200.0, 300.0], [150.0, 170.0])
+   tmm.formulas.add_formula("GL(1,2)", "0.01 * kappa((T1 + T2) / 2)")
+
+``tmm.parameters`` holds the tables: ``table(name)`` returns a copy of one,
+``set_table_values`` overwrites its values and ``remove_table`` removes it.
+
+Formulas in Python
+------------------
+
+``add_general_formula`` adds a formula written as a Python function. It receives
+the model and returns the value of the entity, also during a solve:
+
+.. code-block:: python
+
+   def heater(tm):
+       return 10.0 if tm.tmm.nodes.get_T(1) < 273.15 else 0.0
+
+   tmm.formulas.add_general_formula("QI1", update=heater, name="heater")
+
+It runs at its place in the order of the formulas, like the rest. Prefer an
+expression where one is enough: a Python function is slower and has no
+derivatives.

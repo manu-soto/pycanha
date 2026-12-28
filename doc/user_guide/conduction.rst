@@ -19,8 +19,9 @@ active faces imply.
 On a TMM that already holds nodes or conductive couplings the build runs again
 over them: it writes the values it generates and keeps the ones the user or a
 file set. It refuses if the user or a file made a node that it makes too.
-``report.existing`` tells what happened. Radiative couplings between nodes that
-stay, parameters and thermal data are left untouched.
+``report.existing`` tells what happened, and ``TmmBuildOptions.existing``
+(:class:`pycanha.tmm.ExistingDataOptions`) changes it. Radiative couplings between
+nodes that stay, parameters and thermal data are left untouched.
 
 What it generates
 -----------------

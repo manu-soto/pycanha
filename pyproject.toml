@@ -205,13 +205,6 @@ ignore_missing_imports = true
 
 [tool.pyright]
 include = ["src", "tests"]
-# Test files that still have pre-existing type errors. This list is a ratchet:
-# every test file not named here is checked, so new breakage cannot land.
-# Remove entries as they are fixed; do not add new ones.
-exclude = [
-    # Needs the same accessor-narrowing on ThermalMathematicalModel.formulas.
-    "tests/tmm/test_thermal_model.py",
-]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"
 reportMissingImports = "error"
