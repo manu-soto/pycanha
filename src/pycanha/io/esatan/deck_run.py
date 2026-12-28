@@ -1,0 +1,550 @@
+"""From an ESATAN analysis file (``.d``) to its results, in one call.
+
+:func:`run` reads the file, runs its operations blocks around pycanha's
+solvers as ESATAN does, and saves what the deck solves::
+
+    from pycanha.io.esatan import run
+
+    result = run("heater_plate.d")
+    result.solutions["transient"].T.values  # kelvin, a row per output time
+
+Everything the deck asks for that pycanha does not do is looked for before
+anything is solved.  If there is any, nothing is solved: the
+:class:`DeckNotSupportedError` lists all of it, with the names to pass as
+``allow`` to go on without those statements.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+import pycanha_core as pcc
+
+from pycanha import ThermalModel, log
+from pycanha.tmm import keys as node_keys
+
+from ..diagnostics import Severity
+from ..esatan_reader import ESATANReader
+from ..results import save_results
+from .attributes import ESATAN_NODE_ATTRS
+from .errors import EsatanParseError
+from .lang.diagnostics import DiagnosticCollector
+from .ops import (
+    Interpreter,
+    Library,
+    OpsError,
+    OpsRun,
+    OpsStop,
+    OpsUnsupportedError,
+    Output,
+    Param,
+    Routine,
+    ThermalModelView,
+    default_library,
+    ir,
+    logical_lines,
+    parse_block,
+)
+from .ops.entities import CONTROL_DEFAULTS
+from .ops.ftypes import FType
+from .ops.preflight import check
+from .ops.storage import FArray
+from .ops.subroutines import UserRoutine, define, parse_subroutines
+from .statement_translator import code_lines
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Iterable, Sequence
+
+    from .arrays import DeckArray
+    from .ops.ftypes import Value
+
+__all__ = ["DeckNotSupportedError", "DeckProblem", "DeckRun", "run"]
+
+#: The blocks ESATAN runs, in the order they first run.
+_BLOCKS = ("$INITIAL", "$EXECUTION", "$VARIABLES1", "$VARIABLES2", "$OUTPUTS")
+_ARRAY_TYPES = {"REAL": FType.DOUBLE, "INTEGER": FType.INTEGER, "CHARACTER": FType.CHARACTER}
+#: The control constants the run or a library routine reads.
+_CONTROLS_USED = frozenset(
+    {
+        *("ARITH", "DAMPT", "DTIMEI", "DTMAX", "DTMIN", "DTPMAX", "DTROCA", "FORMAT", "METHOD"),
+        *("NLOOP", "OUTIME", "OUTINT", "PABS", "RELXCA", "STEFAN", "TABS", "TIMEND", "TIMEO"),
+    }
+)
+#: ESATAN's name of each kind of solution (``SOLVER``) and ours.
+_KINDS = {"SSTH": "steady", "TRTH": "transient"}
+#: The codes of a literal of another type than the routine takes.
+_MISMATCHES = frozenset({"DECK_UNSUPPORTED_ARGUMENT", "OPS_UNSUPPORTED_ARGUMENT"})
+_NO_EVENTS = "$EVENTS: pycanha runs no event-based solution"
+#: How many places the error shows for one problem.
+_MOST_PLACES = 5
+
+
+@dataclass(frozen=True)
+class DeckProblem:
+    """Something in a deck that :func:`run` does not solve with.
+
+    ``allow`` is the name that makes :func:`run` go on without it, ``None``
+    for a mistake of the deck, which has to be corrected.  ``where`` is the
+    block and the line in it, counted from the block's keyword.
+    """
+
+    message: str
+    allow: str | None = None
+    where: str = ""
+    statement: str = ""
+
+
+class DeckNotSupportedError(EsatanParseError):
+    """A deck holds what pycanha cannot run; ``problems`` lists all of it."""
+
+    def __init__(self, deck: Path, problems: Sequence[DeckProblem]) -> None:
+        self.problems = tuple(problems)
+        super().__init__(_problems_text(deck, self.problems))
+
+
+@dataclass(frozen=True)
+class DeckRun:
+    """What :func:`run` solved and where it is.
+
+    ``solutions`` holds one pycanha ``DataModel`` per solution of the deck, in
+    the order they were solved: ``"steady"``, ``"transient"``, and
+    ``"transient_2"`` for a second one that starts its time again.  Each has a
+    row per output time, temperatures in kelvin.  They are also in ``model``
+    (``model.tmm.thermal_data.models``), which is left as the run ended.
+    """
+
+    model: ThermalModel
+    solutions: dict[str, pcc.tmm.DataModel]
+    diagnostics: DiagnosticCollector
+    directory: Path
+    results_file: Path
+    csv_files: tuple[Path, ...]
+
+    def __repr__(self) -> str:
+        lines = [self.diagnostics.headline()]
+        lines += [f"  {name}: {_times_text(data)}" for name, data in self.solutions.items()]
+        lines.append(f"  results in {self.directory}")
+        return "\n".join(lines)
+
+
+def _times_text(solution: pcc.tmm.DataModel) -> str:
+    saved = [getattr(solution, attribute.name) for attribute in solution.populated_attributes]
+    if not saved:
+        return "no entity saved"
+    times = saved[0].times
+    if len(times) == 1:
+        return f"1 output time, {times[0]:g} s"
+    return f"{len(times)} output times, {times[0]:g} to {times[-1]:g} s"
+
+
+def run(
+    deck: str | Path,
+    directory: str | Path | None = None,
+    *,
+    allow: Collection[str] = (),
+    entities: Sequence[str] = ("T", "QS", "QA", "QE", "QI", "QR"),
+    csv: Sequence[str] = ("T",),
+    iteration: Literal["direct", "esatan"] = "direct",
+    argument_mismatch: Literal["refuse", "convert"] = "refuse",
+    temperature_units: Literal["auto", "C", "K"] | float = "auto",
+    relocate_includes: bool = False,
+) -> DeckRun:
+    """Solve an ESATAN analysis file and save its results.
+
+    The deck decides what is solved: its ``$EXECUTION`` block runs as in
+    ESATAN-TMS, with ``SOLVFM`` on pycanha's steady solver and ``SLCRNC`` on
+    its Crank-Nicolson, and ``$VARIABLES1``, ``$VARIABLES2`` and ``$OUTPUTS``
+    run when ESATAN runs them.
+
+    Parameters
+    ----------
+    deck
+        The analysis file.
+    directory
+        The folder for the results, created if needed; by default
+        ``<deck>_pycanha`` beside the deck.  It receives
+
+        * ``<deck>.h5``: every solution and the final temperatures, in kelvin
+          (:func:`pycanha.io.load_results` reads it);
+        * ``<deck>_<solution>_T.csv``: a row per output time and a column per
+          node, temperatures in the deck's own scale, as ESATAN prints them;
+        * ``<deck>_diagnostics.txt``: every note and warning of the run;
+        * the files the deck itself writes (``PRNCSV``, ``DMPTMD``,
+          ``SAVET``), under the names the deck gives them, and its reports in
+          ``<deck>_listing.out``.
+
+        Files of these names are replaced.  ``FETCHT`` looks for its file here
+        first and then beside the deck.
+    allow
+        Unsupported constructs to go on without, by the names
+        :class:`DeckNotSupportedError` gives.  Their statements are left out,
+        each with a diagnostic when the run reaches it.
+    entities
+        The nodal entities saved at every output time, by ESATAN name.
+    csv
+        Those of ``entities`` also written as CSV files.
+    iteration
+        ``"direct"`` solves each time step to convergence; ``"esatan"``
+        iterates it node by node as ESATAN does, to the deck's ``RELXCA``.
+    argument_mismatch
+        What to do with a literal of another type than the routine it is
+        passed to takes, such as ``20.0`` where it takes ``20.0D0``.
+        ESATAN-TMS reads its memory as the other type, which for ``20.0`` is
+        practically zero.  ``"refuse"`` lists them with the deck's mistakes;
+        ``"convert"`` takes the value as written, with a warning.
+    temperature_units, relocate_includes
+        As in :meth:`pycanha.io.ESATANReader.parse_analysis_file`.
+
+    Raises
+    ------
+    DeckNotSupportedError
+        Before solving, when the deck asks for something pycanha does not do,
+        or has a mistake that shows without running it.
+    OpsError
+        When a statement fails as it runs.  What was solved until then is
+        saved first, as it is after any other error.
+    """
+    deck = Path(deck)
+    saved, tables = _entity_names(entities), _entity_names(csv)
+    if not set(tables) <= set(saved):
+        msg = f"csv {tables} must be among the entities saved, {saved}"
+        raise ValueError(msg)
+    diagnostics = DiagnosticCollector(source=deck.name, operation="Run ESATAN analysis file")
+    model = ThermalModel(deck.stem)
+    reader = ESATANReader(model, operations="keep", argument_mismatch=argument_mismatch)
+    reader.parse_analysis_file(
+        deck, temperature_units=temperature_units, relocate_includes=relocate_includes
+    )
+    for item in reader.diagnostics:
+        diagnostics.add(item.severity, item.code, item.message, line=item.line)
+    _report_unused_controls(reader, diagnostics)
+
+    program = _Program.read(deck, reader)
+    view = _view(model, reader)
+    allowed = {name.upper() for name in allow}
+    folder = Path(directory) if directory is not None else deck.with_name(f"{deck.stem}_pycanha")
+    listing = folder / f"{deck.stem}_listing.out"
+    output = Output(folder, listing_name=listing.name, read_from=deck.parent)
+    recorder = _Recorder(view, saved)
+    operations = OpsRun(
+        model,
+        view,
+        program.blocks,
+        library=_library(),
+        diagnostics=diagnostics,
+        genmor=_genmor(model),
+        iteration=iteration,
+        output=output,
+        argument_mismatch=argument_mismatch,
+        skip=allowed,
+        on_outputs=recorder.record,
+    )
+    define(operations.interpreter, program.routines)
+    found = _reading_problems(reader) + program.problems(operations.interpreter, view)
+    problems = [p for p in found if p.allow is None or p.allow.upper() not in allowed]
+    if problems:
+        raise DeckNotSupportedError(deck, problems)
+    if program.events:
+        diagnostics.unsupported("DECK_EVENTS", f"{_NO_EVENTS}; the block is left out")
+
+    folder.mkdir(parents=True, exist_ok=True)
+    listing.unlink(missing_ok=True)  # An Output adds to the one it finds.
+    try:
+        operations.run()
+    except OpsStop as stop:
+        diagnostics.info("DECK_STOP", f"the deck ended the run: {stop}", line=stop.line)
+    except (Exception, KeyboardInterrupt) as error:
+        diagnostics.error("DECK_RUN_FAILED", f"{type(error).__name__}: {error}")
+        if isinstance(error, OpsUnsupportedError):
+            error.add_note(f"To run the deck without it: allow=({error.construct!r},)")
+        output.close()
+        _save(deck, folder, model, recorder, tables, diagnostics)
+        error.add_note(f"What was solved until then is saved in {folder}")
+        raise
+    output.close()
+    if not recorder.solutions:
+        diagnostics.warning("DECK_NOTHING_SOLVED", "the deck reached no output of a solution")
+    return _save(deck, folder, model, recorder, tables, diagnostics)
+
+
+# -- reading the deck --------------------------------------------------------------
+
+
+@dataclass
+class _Program:
+    """The operations blocks of a deck, parsed, and what is wrong with their text."""
+
+    blocks: dict[str, ir.Block] = field(default_factory=dict)
+    routines: list[UserRoutine] = field(default_factory=list)
+    errors: list[OpsError] = field(default_factory=list)
+    #: The statements of each block by line, to show where a problem is.
+    statements: dict[tuple[str, int], str] = field(default_factory=dict)
+    events: list[str] = field(default_factory=list)
+
+    @classmethod
+    def read(cls, deck: Path, reader: ESATANReader) -> _Program:
+        program = cls()
+        texts = reader.block_texts
+        program.events = code_lines(texts.get("$EVENTS", ""))
+        for name in (*_BLOCKS, "$SUBROUTINES"):
+            text = texts.get(name, "")
+            if not text.strip():
+                continue
+            source = f"{deck.name} {name}"
+            try:
+                for line in logical_lines(text, source=source):
+                    program.statements[source, line.line] = line.text
+                if name == "$SUBROUTINES":
+                    program.routines = parse_subroutines(text, source=source)
+                else:
+                    program.blocks[name] = parse_block(text, name=name, source=source)
+            except OpsError as error:
+                program.errors.append(error)
+        return program
+
+    def problems(self, interpreter: Interpreter, view: ThermalModelView) -> list[DeckProblem]:
+        """What the blocks ask for that ``interpreter`` cannot run on ``view``.
+
+        A block that cannot be parsed has no statements to leave out: nothing
+        allows its error.
+        """
+        found = []
+        if self.events:
+            found.append(DeckProblem(_NO_EVENTS, "$EVENTS", "$EVENTS", self.events[0]))
+        found += [self._problem(error, None) for error in self.errors]
+        for error in check(interpreter, view, self.blocks.values(), self.routines):
+            allow = error.construct if isinstance(error, OpsUnsupportedError) else None
+            found.append(self._problem(error, None if error.code in _MISMATCHES else allow))
+        return found
+
+    def _problem(self, error: OpsError, allow: str | None) -> DeckProblem:
+        block = error.source.rpartition(" ")[2]
+        where = f"{block} line {error.line}" if error.line else "$CONTROL"
+        statement = self.statements.get((error.source, error.line), "")
+        return DeckProblem(error.message, allow, where, statement)
+
+
+def _reading_problems(reader: ESATANReader) -> list[DeckProblem]:
+    """What the reader could not read, each allowed by its diagnostic's code."""
+    return [
+        DeckProblem(
+            item.message,
+            None if item.code in _MISMATCHES else item.code,
+            f"line {item.line}" if item.line else "data blocks",
+        )
+        for item in reader.diagnostics
+        if item.severity in (Severity.UNSUPPORTED, Severity.ERROR)
+    ]
+
+
+def _problems_text(deck: Path, problems: Sequence[DeckProblem]) -> str:
+    """The message of :class:`DeckNotSupportedError`: each problem once, with its places."""
+    places: dict[tuple[str | None, str], list[str]] = {}
+    for problem in problems:
+        place = f"{problem.where}: {problem.statement}" if problem.statement else problem.where
+        places.setdefault((problem.allow, problem.message), []).append(place)
+    lines = [f"{deck.name} was not solved: pycanha cannot run all it asks for."]
+    allowed = list(dict.fromkeys(allow for allow, _ in places if allow is not None))
+    for title, wanted in (
+        ("What pycanha does not do yet:", True),
+        ("What has to be corrected in the deck:", False),
+    ):
+        chosen = {key: found for key, found in places.items() if (key[0] is not None) is wanted}
+        if chosen:
+            lines += ["", title]
+        for (allow, message), found in chosen.items():
+            lines.append(f"  {message}" if allow is None else f"  [{allow}] {message}")
+            lines += [f"      {place}" for place in found[:_MOST_PLACES]]
+            if len(found) > _MOST_PLACES:
+                lines.append(f"      and {len(found) - _MOST_PLACES} more")
+    if allowed:
+        lines += [
+            "",
+            "If the results can do without those statements, leave them out with",
+            f"  allow={tuple(allowed)!r}",
+        ]
+    return "\n".join(lines)
+
+
+def _report_unused_controls(reader: ESATANReader, diagnostics: DiagnosticCollector) -> None:
+    unused = [
+        name
+        for name, value in _controls(reader).items()
+        if name not in _CONTROLS_USED and value != CONTROL_DEFAULTS.get(name)
+    ]
+    if unused:
+        diagnostics.warning(
+            "DECK_CONTROL_NOT_USED",
+            f"$CONTROL {', '.join(sorted(unused))}: pycanha's solution does not use them",
+        )
+
+
+# -- the model as its blocks see it --------------------------------------------------
+
+
+def _view(model: ThermalModel, reader: ESATANReader) -> ThermalModelView:
+    return ThermalModelView(
+        model,
+        arrays={name: _array(array) for name, array in reader.array_definitions.items()},
+        control={**_controls(reader), "TABS": reader.tabs},
+        temperature_offset=reader.tabs,
+        conductor_parts=reader.conductor_parts,
+        labels=reader.node_labels,
+        deck_temperatures=reader.written_temperatures,
+        types=dict.fromkeys(reader.untyped_integers, FType.INTEGER),
+        inactive=reader.inactive_nodes,
+    )
+
+
+def _controls(reader: ESATANReader) -> dict[str, Value]:
+    """The deck's control constants; a character one without its quotes."""
+    return {
+        name.upper(): value.strip("'\"") if isinstance(value, str) else value
+        for name, value in reader.control_constants.items()
+    }
+
+
+def _array(array: DeckArray) -> FArray:
+    """An array of ``$ARRAYS``; the elements the deck gives no value are undefined."""
+    dims = array.dims if len(array.dims) > 1 else (array.length,)
+    found = FArray(array.name, _ARRAY_TYPES[array.type], [(1, dim) for dim in dims])
+    for i, value in enumerate(array.values[: found.size]):
+        found.store(i, value)
+    return found
+
+
+def _library() -> Library:
+    """ESATAN's routines, with VFAC, which the reader applied to the view factors."""
+    library = default_library()
+    library.register(
+        Routine("VFAC", (Param.CNAME,), lambda _context, _args: None, optional=1),
+        replace=True,
+    )
+    return library
+
+
+def _genmor(model: ThermalModel) -> Callable[[], None]:
+    """GENMOR: the formulas of the data blocks, evaluated now."""
+
+    def apply() -> None:
+        formulas = model.tmm.formulas
+        if len(formulas.formulas):
+            formulas.apply_formulas()
+
+    return apply
+
+
+# -- the results -----------------------------------------------------------------------
+
+
+def _entity_names(entities: Iterable[str]) -> list[str]:
+    names = list(dict.fromkeys(entity.upper() for entity in entities))
+    unknown = [name for name in names if name not in ESATAN_NODE_ATTRS]
+    if unknown:
+        msg = f"unknown nodal entities {unknown}; there are {sorted(ESATAN_NODE_ATTRS)}"
+        raise ValueError(msg)
+    return names
+
+
+@dataclass
+class _Solution:
+    """The output times of one solution and the values of every node at each."""
+
+    kind: str
+    times: list[float]
+    values: dict[str, list[np.ndarray]]
+
+
+class _Recorder:
+    """Keeps the nodes' values at every output time, one solution after another."""
+
+    def __init__(self, view: ThermalModelView, entities: Sequence[str]) -> None:
+        self.view = view
+        self.nodes = np.array(view.node_numbers(), dtype=np.int64)
+        self.attributes = {entity: ESATAN_NODE_ATTRS[entity].upper() for entity in entities}
+        self.solutions: dict[str, _Solution] = {}
+
+    def record(self) -> None:
+        """The nodes as they are now, in the solution under way.
+
+        Another solution starts when the kind changes or the time goes back;
+        transients that follow one another (the orbits of a cycle) are one.
+        """
+        control = self.view.control
+        kind = _KINDS[str(control["SOLVER"]).strip()]
+        time = float(control.get("TIMEN", 0.0))
+        solution = next(reversed(self.solutions.values()), None)
+        if solution is None or solution.kind != kind or time < solution.times[-1]:
+            solution = _Solution(kind, [], {entity: [] for entity in self.attributes})
+            count = 1 + Counter(s.kind for s in self.solutions.values())[kind]
+            self.solutions[kind if count == 1 else f"{kind}_{count}"] = solution
+        solution.times.append(time)
+        for entity, attribute in self.attributes.items():
+            which = pcc.tmm.NodeAttribute.__members__[attribute]
+            values = node_keys.get_values(self.view.tmm, which, self.nodes)
+            solution.values[entity].append(values)
+
+    def data_model(self, solution: _Solution) -> Any:
+        """A solution as pycanha's own solvers leave theirs."""
+        tmm = self.view.tmm
+        numbers, submodels = node_keys.split_arrays(self.nodes)
+        names = [""] * (int(submodels.max(initial=0)) + 1)
+        for submodel in np.unique(submodels).tolist():
+            names[submodel] = tmm.submodel_name(submodel)
+        data: Any = pcc.tmm.DataModel(numbers.tolist(), submodels.tolist(), names)
+        data.stefan_boltzmann = tmm.stefan_boltzmann
+        for entity, attribute in self.attributes.items():
+            series = getattr(data, attribute)
+            series.resize(len(solution.times), len(self.nodes))
+            series.times[:] = solution.times
+            series.values[:] = solution.values[entity]
+        return data
+
+
+def _save(
+    deck: Path,
+    folder: Path,
+    model: ThermalModel,
+    recorder: _Recorder,
+    tables: Sequence[str],
+    diagnostics: DiagnosticCollector,
+) -> DeckRun:
+    """Write everything recorded so far, and the diagnostics."""
+    store = model.tmm.thermal_data.models
+    solutions = {}
+    csv_files = []
+    for name, solution in recorder.solutions.items():
+        solutions[name] = store.add_model(name, recorder.data_model(solution))
+        for entity in tables:
+            path = folder / f"{deck.stem}_{name}_{entity}.csv"
+            _write_csv(path, entity, solution, recorder)
+            csv_files.append(path)
+    results = folder / f"{deck.stem}.h5"
+    save_results(model, results, models=list(solutions))
+    report = folder / f"{deck.stem}_diagnostics.txt"
+    report.write_text(diagnostics.render(), encoding="utf-8")
+    clean = diagnostics.worst_severity() is Severity.INFO
+    level = log.LogLevel.INFO if clean else log.LogLevel.WARN
+    log.log(level, f"{diagnostics.headline()}; results and diagnostics: {folder}")
+    return DeckRun(model, solutions, diagnostics, folder, results, tuple(csv_files))
+
+
+def _write_csv(path: Path, entity: str, solution: _Solution, recorder: _Recorder) -> None:
+    """One entity of one solution: ``TIME,T1,T2...``, temperatures in the deck's scale."""
+    values = np.array(solution.values[entity])
+    if entity == "T":
+        values = values - recorder.view.temperature_offset
+    labels = [node_keys.label(recorder.view.tmm, key) for key in recorder.nodes.tolist()]
+    columns = [f"{entity}:{label}" if ":" in label else f"{entity}{label}" for label in labels]
+    np.savetxt(
+        path,
+        np.column_stack([solution.times, values]),
+        fmt="%.10g",
+        delimiter=",",
+        header=",".join(["TIME", *columns]),
+        comments="",
+    )

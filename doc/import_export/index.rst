@@ -30,7 +30,7 @@ to HDF5 and read back by :meth:`~pycanha.ThermalModel.save_results` and
      - yes
      - no
      - Analysis source
-     - :doc:`esatan_results`
+     - :doc:`esatan_results`; :doc:`esatan_run` solves it
    * - STEP-TAS ``.stp``
      - yes
      - yes
@@ -148,5 +148,6 @@ code works for both. See :doc:`/user_guide/conduction`.
 
    esatan_geometry
    esatan_results
+   esatan_run
    steptas_geometry
    results_hdf5
