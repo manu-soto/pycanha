@@ -5,28 +5,40 @@ hours into a solution, and stops at the first one.  :func:`check` goes
 through every block, and every routine of ``$SUBROUTINES`` they can call,
 and returns all of them at once, with the errors that need no values to be
 seen: a node or a conductor that does not exist, a routine nobody defines, a
-call with the wrong number of arguments.
+call with the wrong number of arguments, a literal index out of its array.
 
 It asks the same places the interpreter asks -- the model view, the library,
 the solvers' own refusals -- so a construct is named the same way here and
 there.  A statement is checked whether or not the run would reach it.  What
 depends on values is left to the run: a conductor between nodes given by
-variables, an argument's type, a control constant given by an expression.
+variables, the type of an argument or a DO bound that is not a literal, a
+control constant a block assigns.
 """
 
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import ir
 from .errors import OpsError, OpsRuntimeError, OpsUnsupportedError
 from .fortran_intrinsics import INTRINSICS
-from .ftypes import FType
-from .interpreter import refuse_known_name, submodel_designator
+from .ftypes import FType, implicit_type
+from .interpreter import (
+    refuse_known_name,
+    refused_in_submodel,
+    submodel_designator,
+)
 from .library import Param
-from .run import TRANSIENT_SOLVERS_REFUSED, refused_control, refused_solver
+from .run import (
+    TIME_CONTROLS,
+    TRANSIENT_SOLVERS_REFUSED,
+    damping,
+    refused_control,
+    refused_solver,
+    time_step,
+)
 from .storage import Constant, FArray
 
 if TYPE_CHECKING:
@@ -37,7 +49,7 @@ if TYPE_CHECKING:
     from .interpreter import Interpreter
     from .subroutines import UserRoutine
 
-__all__ = ["check"]
+__all__ = ["changed_names", "check"]
 
 #: Conductor kinds a model never holds, whatever nodes they join.
 _NEVER_HELD = frozenset({"GF", "GV", "GP", "M"})
@@ -62,6 +74,47 @@ def check(
     return preflight.run(list(blocks))
 
 
+def changed_names(
+    blocks: Iterable[ir.Block], routines: Sequence[UserRoutine] = ()
+) -> list[tuple[ir.Block, ir.Stmt, str]]:
+    """Every name of the model that ``blocks`` and ``routines`` give a value, upper case.
+
+    A statement does by assigning it, or by passing it to a routine that
+    assigns its dummy argument.  The names a block declares are not the model's.
+    """
+    params = {routine.name.upper(): routine.params for routine in routines}
+    assigned: dict[str, set[int]] = {name: set() for name in params}
+
+    def names(stmt: ir.Stmt) -> Iterator[str]:
+        if isinstance(stmt, ir.Assign):
+            yield stmt.target.name.upper()
+        calls: list[ir.Apply | ir.Call] = [stmt] if isinstance(stmt, ir.Call) else []
+        calls += [expr for expr in _expressions(stmt) if isinstance(expr, ir.Apply)]
+        for call in calls:
+            for i in assigned.get(call.name.upper(), ()):
+                if i < len(call.args) and isinstance(arg := call.args[i], ir.Name | ir.Apply):
+                    yield arg.name.upper()
+
+    grows = True
+    while grows:  # A routine may pass its dummy on to another one.
+        grows = False
+        for routine in routines:
+            set_here = {name for stmt in routine.body.statements() for name in names(stmt)}
+            found = {i for i, dummy in enumerate(routine.params) if dummy.upper() in set_here}
+            known = assigned[routine.name.upper()]
+            grows = grows or not found <= known
+            known |= found
+    bodies = [(block, frozenset[str]()) for block in blocks]
+    bodies += [(r.body, frozenset(dummy.upper() for dummy in r.params)) for r in routines]
+    return [
+        (body, stmt, name)
+        for body, dummies in bodies
+        for stmt in body.statements()
+        for name in names(stmt)
+        if name not in dummies and name not in _declared(body)
+    ]
+
+
 class _Preflight:
     def __init__(
         self, interpreter: Interpreter, view: ThermalModelView, routines: Sequence[UserRoutine]
@@ -74,8 +127,19 @@ class _Preflight:
         self.reached: list[str] = []
         #: What is wrong with each bare name looked up so far.
         self.names: dict[str, OpsError | None] = {}
+        #: The names the statement's block declares, and the submodel it is of.
+        self.declared: dict[str, _Declared] = {}
+        self.submodel = ""
+        #: Whether some block or routine calls SLCRNC.
+        self.transient = False
 
     def run(self, blocks: Sequence[ir.Block]) -> list[OpsError]:
+        bodies = [*blocks, *(routine.body for routine in self.routines.values())]
+        self.transient = any(
+            isinstance(stmt, ir.Call) and stmt.name.upper() == "SLCRNC"
+            for body in bodies
+            for stmt in body.statements()
+        )
         found = [error for block in blocks for error in self._block(block, frozenset())]
         for name in self.reached:  # It grows as the routines call others.
             routine = self.routines[name]
@@ -92,7 +156,9 @@ class _Preflight:
 
     def _block(self, block: ir.Block, bound: frozenset[str]) -> Iterator[OpsError]:
         """The errors of one block; ``bound`` are a routine's dummies and its result."""
-        local = bound | _declared(block)
+        self.declared = _declared(block)
+        self.submodel = block.submodel
+        local = bound | self.declared.keys()
         for stmt in block.statements():
             for error in self._statement(stmt, local, bound):
                 yield error.at(stmt.line, block.source)
@@ -101,21 +167,57 @@ class _Preflight:
         self, stmt: ir.Stmt, local: frozenset[str], bound: frozenset[str]
     ) -> Iterator[OpsError]:
         if isinstance(stmt, ir.Refused):
-            yield OpsUnsupportedError(stmt.construct)
+            whole = "" if stmt.executable else "; to go on without it leaves out its whole block"
+            message = f"{stmt.construct} is not supported in operations blocks yet{whole}"
+            yield OpsUnsupportedError(stmt.construct, message)
         elif isinstance(stmt, ir.Declaration):
             yield from self._declaration(stmt, bound)
         elif isinstance(stmt, ir.Call):
             yield from self._call(stmt.name, stmt.args, stmt.line, as_function=False)
-        elif isinstance(stmt, ir.Assign) and isinstance(stmt.target, ir.Name):
+        elif isinstance(stmt, ir.Assign) and isinstance(stmt.target, ir.Name) and self.transient:
             # A control constant given a literal with which SLCRNC does not run.
             given = _constant(stmt.value)
             if given is not None:
                 yield from _some(refused_control(stmt.target.name.upper(), given.value))
+        elif isinstance(stmt, ir.DoLoop):
+            yield from self._do_loop(stmt, local)
+        yield from self._used(stmt, local, bound)
+
+    def _used(
+        self, stmt: ir.Stmt, local: frozenset[str], bound: frozenset[str]
+    ) -> Iterator[OpsError]:
+        """The names and references in a statement's expressions."""
         for expr in _expressions(stmt):
-            if isinstance(expr, ir.Name) and expr.name.upper() not in local:
-                yield from _some(self._name(expr.name))
-            elif isinstance(expr, ir.Apply) and expr.name.upper() not in local:
-                yield from self._apply(expr, stmt.line)
+            key = expr.name.upper()
+            if key not in local:
+                refused = refused_in_submodel(expr, self.submodel)
+                if refused is not None:
+                    yield refused
+                elif isinstance(expr, ir.Name):
+                    yield from _some(self._name(expr.name))
+                else:
+                    yield from self._apply(expr, stmt.line)
+            elif isinstance(expr, ir.Apply) and key not in bound and self._is_function(key):
+                yield from self._call(expr.name, expr.args, stmt.line, as_function=True)
+        for name in _single_names(stmt):
+            if name.name.upper() not in local and self._array(name.name) is not None:
+                msg = f"array {name.name} needs subscripts here"
+                yield OpsRuntimeError(msg, code="OPS_TYPE")
+
+    def _do_loop(self, stmt: ir.DoLoop, local: frozenset[str]) -> Iterator[OpsError]:
+        """The DO variable and the literal bounds the interpreter refuses."""
+        key = stmt.variable.upper()
+        declared = self.declared.get(key)
+        ftype = implicit_type(key) if declared is None else declared.ftype
+        of_model = key not in local and self._held(stmt.variable)
+        if of_model or ftype is not FType.INTEGER:
+            yield OpsUnsupportedError(
+                "DO variable that is not a local INTEGER",
+                f"the DO variable {stmt.variable} must be a local INTEGER variable",
+            )
+        bounds = [_constant(e) for e in (stmt.start, stmt.stop, stmt.step) if e is not None]
+        if any(bound is not None and bound.ftype is not FType.INTEGER for bound in bounds):
+            yield OpsUnsupportedError("DO loop with non-INTEGER bounds")
 
     # -- names -----------------------------------------------------------------
 
@@ -125,8 +227,26 @@ class _Preflight:
             self.names[name] = _error_of(lambda: self.view.lookup(name))
         return self.names[name]
 
+    def _held(self, name: str) -> bool:
+        """Whether the model has something called ``name``."""
+        return self._name(name) is None and self.view.lookup(name) is not None
+
+    def _array(self, name: str) -> FArray | None:
+        found = self.view.lookup(name) if self._name(name) is None else None
+        return found if isinstance(found, FArray) else None
+
+    def _is_function(self, key: str) -> bool:
+        """Whether ``key(...)`` calls a function whose type the block declares."""
+        declared = self.declared.get(key)
+        plain = declared is not None and not declared.indexed
+        return plain and (key in self.routines or key in self.library) and key not in INTRINSICS
+
     def _declaration(self, stmt: ir.Declaration, bound: frozenset[str]) -> Iterator[OpsError]:
         for item in stmt.items:
+            key = item.name.upper()
+            if key not in bound and self.declared[key].first is not item:
+                yield OpsUnsupportedError("a name declared twice", f"{item.name} is declared twice")
+                continue
             if item.name.upper() in bound or self._name(item.name) is not None:
                 continue
             if self.view.lookup(item.name) is not None:
@@ -143,8 +263,13 @@ class _Preflight:
             yield error
             return
         found = self.view.lookup(name)
-        if isinstance(found, FArray) or (found is not None and found.ftype is FType.CHARACTER):
-            return  # An array element or a substring.
+        if isinstance(found, FArray):
+            indices = _constants(expr.args)
+            if indices is not None and all(type(i) is int for i in indices):
+                yield from _some(_error_of(lambda: found.element([int(i) for i in indices])))
+            return
+        if found is not None and found.ftype is FType.CHARACTER:
+            return  # A substring.
         if key in INTRINSICS:
             return
         if key in self.routines or key in self.library:
@@ -185,13 +310,14 @@ class _Preflight:
             unknown = OpsRuntimeError(msg, code="OPS_UNKNOWN_ROUTINE")
             yield _error_of(lambda: refuse_known_name(name)) or unknown
             return
+        yield from _some(refused_in_submodel(routine, self.submodel))
         yield from _some(_error_of(lambda: routine.check_call(len(args), as_function=as_function)))
         params = routine.params if user is None else user.param_types()
         for i, (arg, param) in enumerate(zip(args, params, strict=False)):
             where = f"argument {i + 1} of {routine.name}"
             given = _constant(arg)
             if param is Param.CNAME:
-                yield from _some(_error_of(partial(submodel_designator, arg, where)))
+                yield from _some(_error_of(partial(submodel_designator, arg, where, self.view)))
             elif given is not None and isinstance(param, FType):
                 bind = partial(self.interpreter.bind_argument, given, param, where, line)
                 yield from _some(_error_of(bind))
@@ -199,22 +325,20 @@ class _Preflight:
     def _deck_controls(self, blocks: Sequence[ir.Block]) -> list[OpsError]:
         """The ``$CONTROL`` constants SLCRNC does not run with, if a block calls it.
 
-        One that a block assigns is left to that statement.
+        One that a block assigns, or passes to a routine, is left to the run.
         """
-        bodies = [*blocks, *(self.routines[name].body for name in self.reached)]
-        statements = [stmt for body in bodies for stmt in body.statements()]
-        if not any(isinstance(s, ir.Call) and s.name.upper() == "SLCRNC" for s in statements):
+        if not self.transient:
             return []
-        assigned = {
-            s.target.name.upper()
-            for s in statements
-            if isinstance(s, ir.Assign) and isinstance(s.target, ir.Name)
-        }
-        found = [
-            refused_control(name, value)
-            for name, value in self.view.control.items()
-            if name not in assigned
+        reached = [self.routines[name] for name in self.reached]
+        changed = {name for _, _, name in changed_names(blocks, reached)}
+        control = self.view.control
+        found: list[OpsError | None] = [
+            refused_control(name, value) for name, value in control.items() if name not in changed
         ]
+        if "DAMPT" not in changed:
+            found.append(_error_of(lambda: damping(control)))
+        if TIME_CONTROLS.isdisjoint(changed):
+            found.append(_error_of(lambda: time_step(control)))
         return [error for error in found if error is not None]
 
 
@@ -230,18 +354,48 @@ def _error_of(action: Callable[[], object]) -> OpsError | None:
     return None
 
 
-def _declared(block: ir.Block) -> frozenset[str]:
+@dataclass(frozen=True)
+class _Declared:
+    """A name a block declares, by the first declaration of it."""
+
+    first: ir.Declarator | None
+    ftype: FType
+    indexed: bool = False
+
+
+def _declared(block: ir.Block) -> dict[str, _Declared]:
     """The names a block declares, or gives a value with PARAMETER."""
-    names: set[str] = set()
+    names: dict[str, _Declared] = {}
     for stmt in block.statements():
         if isinstance(stmt, ir.Declaration):
-            names.update(item.name.upper() for item in stmt.items)
+            for item in stmt.items:
+                key = item.name.upper()
+                ftype = FType(stmt.type) if stmt.type is not None else implicit_type(key)
+                indexed = bool(item.dims) or ftype is FType.CHARACTER
+                names.setdefault(key, _Declared(item, ftype, indexed))
         elif isinstance(stmt, ir.Parameter):
-            names.update(name.upper() for name, _ in stmt.items)
-    return frozenset(names)
+            for name, _ in stmt.items:
+                names.setdefault(name.upper(), _Declared(None, implicit_type(name.upper())))
+    return names
 
 
-def _expressions(node: Any) -> Iterator[ir.Expr]:
+def _single_names(node: Any) -> Iterator[ir.Name]:
+    """The bare names a statement reads or sets as one value: not those it passes to a routine."""
+    if isinstance(node, tuple):
+        for item in node:
+            if not isinstance(item, ir.Stmt):
+                yield from _single_names(item)
+        return
+    if isinstance(node, ir.Name):
+        yield node
+    elif isinstance(node, ir.Apply | ir.Call):
+        yield from _single_names(tuple(arg for arg in node.args if not isinstance(arg, ir.Name)))
+    elif is_dataclass(node):
+        for one in fields(node):
+            yield from _single_names(getattr(node, one.name))
+
+
+def _expressions(node: Any) -> Iterator[ir.Name | ir.Apply]:
     """Every name and reference in the expressions of a statement, not of those it holds."""
     if isinstance(node, tuple):
         for item in node:

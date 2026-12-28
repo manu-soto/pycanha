@@ -102,21 +102,23 @@ def parse_block(
     name: str = "",
     first_line: int = 1,
     source: str = "",
+    submodel: str = "",
     diagnostics: DiagnosticCollector | None = None,
 ) -> ir.Block:
     """Read the text of one operations block.
 
     ``name`` is the block keyword (``"$VARIABLES1"``), ``first_line`` the
     file line of the text's first line and ``source`` the file, both for
-    messages.  Syntax errors raise :class:`~.errors.OpsSyntaxError`.  A
-    construct this package does not run is kept as a refused statement and
+    messages; ``submodel`` is the submodel that holds the block.  Syntax
+    errors raise :class:`~.errors.OpsSyntaxError`.  A construct this package
+    does not run is kept as a refused statement and
     reported to ``diagnostics`` as ``OPS_UNSUPPORTED`` (a strict collector
     raises).  Refusals that leave the block's structure unknown -- a refused
     ``IF ... THEN`` or ``DO`` head, DO loops sharing a terminal statement --
     raise :class:`~.errors.OpsUnsupportedError`.
     """
     lines = logical_lines(text, first_line=first_line, source=source)
-    return parse_lines(lines, name=name, source=source, diagnostics=diagnostics)
+    return parse_lines(lines, name=name, source=source, submodel=submodel, diagnostics=diagnostics)
 
 
 def parse_lines(
@@ -124,10 +126,11 @@ def parse_lines(
     *,
     name: str = "",
     source: str = "",
+    submodel: str = "",
     diagnostics: DiagnosticCollector | None = None,
 ) -> ir.Block:
     """Read logical statements already split by :func:`~.source.logical_lines`."""
-    block = ir.Block(name, _Nester(lines, source).parse(), source)
+    block = ir.Block(name, _Nester(lines, source).parse(), source, submodel)
     if diagnostics is not None:
         for refused in block.refused():
             message = f"{refused.construct}: {refused.text!r} is not run"
@@ -679,6 +682,8 @@ class _StatementReader(ExpressionParser):
         if self.at_op("("):
             self.take()
             raw = self.arguments()
+            if any(isinstance(arg, ir.Slice) and isinstance(arg.lower, ir.Name) for arg in raw):
+                return self._refused("submodel reference", executable=True)  # SUB:ONLY
             if any(isinstance(arg, ir.Slice) for arg in raw):
                 raise self.error("a CALL argument cannot be a range")
             args = tuple(arg for arg in raw if not isinstance(arg, ir.Slice))

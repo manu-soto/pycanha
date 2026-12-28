@@ -28,8 +28,13 @@ into one network (:func:`flatten`):
   dropped, as in ESATAN-TMS;
 * the ``$SUBROUTINES``, ``$INITIAL``, ``$VARIABLES1`` and ``$VARIABLES2`` blocks
   of the submodels come before the main model's, in the order ESATAN-TMS calls
-  them (the innermost first); a submodel's ``$EXECUTION`` and ``$OUTPUTS`` are
-  ignored, as ESATAN-TMS ignores them;
+  them (the innermost first); ESATAN-TMS makes a subroutine of each, with its
+  own labels and local variables, and :func:`split_operations` gives them one by
+  one; a submodel's ``$EXECUTION`` and ``$OUTPUTS`` are ignored, as ESATAN-TMS
+  ignores them;
+* a routine of a submodel's ``$SUBROUTINES`` is written ``PATH__NAME`` too: two
+  models may each have their own ``HEAT``, and the main model calls that of a
+  submodel ``PANEL:HEAT``;
 * a submodel defined by ``$REPEAT name`` is a copy of that submodel.
 
 What ESATAN-TMS refuses is reported by name: a view factor between submodels,
@@ -52,7 +57,15 @@ from .preprocessor import is_fortran_comment_line, strip_data_comments
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-__all__ = ["Flattened", "Message", "Numbering", "core_syntax", "flatten", "model_count"]
+__all__ = [
+    "Flattened",
+    "Message",
+    "Numbering",
+    "core_syntax",
+    "flatten",
+    "model_count",
+    "split_operations",
+]
 
 #: How the node numbers of the submodels are chosen: ``"auto"`` keeps them
 #: when no two nodes left in the model share a number and moves them up
@@ -143,6 +156,16 @@ _DECLARATION_RE = re.compile(
 _RESERVED: Final[frozenset[str]] = frozenset({"SIZE", "DEFERRED", "U", "CURRENT", "ONLY"})
 # Names a concatenation may end with that name a block or a designator, not an entity.
 _BLOCK_NAMES: Final[frozenset[str]] = frozenset({"VARIABLES1", "VARIABLES2", "INITIAL", "ONLY"})
+# The comment line before the operations of one model in a joined block: the
+# submodel's place in Flattened.submodels, from 1; 0 for the main model.
+_PART_MARK = "C ---- operations of model {} ----"
+_PART_RE = re.compile(r"^C ---- operations of model (\d+) ----$", re.MULTILINE)
+_ROUTINE_RE = re.compile(
+    r"^[ \t]*(?:(?:INTEGER|REAL|DOUBLE[ \t]*PRECISION|LOGICAL|CHARACTER(?:[ \t]*\*[ \t]*\d+)?)"
+    rf"[ \t]+)?(?:SUBROUTINE|FUNCTION)[ \t]+({_NAME})",
+    re.IGNORECASE | re.MULTILINE,
+)
+_UNTYPED_FUNCTION_RE = re.compile(rf"^([ \t]*)(FUNCTION[ \t]+({_NAME}))", re.IGNORECASE)
 _MAX_NODE_NUMBER: Final[int] = 2**31 - 1
 _SEPARATOR = "__"
 
@@ -228,6 +251,7 @@ class _Model:
     # Aliases by their name as written: ESATAN-TMS tells them apart by case.
     aliases: dict[str, int] = field(default_factory=dict)
     defined: dict[str, str] = field(default_factory=dict)
+    routines: set[str] = field(default_factory=set)
     integer_locals: dict[str, int] = field(default_factory=dict)
     declared: set[str] = field(default_factory=set)
     supernodes: dict[int, list[str]] = field(default_factory=dict)
@@ -548,6 +572,8 @@ class _Joiner:
             if model is not self.main:
                 for alias in model.aliases:
                     self.alias_mangled[model, alias] = _SEPARATOR.join((*model.path, alias))
+                for routine in model.routines - model.defined.keys():
+                    self.mangled[model, routine] = _SEPARATOR.join((*model.path, routine))
         self.foreign = {upper for model in self.main.walk() for upper in model.defined}
         self.main_unit = _temperature_unit(self.main.options) or "C"
 
@@ -563,6 +589,8 @@ class _Joiner:
             last[block.keyword] = block
         for block in model.blocks:
             keyword = block.keyword
+            if keyword == "$SUBROUTINES":
+                model.routines.update(name.upper() for name in _ROUTINE_RE.findall(block.text))
             if keyword in _OPERATIONS:
                 for match in _DECLARATION_RE.finditer(block.text):
                     for name in re.findall(rf"({_NAME})(?:\s*\([^)]*\))?", match.group(1)):
@@ -573,10 +601,8 @@ class _Joiner:
                 if keyword == "$NODES":
                     self._analyse_nodes(model, text)
                 elif keyword == "$ALIAS":
-                    for definition in _split_top_level(text, ";"):
-                        alias = _ALIAS_RE.match(definition)
-                        if alias is not None:
-                            model.aliases[alias.group(1)] = int(alias.group(3))
+                    found = map(_ALIAS_RE.match, _split_top_level(text, ";"))
+                    model.aliases.update({m.group(1): int(m.group(3)) for m in found if m})
                 elif keyword in ("$LOCALS", "$CONSTANTS", "$ARRAYS"):
                     self._analyse_names(model, keyword, text)
 
@@ -813,11 +839,13 @@ class _Joiner:
             return self._rewrite_code(scope, text)
         lines = text.split("\n")
         return "\n".join(
-            line if is_fortran_comment_line(line) else self._rewrite_code(scope, line)
+            line
+            if is_fortran_comment_line(line)
+            else self._rewrite_code(scope, line, operations=True)
             for line in lines
         )
 
-    def _rewrite_code(self, scope: _Model, text: str) -> str:
+    def _rewrite_code(self, scope: _Model, text: str, *, operations: bool = False) -> str:
         if scope is self.main and ":" not in text:
             return text
         out: list[str] = []
@@ -832,7 +860,7 @@ class _Joiner:
             if match.group("skip") is not None:
                 out.append(match.group(0))
             elif match.group("cond") is not None:
-                replaced, end = self._conductor_reference(scope, text, match)
+                replaced, end = self._conductor_reference(scope, text, match, operations)
                 out.append(replaced)
                 position = end
             elif match.group("chain") is not None:
@@ -843,7 +871,7 @@ class _Joiner:
                 out.append(self._name(scope, match.group("name")))
 
     def _conductor_reference(
-        self, scope: _Model, text: str, match: re.Match[str]
+        self, scope: _Model, text: str, match: re.Match[str], operations: bool
     ) -> tuple[str, int]:
         open_at = match.end() - 1
         close = _matching_parenthesis(text, open_at)
@@ -852,6 +880,8 @@ class _Joiner:
         args = _split_top_level(text[open_at + 1 : close], ",")
         if len(args) < 2 or not all(_REF_RE.match(arg) for arg in args[:2]):
             return match.group(0), match.end()
+        if operations and any(_is_variable(scope, arg.strip()) for arg in args[:2]):
+            return match.group(0), match.end()  # The block's reader says what it takes.
         where_model = scope
         if match.group("ccname"):
             names = [name.strip() for name in match.group("ccname").split(":")]
@@ -889,8 +919,8 @@ class _Joiner:
         if mangled is None:
             self.error(
                 "DECK_SUBMODEL_NAME",
-                f"{self._where(scope)}: {chain}: {found[0].label} defines no constant, array or "
-                f"local named {last}",
+                f"{self._where(scope)}: {chain}: {found[0].label} defines no constant, array, "
+                f"local or routine named {last}",
             )
         return mangled or chain
 
@@ -920,7 +950,7 @@ class _Joiner:
         if scope is self.main:
             return name
         upper = name.upper()
-        if upper in scope.defined:
+        if upper in scope.defined or upper in scope.routines:
             return self.mangled[scope, upper]
         if upper in scope.declared or upper in _RESERVED or upper not in self.foreign:
             return name
@@ -1146,14 +1176,20 @@ class _Writer:
             if model is not self.main:
                 self._collect_network(model)
                 self._collect_blocks(model)
+        places = {model: i for i, model in enumerate(self.main.walk())}
         for model in self.main.post_order():
             if model is self.main:
                 continue
-            for block in model.blocks:
-                if block.keyword in self.operations:
+            for keyword, parts in self.operations.items():
+                blocks = [block for block in model.blocks if block.keyword == keyword]
+                if not blocks:
+                    continue
+                parts.append(
+                    f"# {model.label}" if keyword == "$EVENTS" else _PART_MARK.format(places[model])
+                )
+                for block in blocks:
                     text = self.joiner.rewrite(model, block.text, operations=True)
-                    mark = "#" if block.keyword == "$EVENTS" else "C"
-                    self.operations[block.keyword].append(f"{mark} {model.label}\n{text}")
+                    parts.append(_typed_functions(text) if keyword == "$SUBROUTINES" else text)
 
     def _collect_network(self, model: _Model) -> None:
         writers = {
@@ -1245,8 +1281,11 @@ class _Writer:
             return block.text
         text = self.joiner.rewrite(self.main, block.text, operations=True)
         joined = self.operations.get(block.keyword)
+        if not joined or not first:
+            return text
         # The submodels' blocks run before the main model's, as in ESATAN-TMS.
-        return "\n".join(joined) + "\n" + text if joined and first else text
+        mark = "" if block.keyword == "$EVENTS" else _PART_MARK.format(0) + "\n"
+        return "\n".join(joined) + "\n" + mark + text
 
     def _main_network(self, block: _Block, *, last: bool) -> str:
         """A ``$LOCALS``, ``$NODES``, ``$ALIAS`` or ``$CONDUCTORS`` of the main model."""
@@ -1287,6 +1326,44 @@ class _Writer:
     def _after_data(self) -> None:
         for line, text in self.data_blocks:
             self.out.extend([line, text])
+
+
+def _is_variable(scope: _Model, written: str) -> bool:
+    """Whether a node reference of an operations block is a variable: no number, no known name."""
+    known = written in scope.aliases or written.upper() in scope.integer_locals
+    return written.isidentifier() and not known
+
+
+def _typed_functions(text: str) -> str:
+    """A submodel's rewritten routines, each function with its type written.
+
+    Without one it has the implicit type of its name in the deck, which the
+    name it has in the joined model no longer shows.
+    """
+
+    def typed(match: re.Match[str]) -> str:
+        name = match.group(3).rpartition(_SEPARATOR)[2]
+        ftype = "INTEGER" if name[0].upper() in "IJKLMN" else "DOUBLE PRECISION"
+        return f"{match.group(1)}{ftype} {match.group(2)}"
+
+    return "\n".join(_UNTYPED_FUNCTION_RE.sub(typed, line) for line in text.split("\n"))
+
+
+def split_operations(text: str) -> list[tuple[int, int, str]]:
+    """The operations each model has in a block of the joined text, in the order they run.
+
+    ``(model, first line, text)``: ``model`` is the submodel's place in
+    :attr:`Flattened.submodels` counted from 1, 0 for the main model; the
+    line is that of ``text`` in the block.
+    """
+    marks = list(_PART_RE.finditer(text))
+    if not marks:
+        return [(0, 1, text)]
+    ends = [mark.start() for mark in marks[1:]] + [len(text)]
+    return [
+        (int(mark.group(1)), text.count("\n", 0, mark.end()) + 2, text[mark.end() + 1 : end])
+        for mark, end in zip(marks, ends, strict=True)
+    ]
 
 
 def _report_options(joiner: _Joiner) -> None:

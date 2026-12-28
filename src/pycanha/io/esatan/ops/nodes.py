@@ -13,8 +13,7 @@ same number for ``B5`` and ``D5`` of a boundary node, and for ``D10``,
 
 ``INTNOD(CNAME, NODE)`` returns the internal number of user node ``NODE``,
 and 0 for a number that is not a node of the model, without a message, as
-ESATAN-TMS does.  The submodel designator may be ``CURRENT`` or ``ONLY``,
-which mean the whole model here.
+ESATAN-TMS does.  The submodel designator is that of :mod:`.groups`.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ from .model import NodeTable
 from .storage import Ref
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from .ftypes import Value
     from .library import CallContext
@@ -66,6 +65,21 @@ def node_table(context: CallContext) -> NodeTable:
     return model
 
 
+def node_places(table: NodeTable) -> Sequence[int]:
+    """The nodes in the order of their internal numbers.
+
+    An inactive node has its place too, in a view that knows them.
+    """
+    places: Callable[[], Sequence[int]] = getattr(table, "node_places", table.node_numbers)
+    return places()
+
+
+def node_name(table: object, number: int) -> str:
+    """A node as a report names it: its number, or ``panel:3`` for one of a submodel."""
+    name: Callable[[int], str] = getattr(table, "node_name", str)
+    return name(number)
+
+
 def _integer(arg: Ref | FArray | CName) -> int:
     if not isinstance(arg, Ref):  # pragma: no cover - the parameter types are checked first
         raise OpsRuntimeError("expected an INTEGER argument")
@@ -73,7 +87,7 @@ def _integer(arg: Ref | FArray | CName) -> int:
 
 
 def _intnod(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value:
-    return internal_number(node_table(context).node_numbers(), _integer(args[1]))
+    return internal_number(node_places(node_table(context)), _integer(args[1]))
 
 
 #: The node-numbering routines, for :func:`~.routines.default_library`.

@@ -77,10 +77,13 @@ class OpsUnsupportedError(OpsError, EsatanParseError):
     """A valid construct this package refuses rather than runs differently.
 
     ``construct`` names it (``"GOTO (computed)"``, ``"COMMON"``...), so a
-    caller can count what a model needs.
+    caller can count what a model needs.  ``partial`` is true for one met with
+    a solution half done: leaving out the statement that solves would pass
+    half a solution for a whole one, so nothing skips it.
     """
 
     default_code = "OPS_UNSUPPORTED"
+    partial = False
 
     def __init__(
         self,

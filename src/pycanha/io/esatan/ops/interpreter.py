@@ -18,6 +18,7 @@ or an enclosing statement list, forwards or backwards.  ``.AND.`` and
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -41,7 +42,7 @@ from .ftypes import (
 )
 from .library import CallContext, Library, Param, Routine
 from .library_names import ESATAN_LIBRARY
-from .storage import ArrayElement, CName, Constant, FArray, Ref, Substring, Variable
+from .storage import CName, Constant, FArray, Ref, Substring, Variable
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
@@ -50,7 +51,13 @@ if TYPE_CHECKING:
     from .model import ModelView
     from .output import Output
 
-__all__ = ["Interpreter", "OpsStop", "refuse_known_name", "submodel_designator"]
+__all__ = [
+    "Interpreter",
+    "OpsStop",
+    "refuse_known_name",
+    "refused_in_submodel",
+    "submodel_designator",
+]
 
 #: Most passes of a WHILE or REPEAT loop ESATAN allows.
 LOOP_LIMIT = 99_000
@@ -64,6 +71,9 @@ _TYPES = {
 }
 #: Submodel designators passed to library routines by name.
 _CNAMES = frozenset({"CURRENT", "ONLY"})
+#: The subroutines ESATAN makes of the blocks, which a statement may call.
+_BLOCK_ROUTINES = frozenset({"INITIAL", "EXECUTION", "VARIABLES1", "VARIABLES2", "OUTPUTS"})
+_NODE_IDENTIFIER_RE = re.compile(r"[DBX][0-9]+", re.IGNORECASE)
 
 
 class OpsStop(Exception):  # noqa: N818 - it ends a run; it is not an error
@@ -92,12 +102,20 @@ def _literal(text: str, double: bool) -> Value:
     return real_literal(text)
 
 
-def submodel_designator(arg: ir.Expr | ir.Slice, where: str) -> CName:
+def submodel_designator(
+    arg: ir.Expr | ir.Slice, where: str, model: ModelView | None = None
+) -> CName:
     """The submodel designator ``arg``, argument ``where`` of a routine.
 
-    ``CURRENT`` and ``ONLY`` are the model the block belongs to; a submodel
-    given by its name is refused by name.
+    ``CURRENT`` is the model the block belongs to with its submodels, ``ONLY``
+    without them: the same thing in a ``model`` that has none.  Any other is
+    refused by name.
     """
+    if isinstance(arg, ir.Slice):  # SUB:ONLY
+        raise OpsUnsupportedError(
+            "submodel designator other than CURRENT",
+            f"{where} names a submodel; a routine runs here on the whole model (CURRENT)",
+        )
     if not isinstance(arg, ir.Name):
         msg = f"{where} must be a submodel designator such as CURRENT"
         raise OpsRuntimeError(msg, code="OPS_CALL")
@@ -106,12 +124,56 @@ def submodel_designator(arg: ir.Expr | ir.Slice, where: str) -> CName:
             "submodel designator other than CURRENT",
             f"{where} is {arg.name}; a routine runs here on the whole model (CURRENT)",
         )
+    names: Callable[[], object] | None = getattr(model, "submodel_names", None)
+    if arg.name.upper() == "ONLY" and names is not None and names():
+        raise OpsUnsupportedError(
+            "submodel designator other than CURRENT",
+            f"{where} is ONLY, the model without its submodels; a routine runs here on the "
+            "whole model (CURRENT)",
+        )
     return CName(arg.name.upper())
+
+
+def refused_in_submodel(
+    used: ir.Name | ir.Apply | Routine, submodel: str
+) -> OpsUnsupportedError | None:
+    """Why a block of ``submodel`` cannot use a name, a reference or a library routine, if so.
+
+    In such a block node numbers, node texts and ``CURRENT`` are the
+    submodel's.  The reader writes the references it finds in the text for
+    the whole model; these are the ones it cannot tell.
+    """
+    if not submodel:
+        return None
+    if isinstance(used, Routine):
+        if FType.CHARACTER not in used.params and Param.CNAME not in used.params:
+            return None
+        construct = "library routine on the nodes of a submodel"
+        what = f"{used.name} would work on the nodes of the whole model"
+    elif isinstance(used, ir.Name):
+        if _NODE_IDENTIFIER_RE.fullmatch(used.name) is None:
+            return None
+        construct, what = "node identifier in a submodel", f"{used.name} would be the main model's"
+    elif used.name.upper() in ("GL", "GR"):
+        if all(isinstance(arg, ir.IntConst | ir.CharConst) for arg in used.args[:2]):
+            return None
+        construct = "conductor of a submodel by variables"
+        what = f"{used.name}(...) would be between nodes of the main model"
+    else:
+        return None
+    return OpsUnsupportedError(
+        construct,
+        f"{what}, and this block belongs to submodel {submodel}; only the main model's do that",
+    )
 
 
 def refuse_known_name(name: str) -> None:
     """Refuse by name an ESATAN routine or Fortran intrinsic not implemented here."""
     key = name.upper()
+    block = key.rpartition(":")[2]
+    if block in _BLOCK_ROUTINES:
+        msg = f"CALL {key}: a block cannot run another one here"
+        raise OpsUnsupportedError(f"CALL of the {block} block", msg)
     if key in ESATAN_LIBRARY:
         msg = f"the ESATAN library routine {key} is not implemented yet"
         raise OpsUnsupportedError(key, msg, code="OPS_UNSUPPORTED_ROUTINE")
@@ -125,6 +187,7 @@ class _Frame:
 
     def __init__(self, block: ir.Block) -> None:
         self.source = block.source
+        self.submodel = block.submodel
         self.names: dict[str, Ref | FArray] = {}
         self.parameters: dict[str, Value] = {}
         self.declared: set[int] = set()
@@ -327,7 +390,7 @@ class Interpreter:
             refused = getattr(self.diagnostics, "strict", False)
         else:
             refused = self.skip.isdisjoint((error.construct.upper(), error.code))
-        if refused:
+        if refused or error.partial:
             raise error
         token = (error.code, frame.source, error.line, error.construct)
         if token not in self._warned:
@@ -370,32 +433,7 @@ class Interpreter:
 
     def _assign(self, stmt: ir.Assign, frame: _Frame) -> None:
         value = self._eval(stmt.value, frame, stmt.line)
-        target = self._target(stmt.target, frame, stmt.line)
-        if isinstance(target, ArrayElement) and target.array.name.upper() not in frame.names:
-            self._check_array_value(target, value, frame, stmt.line)
-        target.set(value)
-
-    def _check_array_value(
-        self, target: ArrayElement, value: Value, frame: _Frame, line: int
-    ) -> None:
-        """A model array element is set by a library call taking its own type.
-
-        ESATAN turns the assignment into a call whose argument must have the
-        array's type; another type is read as that type by the compiled
-        program, as with a routine's argument, so it is refused the same way.
-        """
-        kind = type_of(value)
-        if kind is target.ftype or not (kind.numeric and target.ftype.numeric) or value == 0:
-            return
-        if self.argument_mismatch == "refuse":
-            raise OpsUnsupportedError(
-                f"{kind.value} value assigned to a {target.ftype.value} model array",
-                f"{target.describe()} takes a {target.ftype.value} value, not {kind.value}; the "
-                "compiled program would read it as another type",
-                code="OPS_UNSUPPORTED_ARGUMENT",
-            )
-        msg = f"{target.describe()}: {kind.value} value converted to {target.ftype.value}"
-        self._warn("OPS_ARGUMENT_CONVERTED", msg, frame, line, target.describe())
+        self._target(stmt.target, frame, stmt.line).set(value)
 
     def _call(self, stmt: ir.Call, frame: _Frame) -> None:
         routine = self.library.get(stmt.name)
@@ -558,6 +596,12 @@ class Interpreter:
 
     # -- places --------------------------------------------------------------
 
+    def _usable(self, used: ir.Name | ir.Apply | Routine, frame: _Frame) -> None:
+        """Refuse what a submodel's block cannot use (:func:`refused_in_submodel`)."""
+        refused = refused_in_submodel(used, frame.submodel)
+        if refused is not None:
+            raise refused
+
     def _place(self, name: str, frame: _Frame, line: int) -> Ref | FArray:
         """The variable, model entity or array ``name``; a new local if unknown."""
         key = name.upper()
@@ -565,6 +609,8 @@ class Interpreter:
         if local is not None:
             return local
         if self.model is not None:
+            if frame.submodel:
+                self._usable(ir.Name(name), frame)
             found = self.model.lookup(name)
             if found is not None:
                 return found
@@ -587,6 +633,7 @@ class Interpreter:
             return place
         found = self._element(target, frame, line)
         if found is None and self.model is not None:
+            self._usable(target, frame)
             found = self.model.lookup_applied(target.name, self._values(target, frame, line))
         if found is None:
             msg = (
@@ -711,6 +758,7 @@ class Interpreter:
                 raise OpsRuntimeError(f"{expr.name} returned no value")
             return result
         if self.model is not None:
+            self._usable(expr, frame)
             found = self.model.lookup_applied(expr.name, self._values(expr, frame, line))
             if found is not None:
                 return found.get()
@@ -729,6 +777,7 @@ class Interpreter:
         *,
         as_function: bool,
     ) -> Value | None:
+        self._usable(routine, frame)
         routine.check_call(len(args), as_function=as_function)
         actuals = [
             self._argument(routine, i, arg, param, frame, line)
@@ -760,7 +809,7 @@ class Interpreter:
     ) -> Ref | FArray | CName:
         where = f"argument {index + 1} of {routine.name}"
         if param is Param.CNAME:
-            return submodel_designator(arg, where)
+            return submodel_designator(arg, where, self.model)
         if isinstance(arg, ir.Slice):
             raise OpsRuntimeError(f"{where} cannot be a range", code="OPS_CALL")
         place = self._argument_place(arg, frame, line)
@@ -786,6 +835,7 @@ class Interpreter:
             if self.model is not None and not (
                 arg.name.upper() in INTRINSICS or arg.name in self.library
             ):
+                self._usable(arg, frame)
                 found = self.model.lookup_applied(arg.name, self._values(arg, frame, line))
                 if found is not None:
                     return found

@@ -38,7 +38,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
 from .network import conductors_between
-from .nodes import node_table
+from .nodes import node_name, node_table
 from .output import fortran_number
 from .storage import Ref
 
@@ -124,7 +124,10 @@ def _columns(
             raise OpsUnsupportedError("conductors without a network", "PRNCSV of conductors")
         attached = conductors_between(model, entity, group, everyone)
         rows = sorted(zip(*(array.tolist() for array in attached), strict=True))
-        columns += [(f"{entity}:({here};{there})", g) for here, there, g in rows]
+        columns += [
+            (f"{entity}:({node_name(model, here)};{node_name(model, there)})", g)
+            for here, there, g in rows
+        ]
     return columns
 
 

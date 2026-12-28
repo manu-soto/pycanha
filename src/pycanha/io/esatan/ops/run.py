@@ -42,11 +42,10 @@ core can pause the model's formulas (``formula_iterations``), they run when
 ESATAN refreshes temperature-dependent data: with ``$VARIABLES1``, at the
 start of a step and before its first two iterations, or before every
 iteration with ``METHOD = 2``.  With the direct solve they run before every
-iteration, unless the model has heaters: its iterations go farther than a
-sweep, and data left at those of the second are not the step's.  With the
-direct solve, the iterations start, as ESATAN's do, from its forward step
-(:mod:`.forward`; ``forward_step=False`` starts them from the step's start
-temperatures), and from ``LOOPCT`` 2 on the temperatures ``$VARIABLES1``
+iteration: its iterations go farther than a sweep, and data left at those of
+the second are not the step's.  Those iterations start, as ESATAN's do, from
+its forward step (:mod:`.forward`; ``forward_step=False`` starts them from the
+step's start temperatures), and from ``LOOPCT`` 2 on the temperatures ``$VARIABLES1``
 sees and the number of iterations are the direct solve's own; the converged
 temperatures of each step are what both compute.  A time step that
 would change otherwise (``DTIMEI`` outside ``DTMIN`` .. ``DTMAX``;
@@ -77,7 +76,8 @@ conductors whose ``STEFAN`` differs from the solver's CODATA value is refused
 by name.  The other transient solvers are refused by name for now.
 
 The model's native heaters (``HEATER_DEFINE``, :mod:`.heaters`) are evaluated
-by the solver in its own calls; before the ``$VARIABLES1`` calls the run makes
+by the solver in its own calls, in a step those before its first two
+iterations (every one with ``METHOD = 2``); before the ``$VARIABLES1`` calls the run makes
 itself (the first of a solution, the last of a steady state) the run evaluates
 them, as ESATAN does at the top of every ``$VARIABLES1``.
 """
@@ -89,6 +89,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import pycanha_core as pcc
 
+from . import ir
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .forward import ForwardStep
 from .interpreter import Interpreter
@@ -99,14 +100,21 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
 
     from ...diagnostics import DiagnosticCollector
-    from . import ir
     from .entities import ThermalModelView
     from .ftypes import Value
     from .library import CallContext
     from .output import Output
     from .storage import CName, FArray, Ref
 
-__all__ = ["TRANSIENT_SOLVERS_REFUSED", "OpsRun", "refused_control", "refused_solver"]
+__all__ = [
+    "TIME_CONTROLS",
+    "TRANSIENT_SOLVERS_REFUSED",
+    "OpsRun",
+    "damping",
+    "refused_control",
+    "refused_solver",
+    "time_step",
+]
 
 #: pycanha-core's Stefan-Boltzmann constant [W m-2 K-4] (CODATA 2018).
 SOLVER_STEFAN = 5.670374419e-8
@@ -118,6 +126,9 @@ TRANSIENT_SOLVERS_REFUSED = ("SLFWBK", "SLFRWD", "SLGEAR", "SLGRDJ", "SOLCYC")
 _ITERATIONS = frozenset({"esatan", "direct"})
 #: SLCRNC's time-step controls and the value that leaves a fixed step alone.
 _STEP_CONTROLS = {"ARITH": 0.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
+#: The control constants :func:`time_step` needs, and those it reads.
+_TIMES_NEEDED = ("TIMEND", "DTIMEI", "OUTINT")
+TIME_CONTROLS = frozenset({*_TIMES_NEEDED, "TIMEO", "DTMIN", "DTMAX"})
 #: Relative tolerance of the time step dividing the output interval and the run.
 _STEP_TOLERANCE = 1e-9
 #: The counters and times ESATAN starts at 0.
@@ -139,12 +150,43 @@ def refused_control(name: str, value: Value) -> OpsUnsupportedError | None:
     return None
 
 
+def time_step(control: Mapping[str, Value]) -> tuple[float, float, float, float]:
+    """SLCRNC's start, end, step and output interval; an error when it cannot run with them."""
+    for name in _TIMES_NEEDED:
+        if control.get(name) is None:
+            msg = f"SLCRNC needs the control constant {name}"
+            raise OpsRuntimeError(msg, code="OPS_CONTROL")
+    start, end = float(control.get("TIMEO", 0.0)), float(control["TIMEND"])
+    step, interval = float(control["DTIMEI"]), float(control["OUTINT"])
+    if step <= 0.0 or interval <= 0.0 or end - start <= 0.0:
+        msg = f"SLCRNC from {start} to {end}, DTIMEI {step}, OUTINT {interval}"
+        raise OpsRuntimeError(msg, code="OPS_CONTROL")
+    limits = (float(control.get("DTMIN", 0.0)), float(control.get("DTMAX", 1.0e10)))
+    if not limits[0] <= step <= limits[1]:
+        raise OpsUnsupportedError(
+            "SLCRNC with a time step that changes",
+            f"DTIMEI {step} lies outside DTMIN .. DTMAX {limits}: the step would change",
+        )
+    return start, end, step, interval
+
+
+def damping(control: Mapping[str, Value]) -> float:
+    """``DAMPT`` of the deck, 1.0 when it sets none; one ESATAN does not take is refused."""
+    dampt = float(control.get("DAMPT", 1.0))
+    if not 0.0 < dampt <= 2.0:
+        raise OpsUnsupportedError(
+            "SLCRNC with DAMPT outside (0, 2]", f"DAMPT = {dampt} is not run here"
+        )
+    return dampt
+
+
 class OpsRun:
     """The operations blocks of one model and the order ESATAN runs them in.
 
     ``blocks`` maps ``"$INITIAL"``, ``"$EXECUTION"``, ``"$VARIABLES1"``,
     ``"$VARIABLES2"`` and ``"$OUTPUTS"`` to parsed blocks (any may be left
-    out).  ``trace``, when a list is given, receives one
+    out), or to one of each model that has it, in the order they run: ESATAN
+    makes a subroutine of each.  ``trace``, when a list is given, receives one
     ``(block, STEPCT, LOOPCT)`` per block run.  ``stefan`` sets the solver's
     Stefan-Boltzmann constant; by default it is the model's
     ``stefan_boltzmann`` when the core has one.  ``iteration`` chooses how a
@@ -164,7 +206,7 @@ class OpsRun:
         self,
         model: Any,
         view: ThermalModelView,
-        blocks: Mapping[str, ir.Block],
+        blocks: Mapping[str, ir.Block | Sequence[ir.Block]],
         *,
         library: Library | None = None,
         diagnostics: DiagnosticCollector | None = None,
@@ -184,7 +226,10 @@ class OpsRun:
         self.iteration = iteration
         self.model = model
         self.view = view
-        self.blocks = dict(blocks)
+        self.blocks = {
+            name: (given,) if isinstance(given, ir.Block) else tuple(given)
+            for name, given in blocks.items()
+        }
         self.stefan = stefan if stefan is not None else _stefan_setter(model)
         self.trace = trace
         self.forward_step = forward_step
@@ -193,6 +238,7 @@ class OpsRun:
         self._progress: _Progress | None = None
         self._forward = ForwardStep()
         self._point_iteration = False
+        self._heaters_held: Any = None
         self._dampt_noted: set[float] = set()
         library = library if library is not None else default_library()
         library.register(Routine("SOLVFM", (), self._solvfm, doc="Steady state"), replace=True)
@@ -219,10 +265,9 @@ class OpsRun:
     # -- the schedule ----------------------------------------------------------
 
     def _block(self, name: str) -> None:
-        block = self.blocks.get(name)
         if self.trace is not None:
             self.trace.append((name, self._integer("STEPCT"), self._integer("LOOPCT")))
-        if block is not None:
+        for block in self.blocks.get(name, ()):
             self._set("OPBLOK", name.lstrip("$")[:10])
             self.interpreter.run(block)
 
@@ -294,13 +339,9 @@ class OpsRun:
 
     def _damping(self, solver: Any) -> None:
         """``DAMPT`` of the deck: the steps are solved directly, which converges without it."""
-        dampt = float(self.view.control.get("DAMPT", 1.0))
+        dampt = damping(self.view.control)
         if dampt == 1.0:
             return
-        if not 0.0 < dampt <= 2.0:
-            raise OpsUnsupportedError(
-                "SLCRNC with DAMPT outside (0, 2]", f"DAMPT = {dampt} is not run here"
-            )
         if self._point_iteration:
             self._point_iteration = _choose_iteration(solver, esatan=False)
         if dampt not in self._dampt_noted:
@@ -320,9 +361,9 @@ class OpsRun:
         self._iteration_settings(solver)
         self._point_iteration = _choose_iteration(solver, esatan=self.iteration == "esatan")
         self._damping(solver)
-        tmm = getattr(self.model, "tmm", self.model)
-        paused = self._point_iteration or len(getattr(tmm, "heaters", ())) > 0
-        _schedule_formulas(solver, every_iteration=grid.every_iteration or not paused)
+        _schedule_formulas(
+            solver, every_iteration=grid.every_iteration or not self._point_iteration
+        )
         self._set("SOLVER", "TRTH")
         self._set("MODULE", "SLCRNC")
         start, first_end = grid.times(0)
@@ -343,6 +384,10 @@ class OpsRun:
                 break
             except _Restart as restart:  # a node status changed between two steps
                 first, forward_done = restart.step, restart.forward_done
+            except OpsUnsupportedError as error:
+                # The solver's own refusal; one of a statement has its line.
+                error.partial = not error.line
+                raise
         if self._unconverged:
             steps = f"in {self._unconverged} of its {grid.steps} time steps"
             self._not_converged("SLCRNC", steps)
@@ -360,27 +405,11 @@ class OpsRun:
     def _grid(self) -> _Grid:
         """SLCRNC's steps from TIMEO to TIMEND, as ESATAN-TMS takes them."""
         control = self.view.control
-        for name in ("TIMEND", "DTIMEI", "OUTINT"):
-            if control.get(name) is None:
-                msg = f"SLCRNC needs the control constant {name}"
-                raise OpsRuntimeError(msg, code="OPS_CONTROL")
         for name, value in control.items():
             refused = refused_control(name, value)
             if refused is not None:
                 raise refused
-        start = float(control.get("TIMEO", 0.0))
-        step, interval = float(control["DTIMEI"]), float(control["OUTINT"])
-        duration = float(control["TIMEND"]) - start
-        if step <= 0.0 or interval <= 0.0 or duration <= 0.0:
-            msg = f"SLCRNC from {start} to {control['TIMEND']}, DTIMEI {step}, OUTINT {interval}"
-            raise OpsRuntimeError(msg, code="OPS_CONTROL")
-        limits = (float(control.get("DTMIN", 0.0)), float(control.get("DTMAX", 1.0e10)))
-        if not limits[0] <= step <= limits[1]:
-            raise OpsUnsupportedError(
-                "SLCRNC with a time step that changes",
-                f"DTIMEI {step} lies outside DTMIN .. DTMAX {limits}: the step would change",
-            )
-        return _Grid.esatan(start, start + duration, step, interval, self._integer("METHOD") == 2)
+        return _Grid.esatan(*time_step(control), self._integer("METHOD") == 2)
 
     def _solve_from(self, solver: Any, grid: _Grid, first: int, forward_done: bool) -> None:
         """Solve steps ``first`` .. the last, a run of the solver per piece of the grid.
@@ -407,6 +436,9 @@ class OpsRun:
             callbacks.after_timestep,
             callbacks.active,
         )
+        heaters = getattr(self.view.tmm, "heaters", None)
+        # The point iteration's core pauses them with the formulas.
+        self._heaters_held = None if self._point_iteration or grid.every_iteration else heaters
         progress = _Progress(grid, _structure(self.model), "start", first, skip=forward_done)
         self._progress = progress
         callbacks.solver_loop = self._on_loop
@@ -428,6 +460,8 @@ class OpsRun:
             callbacks.time_change = saved[1] if saved[1] is not None else _nothing
             callbacks.after_timestep = saved[2] if saved[2] is not None else _nothing
             callbacks.active = saved[3]
+            if self._heaters_held is not None:
+                self._heaters_held.active = True
         if progress.moved:
             old, new = grid.times(progress.step)
             raise OpsUnsupportedError(
@@ -470,6 +504,8 @@ class OpsRun:
             if progress.grid.every_iteration or progress.iterations <= 2:
                 self._block("$VARIABLES1")
                 progress.moved = progress.moved or _structure(self.model) != progress.structure
+            if progress.iterations == 2 and self._heaters_held is not None:
+                self._heaters_held.active = False  # Until the step ends, as ESATAN's.
 
     def _on_time_change(self, context: Any) -> None:
         progress = self._current()
@@ -481,6 +517,8 @@ class OpsRun:
 
     def _on_step_end(self, context: object) -> None:
         progress = self._current()
+        if self._heaters_held is not None:
+            self._heaters_held.active = True
         step = progress.step
         end = progress.grid.times(step)[1]
         reached = getattr(context, "time", None)
@@ -701,10 +739,9 @@ def _schedule_formulas(solver: Any, *, every_iteration: bool) -> None:
     its first two iterations, or before every iteration with METHOD = 2.
     The direct solve needs few iterations and each goes far, so after two of
     them the data would stay those of temperatures not yet converged: it
-    refreshes them before every one, unless the model has heaters, which the
-    core evaluates with the formulas and ESATAN switches on its own schedule.
-    The core's ``formula_iterations`` is the number of iterations before
-    which the formulas run, 0 for all of them.
+    refreshes them before every one.  The core's ``formula_iterations`` is the
+    number of iterations before which the formulas run, and with them the
+    model's heaters; 0 for all of them.
     """
     if hasattr(solver, "formula_iterations"):
         solver.formula_iterations = 0 if every_iteration else 2

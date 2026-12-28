@@ -701,6 +701,15 @@ class ESATANReader:
         return {key: list(parts) for key, parts in self._conductor_parts.items() if len(parts) > 1}
 
     @property
+    def folded_constants(self) -> frozenset[str]:
+        """The INTEGER constants whose value a node or conductor expression holds, not their name.
+
+        An operations block that changes one of them does not change those
+        expressions here, as it does in ESATAN-TMS.
+        """
+        return frozenset(self._folded_constants)
+
+    @property
     def block_texts(self) -> dict[str, str]:
         """Raw text for each ESATAN block found by ``parse_analysis_file``.
 

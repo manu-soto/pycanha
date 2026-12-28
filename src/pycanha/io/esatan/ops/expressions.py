@@ -245,6 +245,13 @@ class ExpressionParser:
         number = _literal(self.take())
         if not isinstance(number, ir.IntConst):
             raise self.error(f"{token.text}:{submodel.text}: needs a node number")
+        if self.at_op("("):
+            raise OpsUnsupportedError(
+                "node offset in a submodel",
+                f"{token.text}{number.value}(...) counts the nodes of submodel {submodel.text}",
+                line=self.line,
+                source=self.source,
+            )
         return ir.Name(f"{token.text.upper()}:{submodel.text}:{number.value}")
 
     def arguments(self) -> tuple[ir.Expr | ir.Slice, ...]:

@@ -60,6 +60,9 @@ or in the one given as the second argument:
    The reports of ``$OUTPUTS`` (``PRNDTB``...) go to the listing. ``PRNCSV``,
    ``DMPTMD`` and ``SAVET`` write the files the model names.
 
+A new run in the same folder replaces the results of the one before. The files
+the model named itself stay, because it may read one, and a note lists them.
+
 ``entities`` chooses the nodal entities saved and ``csv`` those also written as
 tables:
 
@@ -98,7 +101,13 @@ statements:
    run("heated_plate.d", allow=("DECK_FLUID_CONDUCTOR",))
 
 Leaving something out can change the results: whether it matters is for the
-person who knows the model to say. A mistake of the file cannot be allowed.
+person who knows the model to say. A specification such as ``SAVE`` or
+``COMMON`` takes its whole block with it.
+
+Some of the list has no name in brackets, and the file has to be changed: its
+mistakes, and an array or an ``INTEGER`` constant that a block changes while a
+formula of ``$NODES`` or ``$CONDUCTORS`` reads it, which here would keep the
+value of the file.
 
 What is supported, in short:
 
@@ -111,10 +120,16 @@ What is supported, in short:
   ``pycanha.io.esatan.ops.default_library()``.
 
 Fluid networks, ``$EVENTS``, routines in Fortran and the other transient
-solutions are not.
+solutions are not. In the operations blocks of a submodel, neither are the
+library routines that choose nodes by a text or by ``CURRENT``, node
+identifiers (``D2``), node offsets (``T2(1)``) and conductors between nodes
+given by variables: only the blocks of the main model can use them.
+
+``PRINT`` and ``WRITE`` are left out with a warning: their texts and files are
+not written.
 
 A few things depend on values and only show when the run reaches them, such as
-a conductor between nodes given by variables. The run stops there with an
+a node whose status changes within a time step. The run stops there with an
 error, and what it had solved until then is saved.
 
 

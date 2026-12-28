@@ -10,12 +10,12 @@ A group (ESATAN's ``ZLABEL`` argument) is one of:
   (:class:`~.entities.ThermalModelView` ``labels``); without them such a
   group is refused.
 
-The submodel designator (``CNAME``) may be ``CURRENT`` or ``ONLY``, which
-mean the whole model here; submodel parts of a list (``'#sub:1-5'``) and node
-aliases in a list are refused.  The entity (``ZENT``) is a node entity the
-model view holds (``T``, ``C``, ``QI``...).  As a run of ESATAN-TMS 2026
-shows: ``GRPAVE`` is the plain mean over the nodes, boundary nodes included;
-a group that selects no node gives NaN for the four functions, with a
+The submodel designator (``CNAME``) may be ``CURRENT``, the whole model, or
+``ONLY`` in a model without submodels, where it is the same; submodel parts of
+a list (``'#sub:1-5'``) and node aliases in a list are refused.  The entity
+(``ZENT``) is a node entity the model view holds (``T``, ``C``, ``QI``...).  As
+a run of ESATAN-TMS 2026 shows: ``GRPAVE`` is the plain mean over the nodes,
+boundary nodes included; a group that selects no node gives NaN for the four functions, with a
 warning (ESATAN reports a failure and goes on), and ``SETNDR`` on it sets
 nothing.
 """

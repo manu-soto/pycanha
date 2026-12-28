@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
+import pycanha_core as pcc
 import pytest
 
 from pycanha import ThermalModel
@@ -214,6 +215,38 @@ def test_a_step_ends_with_the_properties_of_its_own_temperatures(tmp_path: Path)
     assert found[0] == pytest.approx(found[1], abs=1e-7)
 
 
+@pytest.mark.skipif(not hasattr(pcc.tmm, "Heaters"), reason="pycanha-core without native heaters")
+@pytest.mark.parametrize("method", ["METHOD = 0", "METHOD = 2"])
+def test_a_heater_elsewhere_changes_no_property(tmp_path: Path, method: str) -> None:
+    """Of nodes 1 and 2, with a heater on node 3 that is joined to the sink alone."""
+    heater = (
+        "CALL HEATER_DEFINE('H1', 'FAR', -500.0D0, -499.0D0, 1, 'FAR', 0, 0, 1.0D0, 0, 1.0D0,",
+        "     &1.0D0, 1, 0, 1, 0.0D0, 1.0D0, -500.0D0)",
+    )
+    nodes = (
+        "D1 = 'HOT', T = -150.0, C = INTRP1(T1, CP, 1);\n"
+        "D2 = 'MID', T = -150.0, C = INTRP1(T2, CP, 1);\n"
+        "D3 = 'FAR', T = -150.0, C = 1.0;\nB9 = 'SINK', T = 50.0;"
+    )
+    conductors = (
+        "GL(1, 9) = 0.05;\nGR(1, 9) = 0.05;\nGL(1, 2) = CNDFN1(T1, T2, CP, 1) * 0.01;\n"
+        "GL(3, 9) = 1.0;"
+    )
+    arrays = "$REAL\nCP(2, 3) = -150.0, 5.0, -50.0, 80.0, 50.0, 100.0;"
+    found = []
+    for initial in ("", "\n".join([fixed_form(heater[0]), heater[1]])):
+        deck = _deck(
+            tmp_path,
+            "\n".join([fixed_form(method), TRANSIENT_CALL]),
+            nodes=nodes,
+            conductors=conductors,
+            arrays=arrays,
+            initial=initial,
+        )
+        found.append(run(deck).solutions["transient"].T.values)
+    assert found[1] == pytest.approx(found[0], abs=1e-7)
+
+
 def test_the_results_are_saved_as_hdf5_and_csv(plate: Path, tmp_path: Path) -> None:
     folder = tmp_path / "out"
     result = run(plate, folder, entities=("T", "QR"), csv=("t", "QR"))
@@ -262,6 +295,23 @@ def test_a_run_shows_what_it_solved_and_where(plate: Path, tmp_path: Path) -> No
     assert "steady: 1 output time, 0 s" in text
     assert "transient: 13 output times, 0 to 12000 s" in text
     assert str(tmp_path / "out") in text
+
+
+def test_the_results_of_an_earlier_run_do_not_stay(tmp_path: Path) -> None:
+    """Those of its own names go; the others are the deck's and are listed."""
+    folder = tmp_path / "out"
+    run(_deck(tmp_path, "\n".join([STEADY_CALL, TRANSIENT_CALL])), folder)
+    (folder / "MINE.CSV").write_text("1", encoding="utf-8")
+    result = run(_deck(tmp_path), folder)
+    names = {path.name for path in folder.iterdir()}
+    assert "deck_steady_T.csv" in names
+    assert "deck_transient_T.csv" not in names
+    (said,) = [d.message for d in result.diagnostics if d.code == "DECK_EARLIER_FILES"]
+    assert said.startswith("MINE.CSV:")
+    # A deck that is refused leaves what there was.
+    with pytest.raises(DeckNotSupportedError):
+        run(_deck(tmp_path, fixed_form("CALL SLGEAR")), folder)
+    assert (folder / "deck_steady_T.csv").exists()
 
 
 def test_a_solution_starts_when_the_time_goes_back(tmp_path: Path) -> None:
@@ -367,7 +417,7 @@ def test_a_mistake_of_the_deck_cannot_be_allowed(tmp_path: Path) -> None:
     with pytest.raises(DeckNotSupportedError) as caught:
         run(deck, allow=("NOTHERE", "OPS_UNKNOWN_NAME"))
     assert all(problem.allow is None for problem in caught.value.problems)
-    assert "What has to be corrected in the deck:" in str(caught.value)
+    assert "What has to be changed in the deck:" in str(caught.value)
 
 
 def test_the_same_problem_is_said_once_with_its_places(tmp_path: Path) -> None:
@@ -389,8 +439,9 @@ def test_a_literal_of_another_type_is_refused_or_converted(tmp_path: Path) -> No
     arrays = "$REAL\nX(2) = 0.0, 100.0;\nY(2) = 0.0, 10.0;"
     call = "QI1 = INTCYC({}, X, Y, 1, 100.0D0, 0.0)"
     deck = _deck(tmp_path, arrays=arrays, variables1=fixed_form(call.format("20.0")))
-    with pytest.raises(DeckNotSupportedError, match="REAL"):
+    with pytest.raises(DeckNotSupportedError, match="argument_mismatch='convert'") as caught:
         run(deck)
+    assert [problem.allow for problem in caught.value.problems] == [None]
     result = run(deck, argument_mismatch="convert")
     assert result.solutions["steady"].T.values[0, 0] - TABS == pytest.approx(4.0)
     assert "OPS_ARGUMENT_CONVERTED" in result.diagnostics.codes()
@@ -406,6 +457,9 @@ def test_control_constants_with_no_effect_are_reported(tmp_path: Path) -> None:
     assert len(said) == 1
     assert "RELXMA" in said[0]
     assert "NLOOP" not in said[0]
+    # Nor does it do more when a block sets it.
+    result = run(_deck(tmp_path, initial=fixed_form("RELXMA = 0.5D0", "NLOOP = 400")))
+    assert [d.message for d in result.diagnostics if d.code == "DECK_CONTROL_NOT_USED"] == said
 
 
 def test_an_inactive_node_used_by_a_block_is_named(tmp_path: Path) -> None:
@@ -415,6 +469,70 @@ def test_an_inactive_node_used_by_a_block_is_named(tmp_path: Path) -> None:
     with pytest.raises(DeckNotSupportedError, match="inactive") as caught:
         run(_deck(tmp_path, nodes=nodes, variables1=fixed_form("QI5 = 1.0D0")))
     assert caught.value.problems[0].allow == "entity of an inactive node"
+
+
+@pytest.mark.parametrize(
+    ("blocks", "name"),
+    [
+        ({"initial": fixed_form("TAB(2, 1) = 1.0D0", "TAB(2, 2) = 1.0D0")}, "TAB"),
+        ({"initial": fixed_form("NK = 4")}, "NK"),
+        (
+            {
+                "initial": fixed_form("CALL OUTER(TAB(2, 1))"),
+                "subroutines": fixed_form(
+                    *("SUBROUTINE OUTER(X)", "DOUBLE PRECISION X", "CALL INNER(X)", "END"),
+                    *("SUBROUTINE INNER(Y)", "DOUBLE PRECISION Y", "Y = 1.0D0", "END"),
+                ),
+            },
+            "TAB",
+        ),
+    ],
+)
+def test_data_a_formula_would_not_follow_cannot_be_changed(
+    tmp_path: Path, blocks: dict[str, str], name: str
+) -> None:
+    """ESATAN reads the table and the constant again; pycanha's formulas hold their first value."""
+    data = {
+        "nodes": (
+            "D1 = 'HOT', T = 20.0, C = 100.0, QI = 5.0;\n"
+            "D2 = 'TWO', T = 20.0, C = 100.0 * NK, QI = 5.0;\nB9 = 'SINK', T = 0.0;"
+        ),
+        "conductors": "GL(1, 9) = INTRP1(T1, TAB, 1);\nGL(2, 9) = 0.5 * NK;",
+        "arrays": "$REAL\nTAB(2, 2) = -100.0, 0.5, 100.0, 0.5;",
+        "control": "RELXCA = 1.0D-9; NLOOP = 500;\n$INTEGER\nNK = 1;",
+    }
+    assert run(_deck(tmp_path, **data)).solutions["steady"].T.values[0, 0] - TABS == pytest.approx(
+        10.0
+    )
+    with pytest.raises(DeckNotSupportedError, match=f"{name} is changed by") as caught:
+        run(_deck(tmp_path, **data, **blocks))
+    assert {problem.allow for problem in caught.value.problems} == {None}
+    # A local variable of that name is another thing.
+    local = fixed_form("SUBROUTINE OWN(TAB)", "DOUBLE PRECISION TAB", "TAB = 1.0D0", "END")
+    run(_deck(tmp_path, **data, subroutines=local, initial=fixed_form("CALL OWN(XLOC)")))
+
+
+def test_an_inactive_node_has_its_place_among_the_others(tmp_path: Path) -> None:
+    """QI1(1) is that of the node after node 1, the inactive one."""
+    data = {
+        "nodes": (
+            "D1 = 'HOT', T = 20.0, C = 100.0, QI = 5.0;\nX5 = 'OFF', T = 0.0;\n"
+            "D6 = 'NEXT', T = 20.0, C = 1.0;\nB9 = 'SINK', T = 0.0;"
+        ),
+        "conductors": "GL(1, 9) = 0.5;\nGL(6, 9) = 0.5;",
+    }
+    result = run(_deck(tmp_path, **data, variables1=fixed_form("QI1(2) = 3.0D0")))
+    assert result.solutions["steady"].T.values[0] - TABS == pytest.approx([10.0, 6.0, 0.0])
+    with pytest.raises(DeckNotSupportedError, match="QI5: the node is inactive"):
+        run(_deck(tmp_path, **data, variables1=fixed_form("QI1(1) = 3.0D0")))
+
+
+def test_a_specification_takes_its_block_with_it(tmp_path: Path) -> None:
+    deck = _deck(tmp_path, variables1=fixed_form("SAVE X", "QI1 = 10.0D0"))
+    with pytest.raises(DeckNotSupportedError, match="leaves out its whole block"):
+        run(deck)
+    result = run(deck, allow="SAVE")
+    assert result.solutions["steady"].T.values[0, 0] - TABS == pytest.approx(10.0)
 
 
 # -- how a run ends ----------------------------------------------------------------
@@ -448,6 +566,15 @@ def test_an_unsupported_statement_seen_only_when_it_runs_says_how_to_go_on(tmp_p
     assert any(f"allow=({caught.value.construct!r},)" in note for note in caught.value.__notes__)
     result = run(deck, allow=(caught.value.construct,))
     assert list(result.solutions) == ["steady"]
+
+
+def test_a_transient_that_stops_half_way_is_not_left_out(tmp_path: Path) -> None:
+    """Skipping SLCRNC then would pass half a solution for a whole one."""
+    boundary = "IF (TIMEN .GT. 200.0D0 .AND. LOOPCT .EQ. 1) CALL STATST('N1', 'B')"
+    deck = _deck(tmp_path, TRANSIENT_CALL, variables1=fixed_form(boundary))
+    with pytest.raises(OpsUnsupportedError, match="cannot change its network") as caught:
+        run(deck, allow=("node status changed during the iterations of a time step",))
+    assert not any("allow=" in note for note in caught.value.__notes__)
 
 
 def test_a_solution_that_did_not_converge_is_reported(tmp_path: Path) -> None:

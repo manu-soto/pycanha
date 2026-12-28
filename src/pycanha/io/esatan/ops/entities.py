@@ -34,7 +34,6 @@ by a data-block expression.
 
 from __future__ import annotations
 
-import bisect
 import math
 import re
 from typing import TYPE_CHECKING, Any
@@ -419,6 +418,7 @@ class ThermalModelView:
         )
         self.types = {name.upper(): ftype for name, ftype in (types or {}).items()}
         self._inactive = frozenset(self._key_of(node) for node in inactive)
+        self._places: list[int] = []
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
         for node, deck in (deck_temperatures or {}).items():
             key = self._key_of(node)
@@ -454,6 +454,7 @@ class ThermalModelView:
         (:mod:`pycanha.tmm.keys`), after every node of ROOT.
         """
         self._numbers = sorted(node_keys.keys(self.tmm))
+        self._places = sorted({*self._numbers, *self._inactive})
         self._pairs = {}
         for kind, attribute in _COUPLINGS.items():
             first, second, _ = node_keys.coupling_keys(getattr(self.tmm, attribute))
@@ -472,6 +473,14 @@ class ThermalModelView:
     def node_numbers(self) -> list[int]:
         """Every node of the model by key, ascending: the node numbers when it has no submodels."""
         return list(self._numbers)
+
+    def node_places(self) -> list[int]:
+        """Every node by key in the order of ESATAN's internal numbers, the inactive ones too."""
+        return list(self._places)
+
+    def node_name(self, number: int) -> str:
+        """A node by key as pycanha-core writes it: ``"12"``, ``"panel:12"``."""
+        return self._text(number)
 
     def submodel_names(self) -> dict[int, str]:
         """The name of each submodel that holds nodes, by its id in a node's key."""
@@ -584,22 +593,28 @@ class ThermalModelView:
         return self._offset_node(match.group(1).upper(), name, base, args)
 
     def _offset_node(self, entity: str, name: str, base: int, args: Sequence[Value]) -> Ref:
-        """``T10(5)``: the entity of the node ``args[0]`` places after node ``base`` (a key)."""
-        position = bisect.bisect_left(self._numbers, base)
-        if position == len(self._numbers) or self._numbers[position] != base:
+        """``T10(5)``: the entity of the node ``args[0]`` places after node ``base``.
+
+        Among the nodes of the main model, the inactive ones included, as ESATAN
+        counts them.
+        """
+        position = internal_number(self._places, base) - 1
+        if position < 0:
             raise OpsRuntimeError(f"node {base} does not exist", code="OPS_UNKNOWN_NODE")
         target = position + int(args[0])
-        if not 0 <= target < len(self._numbers):
+        in_model = 0 <= target < len(self._places)
+        if not in_model or node_keys.submodel(self._places[target]) != node_keys.ROOT:
             msg = f"{name}({args[0]}) is past the model's node numbers"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")
-        return self._node_entity(entity, self._numbers[target])
+        return self._node_entity(entity, self._places[target])
 
     # -- helpers -------------------------------------------------------------
 
     def _node_entity(self, entity: str, number: int) -> NodeEntity:
         if entity in _NOT_HELD:
+            text = self._entity_text(entity, number)
             raise OpsUnsupportedError(
-                f"node entity {entity}", f"{entity}{number}: pycanha holds no {entity} of a node"
+                f"node entity {entity}", f"{text}: pycanha holds no {entity} of a node"
             )
         if number in self._inactive:
             raise OpsUnsupportedError(
@@ -685,7 +700,7 @@ class ThermalModelView:
         return found[0] if found is not None else None
 
     def _node_id(self, name: str, number: int) -> Constant:
-        internal = internal_number(self._numbers, number)
+        internal = internal_number(self._places, number)
         if internal == 0:
             msg = f"{name}: node {number} does not exist"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")

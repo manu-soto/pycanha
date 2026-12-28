@@ -89,9 +89,10 @@ def parse_subroutines(
     *,
     first_line: int = 1,
     source: str = "",
+    submodel: str = "",
     diagnostics: DiagnosticCollector | None = None,
 ) -> list[UserRoutine]:
-    """The routines of a ``$SUBROUTINES`` block."""
+    """The routines of a ``$SUBROUTINES`` block, of ``submodel`` if it is not the main model's."""
     lines = logical_lines(text, first_line=first_line, source=source)
     routines: list[UserRoutine] = []
     i = 0
@@ -107,7 +108,13 @@ def parse_subroutines(
         kind, name = head.group(2).upper(), head.group(3).upper()
         params = tuple(p.strip().upper() for p in (head.group(4) or "").split(",") if p.strip())
         type_word = re.sub(r"\s|\*.*", "", (head.group(1) or "").upper())
-        body = parse_lines(lines[i + 1 : end], name=name, source=source, diagnostics=diagnostics)
+        body = parse_lines(
+            lines[i + 1 : end],
+            name=name,
+            source=source,
+            submodel=submodel,
+            diagnostics=diagnostics,
+        )
         routines.append(
             UserRoutine(
                 name,

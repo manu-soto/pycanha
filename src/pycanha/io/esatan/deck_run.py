@@ -16,8 +16,10 @@ anything is solved.  If there is any, nothing is solved: the
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -49,12 +51,13 @@ from .ops import (
     logical_lines,
     parse_block,
 )
-from .ops.entities import CONTROL_DEFAULTS
+from .ops.entities import CONTROL_CONSTANTS, CONTROL_DEFAULTS
 from .ops.ftypes import FType
-from .ops.preflight import check
+from .ops.preflight import changed_names, check
 from .ops.storage import FArray
 from .ops.subroutines import UserRoutine, define, parse_subroutines
 from .statement_translator import code_lines
+from .submodels import split_operations
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
@@ -74,11 +77,22 @@ _CONTROLS_USED = frozenset(
         *("NLOOP", "OUTIME", "OUTINT", "PABS", "RELXCA", "STEFAN", "TABS", "TIMEND", "TIMEO"),
     }
 )
+#: Those the blocks may set for themselves: times and counters, and texts of the reports.
+_CONTROLS_TOLD = frozenset(
+    {
+        *("DTIMEU", "HEADER", "LOOPCT", "MODULE", "OPBLOK", "SOLTYP", "SOLVER", "STEPCT"),
+        *("TFORM", "TFORMF", "THEAD", "TIMEM", "TIMEN"),
+    }
+)
 #: ESATAN's name of each kind of solution (``SOLVER``) and ours.
 _KINDS = {"SSTH": "steady", "TRTH": "transient"}
 #: The codes of a literal of another type than the routine takes.
 _MISMATCHES = frozenset({"DECK_UNSUPPORTED_ARGUMENT", "OPS_UNSUPPORTED_ARGUMENT"})
 _NO_EVENTS = "$EVENTS: pycanha runs no event-based solution"
+#: How to go on with a value of another type than a routine takes.
+_CONVERT = "argument_mismatch='convert'"
+_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_STRING_RE = re.compile(r"'[^']*'")
 #: How many places the error shows for one problem.
 _MOST_PLACES = 5
 
@@ -88,8 +102,8 @@ class DeckProblem:
     """Something in a deck that :func:`run` does not solve with.
 
     ``allow`` is the name that makes :func:`run` go on without it, ``None``
-    for a mistake of the deck, which has to be corrected.  ``where`` is the
-    block and the line in it, counted from the block's keyword.
+    when nothing does and the deck has to be changed.  ``where`` is the block
+    and the line in it, counted from the block's keyword.
     """
 
     message: str
@@ -177,12 +191,14 @@ def run(
           ``SAVET``), under the names the deck gives them, and its reports in
           ``<deck>_listing.out``.
 
-        Files of these names are replaced.  ``FETCHT`` looks for its file here
+        Files of these names are replaced, and the results of an earlier run of
+        the deck are removed before solving.  ``FETCHT`` looks for its file here
         first and then beside the deck.
     allow
         Unsupported constructs to go on without, by the names
         :class:`DeckNotSupportedError` gives.  Their statements are left out,
-        each with a diagnostic when the run reaches it.
+        each with a diagnostic when the run reaches it; a specification such as
+        ``SAVE`` takes its whole block with it.
     entities
         The nodal entities saved at every output time, by ESATAN name.
     csv
@@ -221,11 +237,11 @@ def run(
     )
     for item in reader.diagnostics:
         diagnostics.add(item.severity, item.code, item.message, line=item.line)
-    _report_unused_controls(reader, diagnostics)
 
     program = _Program.read(deck, reader)
+    _report_unused_controls(reader, program, diagnostics)
     view = _view(model, reader)
-    allowed = {name.upper() for name in allow}
+    allowed = {name.upper() for name in ([allow] if isinstance(allow, str) else allow)}
     folder = Path(directory) if directory is not None else deck.with_name(f"{deck.stem}_pycanha")
     listing = folder / f"{deck.stem}_listing.out"
     output = Output(folder, listing_name=listing.name, read_from=deck.parent)
@@ -245,21 +261,23 @@ def run(
     )
     define(operations.interpreter, program.routines)
     found = _reading_problems(reader) + program.problems(operations.interpreter, view)
+    found += program.stale_data(reader)
     problems = [p for p in found if p.allow is None or p.allow.upper() not in allowed]
     if problems:
         raise DeckNotSupportedError(deck, problems)
     if program.events:
         diagnostics.unsupported("DECK_EVENTS", f"{_NO_EVENTS}; the block is left out")
 
-    folder.mkdir(parents=True, exist_ok=True)
-    listing.unlink(missing_ok=True)  # An Output adds to the one it finds.
+    _make_ready(folder, deck, listing, diagnostics)
     try:
         operations.run()
     except OpsStop as stop:
         diagnostics.info("DECK_STOP", f"the deck ended the run: {stop}", line=stop.line)
     except (Exception, KeyboardInterrupt) as error:
         diagnostics.error("DECK_RUN_FAILED", f"{type(error).__name__}: {error}")
-        if isinstance(error, OpsUnsupportedError):
+        if isinstance(error, OpsUnsupportedError) and error.code in _MISMATCHES:
+            error.add_note(f"To take the value as written: {_CONVERT}")
+        elif isinstance(error, OpsUnsupportedError) and not error.partial:
             error.add_note(f"To run the deck without it: allow=({error.construct!r},)")
         output.close()
         _save(deck, folder, model, recorder, tables, diagnostics)
@@ -278,7 +296,8 @@ def run(
 class _Program:
     """The operations blocks of a deck, parsed, and what is wrong with their text."""
 
-    blocks: dict[str, ir.Block] = field(default_factory=dict)
+    #: Of each block, one for each model that has it, in the order they run.
+    blocks: dict[str, list[ir.Block]] = field(default_factory=dict)
     routines: list[UserRoutine] = field(default_factory=list)
     errors: list[OpsError] = field(default_factory=list)
     #: The statements of each block by line, to show where a problem is.
@@ -294,17 +313,53 @@ class _Program:
             text = texts.get(name, "")
             if not text.strip():
                 continue
-            source = f"{deck.name} {name}"
-            try:
-                for line in logical_lines(text, source=source):
-                    program.statements[source, line.line] = line.text
-                if name == "$SUBROUTINES":
-                    program.routines = parse_subroutines(text, source=source)
-                else:
-                    program.blocks[name] = parse_block(text, name=name, source=source)
-            except OpsError as error:
-                program.errors.append(error)
+            for model, _, part in split_operations(text):
+                submodel = reader.submodels[model - 1] if model else ""
+                program._read_part(deck, name, submodel, part)
         return program
+
+    def _read_part(self, deck: Path, name: str, submodel: str, text: str) -> None:
+        """Parse the block ``name`` of the main model or of ``submodel``."""
+        source = f"{deck.name} {name}" + (f" of {submodel}" if submodel else "")
+        try:
+            for line in logical_lines(text, source=source):
+                self.statements[source, line.line] = line.text
+            if name == "$SUBROUTINES":
+                self.routines += parse_subroutines(text, source=source, submodel=submodel)
+            else:
+                block = parse_block(text, name=name, source=source, submodel=submodel)
+                self.blocks.setdefault(name, []).append(block)
+        except OpsError as error:
+            self.errors.append(error)
+
+    def changed_names(self) -> list[tuple[ir.Block, ir.Stmt, str]]:
+        """Every name of the model the blocks and routines give a value."""
+        return changed_names(chain(*self.blocks.values()), self.routines)
+
+    def stale_data(self, reader: ESATANReader) -> list[DeckProblem]:
+        """What the blocks change of which the data blocks' formulas keep the first value.
+
+        The reader puts an INTEGER constant into the formula by its value, and
+        pycanha interpolates in its own copy of an array.
+        """
+        text = " ".join(
+            _STRING_RE.sub("", line).partition("#")[0]
+            for name in ("$LOCALS", "$NODES", "$CONDUCTORS")
+            for line in reader.block_texts.get(name, "").splitlines()
+        )
+        used = {name.upper() for name in _NAME_RE.findall(text)}
+        arrays = used & {name.upper() for name in (*reader.array_definitions, *reader.tables)}
+        folded = {name.upper() for name in reader.folded_constants}
+        found = []
+        for body, stmt, name in self.changed_names():
+            if name in arrays or name in folded:
+                message = (
+                    f"{name} is changed by the operations blocks, and the formulas of the data "
+                    "blocks that read it would keep the value of the deck"
+                )
+                error = OpsUnsupportedError("changed data of a formula", message)
+                found.append(self._problem(error.at(stmt.line, body.source), None))
+        return found
 
     def problems(self, interpreter: Interpreter, view: ThermalModelView) -> list[DeckProblem]:
         """What the blocks ask for that ``interpreter`` cannot run on ``view``.
@@ -316,16 +371,17 @@ class _Program:
         if self.events:
             found.append(DeckProblem(_NO_EVENTS, "$EVENTS", "$EVENTS", self.events[0]))
         found += [self._problem(error, None) for error in self.errors]
-        for error in check(interpreter, view, self.blocks.values(), self.routines):
+        for error in check(interpreter, view, chain(*self.blocks.values()), self.routines):
             allow = error.construct if isinstance(error, OpsUnsupportedError) else None
             found.append(self._problem(error, None if error.code in _MISMATCHES else allow))
         return found
 
     def _problem(self, error: OpsError, allow: str | None) -> DeckProblem:
-        block = error.source.rpartition(" ")[2]
-        where = f"{block} line {error.line}" if error.line else "$CONTROL"
+        block = error.source.rpartition(" $")[2]
+        where = f"${block} line {error.line}" if error.line else "$CONTROL"
         statement = self.statements.get((error.source, error.line), "")
-        return DeckProblem(error.message, allow, where, statement)
+        way = f"; {_CONVERT} takes it as written" if error.code in _MISMATCHES else ""
+        return DeckProblem(error.message + way, allow, where, statement)
 
 
 def _reading_problems(reader: ESATANReader) -> list[DeckProblem]:
@@ -351,7 +407,7 @@ def _problems_text(deck: Path, problems: Sequence[DeckProblem]) -> str:
     allowed = list(dict.fromkeys(allow for allow, _ in places if allow is not None))
     for title, wanted in (
         ("What pycanha does not do yet:", True),
-        ("What has to be corrected in the deck:", False),
+        ("What has to be changed in the deck:", False),
     ):
         chosen = {key: found for key, found in places.items() if (key[0] is not None) is wanted}
         if chosen:
@@ -370,16 +426,47 @@ def _problems_text(deck: Path, problems: Sequence[DeckProblem]) -> str:
     return "\n".join(lines)
 
 
-def _report_unused_controls(reader: ESATANReader, diagnostics: DiagnosticCollector) -> None:
-    unused = [
+def _report_unused_controls(
+    reader: ESATANReader, program: _Program, diagnostics: DiagnosticCollector
+) -> None:
+    unused = {
         name
         for name, value in _controls(reader).items()
         if name not in _CONTROLS_USED and value != CONTROL_DEFAULTS.get(name)
-    ]
+    }
+    for _, _, name in program.changed_names():
+        if name in CONTROL_CONSTANTS and name not in _CONTROLS_USED and name not in _CONTROLS_TOLD:
+            unused.add(name)
     if unused:
         diagnostics.warning(
             "DECK_CONTROL_NOT_USED",
-            f"$CONTROL {', '.join(sorted(unused))}: pycanha's solution does not use them",
+            f"{', '.join(sorted(unused))}: pycanha's solution does not use these control constants",
+        )
+
+
+def _make_ready(folder: Path, deck: Path, listing: Path, diagnostics: DiagnosticCollector) -> None:
+    """The folder of the results, without those of an earlier run.
+
+    Only the files this module names are removed; the deck's own files of an
+    earlier run (``PRNCSV``, ``DMPTMD``) are listed, for the deck may read one.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    kinds, entities = "|".join(_KINDS.values()), "|".join(ESATAN_NODE_ATTRS)
+    own = re.compile(
+        rf"{re.escape(deck.stem)}(_({kinds})(_\d+)?_({entities})\.csv|_diagnostics\.txt|\.h5)"
+    )
+    left = []
+    for path in sorted(folder.iterdir()):
+        if path == listing or own.fullmatch(path.name):
+            path.unlink()
+        elif re.fullmatch(r"\.(csv|unf|tmd\d*)", path.suffix, re.IGNORECASE):
+            left.append(path.name)
+    if left:
+        names = ", ".join(left[:_MOST_PLACES]) + (", ..." if len(left) > _MOST_PLACES else "")
+        diagnostics.info(
+            "DECK_EARLIER_FILES",
+            f"{names}: in the results folder before the run; those the deck does not write "
+            "again are of an earlier one",
         )
 
 

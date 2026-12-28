@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 import pytest
@@ -112,6 +112,9 @@ def test_every_problem_is_found_with_its_line_whether_or_not_it_would_be_reached
         ("CALL STATST('N2')", "OPS_CALL"),
         ("QI1 = INTRP1(20.0, TAB, 1)", "OPS_UNSUPPORTED_ARGUMENT"),
         ("QI1 = INTRP1(-20, TAB, 1)", "OPS_UNSUPPORTED_ARGUMENT"),
+        ("QI1 = VAL(3)", "OPS_ARRAY_BOUNDS"),
+        ("TAB(3, 1) = 1.0D0", "OPS_ARRAY_BOUNDS"),
+        ("QI1 = VAL + 1.0D0", "OPS_TYPE"),
     ],
 )
 def test_a_mistake_that_shows_in_the_text(line: str, code: str) -> None:
@@ -159,11 +162,56 @@ def test_a_routine_in_fortran_is_named() -> None:
 
 def test_the_control_constants_of_the_transient_solution() -> None:
     """Those SLCRNC refuses, only when it is called and no block sets them."""
+    times: Any = {"TIMEND": 60.0, "DTIMEI": 10.0, "OUTINT": 20.0}
     assert _check("QI1 = 1.0D0", DTMAX=5.0, METHOD=1) == []
-    assert len(_check("CALL SLCRNC", METHOD=1)) == 1
-    assert _check("METHOD = 2", "CALL SLCRNC", METHOD=1) == []
-    (error,) = _check("METHOD = 1")
+    assert _check("CALL SLCRNC", **times) == []
+    assert len(_check("CALL SLCRNC", METHOD=1, **times)) == 1
+    assert _check("METHOD = 2", "CALL SLCRNC", METHOD=1, **times) == []
+    assert _check("METHOD = 1") == []
+    (error,) = _check("METHOD = 1", "CALL SLCRNC", **times)
     assert error.line == 1
+
+
+@pytest.mark.parametrize(
+    ("control", "code"),
+    [
+        ({"TIMEND": None}, "OPS_CONTROL"),
+        ({"OUTINT": 0.0}, "OPS_CONTROL"),
+        ({"DTMAX": 5.0}, "OPS_UNSUPPORTED"),
+        ({"DAMPT": 3.0}, "OPS_UNSUPPORTED"),
+    ],
+)
+def test_times_slcrnc_cannot_run_with(control: dict[str, Any], code: str) -> None:
+    given = {"TIMEND": 60.0, "DTIMEI": 10.0, "OUTINT": 20.0, **control}
+    times: Any = {name: value for name, value in given.items() if value is not None}
+    (error,) = _check("CALL SLCRNC", **times)
+    assert error.code == code
+    # Left to the run when a block sets it, or a routine may through its argument.
+    (name,) = control
+    assert _check(f"{name} = T1", "CALL SLCRNC", **times) == []
+    routines = fixed_form("SUBROUTINE GIVE(X)", "DOUBLE PRECISION X", "X = 1.0D0", "END")
+    assert _check(f"CALL GIVE({name})", "CALL SLCRNC", routines=routines, **times) == []
+
+
+@pytest.mark.parametrize(
+    ("lines", "construct"),
+    [
+        (("DO 10 X = 1, 2", "10| CONTINUE"), "DO variable that is not a local INTEGER"),
+        (("DO 10 NLOOP = 1, 2", "10| CONTINUE"), "DO variable that is not a local INTEGER"),
+        (("DO 10 I = 1.0, 2.0", "10| CONTINUE"), "DO loop with non-INTEGER bounds"),
+        (("REAL X", "INTEGER X"), "a name declared twice"),
+        (("CALL VARIABLES1",), "CALL of the VARIABLES1 block"),
+    ],
+)
+def test_what_the_interpreter_would_refuse_later(lines: tuple[str, ...], construct: str) -> None:
+    assert _constructs(_check(*lines)) == [construct]
+
+
+def test_a_function_whose_type_is_declared_is_a_call() -> None:
+    routines = fixed_form("DOUBLE PRECISION FUNCTION HEAT(X)", "HEAT = QAI1 + X", "END")
+    lines = ("DOUBLE PRECISION HEAT", "QI1 = HEAT(1.0D0)")
+    assert _constructs(_check(*lines, routines=routines)) == ["node entity QAI"]
+    assert _check("DOUBLE PRECISION HEAT(2)", "QI1 = HEAT(1)", routines=routines) == []
 
 
 def test_a_refused_statement_is_found() -> None:
