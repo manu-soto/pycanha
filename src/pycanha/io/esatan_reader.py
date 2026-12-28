@@ -298,6 +298,8 @@ _NODE_T_REF_RE = re.compile(r"(?<![A-Za-z0-9_.:])T(\d+)\b")
 # ``TEMP = unit`` on the $MODEL line.
 _TEMP_OPTION_RE = re.compile(r"^TEMP\s*=\s*([A-Za-z])$", re.IGNORECASE)
 # A signed numeric literal and nothing else.
+_INTEGER_LITERAL_RE = re.compile(r"[+-]?\s*\d+")
+_ZERO_LITERAL_RE = re.compile(r"[+-]?\s*(?:0+(?:\.0*)?|\.0+)(?:[Ee][+-]?\d+)?")
 _SIGNED_LITERAL_RE = re.compile(r"^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?$")
 # The TABS of a $CONTROL section (up to the next keyword).
 _CONTROL_TABS_RE = re.compile(r"^\s*\$CONTROL\b[^$]*?\bTABS\s*=", re.MULTILINE | re.IGNORECASE)
@@ -383,6 +385,11 @@ class ESATANReader:
     METHOD asks for (``formula_iterations``); the default, ``"pycanha"``,
     leaves the solvers as they are.
 
+    ``operations="keep"`` is for a caller that runs the operations blocks
+    itself, as :func:`pycanha.io.esatan.run` does: they stay as text on
+    :attr:`block_texts`, are not translated to Python, and nothing says that
+    they, or the control constants they use, are not applied.
+
     A file with submodels keeps them: each submodel's nodes go to a
     pycanha-core submodel with their numbers as written (``PANEL:3`` is node
     3 of submodel ``panel``; a submodel of a submodel, ``MID:LEAF``, is
@@ -400,6 +407,7 @@ class ESATANReader:
         on_diagnostic: Callable[[Diagnostic], None] | None = None,
         argument_mismatch: Literal["refuse", "convert"] = "refuse",
         solver: Literal["pycanha", "esatan"] = "pycanha",
+        operations: Literal["translate", "keep"] = "translate",
     ) -> None:
         # Accept either a pycanha ThermalModel (preferred) or a bare TMM.
         # Internally everything goes through ``self._tmm``.
@@ -418,6 +426,10 @@ class ESATANReader:
             msg = f"solver must be 'pycanha' or 'esatan', not {solver!r}"
             raise ValueError(msg)
         self._solver = solver
+        if operations not in ("translate", "keep"):
+            msg = f"operations must be 'translate' or 'keep', not {operations!r}"
+            raise ValueError(msg)
+        self._operations = operations
         self._reset("")
 
     def _reset(self, source: str) -> None:
@@ -430,15 +442,20 @@ class ESATANReader:
         )
         # Block text cache populated by parse_analysis_file.
         self._block_texts: dict[str, str] = {}
+        # The operations blocks with their D exponents, which the parser above rewrites.
+        self._written_operations: dict[str, str] = {}
         # The lines between $MODEL and the first block keyword.
         self._title = ""
         # Locals dict from the most recent parse_locals call.
         self._locals: dict[str, str] = {}
-        # Initial node temperatures (recorded as nodes are parsed).
+        # Initial node temperatures (recorded as nodes are parsed): in kelvin, and as written.
         self._initial_temps: dict[int, float] = {}
+        self._written_temperatures: dict[int | str, float] = {}
         # Parsed $ARRAYS: as numpy arrays, and as written (for their elements).
         self._arrays: dict[str, np.ndarray] = {}
         self._array_definitions: dict[str, deck_arrays.DeckArray] = {}
+        # User constants written without a type, which take the type of their value.
+        self._untyped_integers: set[str] = set()
         # $TABLE arrays of $ARRAYS.
         self._tables: dict[str, deck_arrays.DeckTable] = {}
         # Non-numeric NODE/CONDUCTOR expressions, attached as formulas only
@@ -555,6 +572,29 @@ class ESATANReader:
         return dict(self._arrays)
 
     @property
+    def array_definitions(self) -> dict[str, deck_arrays.DeckArray]:
+        """Every array of ``$ARRAYS`` as the file writes it: type, dimensions and values."""
+        return dict(self._array_definitions)
+
+    @property
+    def untyped_integers(self) -> frozenset[str]:
+        """User constants given an integer without a type: INTEGER in an operations block.
+
+        ``MODE = 1;`` before any ``$REAL`` or ``$INTEGER``.  The model holds
+        them as real numbers.
+        """
+        return frozenset(self._untyped_integers)
+
+    @property
+    def written_temperatures(self) -> dict[int | str, float]:
+        """The temperature of every node of ``$NODES`` as written, in the file's scale.
+
+        A node of a submodel is keyed as pycanha-core writes it (``"panel:3"``).
+        The model holds this value plus :attr:`tabs`.
+        """
+        return dict(self._written_temperatures)
+
+    @property
     def node_labels(self) -> dict[int | str, str]:
         """The label of every node of ``$NODES`` that has one, by node number.
 
@@ -665,8 +705,9 @@ class ESATANReader:
         """Raw text for each ESATAN block found by ``parse_analysis_file``.
 
         Includes the operations blocks (``$EVENTS``, ``$SUBROUTINES``,
-        ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1/2``, ``$OUTPUTS``) so a
-        future phase can re-process them.
+        ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1/2``, ``$OUTPUTS``), whose
+        literals keep their ``D`` exponents: ``0.1D0`` is double precision and
+        ``0.1E0`` is not (:func:`pycanha.io.esatan.run` runs these blocks).
         """
         return dict(self._block_texts)
 
@@ -857,6 +898,9 @@ class ESATANReader:
         forgotten first.
         """
         units = _checked_temperature_units(temperature_units)
+        if emit_python_script and self._operations == "keep":
+            msg = "emit_python_script needs operations='translate'"
+            raise ValueError(msg)
         path = Path(filepath)
         self._reset(str(path))
         source = expand_includes(path, relocate_includes=relocate_includes)
@@ -874,20 +918,7 @@ class ESATANReader:
                 "line; ESATAN-TMS reads a keyword only there"
             )
             raise EsatanParseError(msg)
-        # A model copied from elsewhere has no blocks of its own: refused,
-        # rather than read as an empty model.
-        upper = uncommented.upper()
-        implicit = (
-            _IMPLICIT_MODEL_RE.search(uncommented)
-            if any(f"${word}" in upper for word in ("ELEMENT", "EXTERNAL", "REPEAT", "VIRTUAL"))
-            else None
-        )
-        if implicit is not None:
-            msg = (
-                f"{path.name}: ${implicit.group(1).upper()} defines the main model as a copy "
-                "of another one, which has no blocks of its own here"
-            )
-            raise EsatanParseError(msg)
+        _refuse_copied_model(path, uncommented)
         model_match = _MODEL_RE.search(sanitised)
         if model_match is not None:
             options = (model_match.group(2) or "").strip().lstrip(",").strip()
@@ -932,12 +963,7 @@ class ESATANReader:
         # numbers as written; the operations blocks name them so from here on.
         self._place_submodel_nodes()
 
-        # Imperative blocks: translate best-effort to Python (no model change).
-        for block in _OPERATIONS_BLOCKS:
-            if block in self._block_texts:
-                method = getattr(self, "parse_" + block.lstrip("$").lower())
-                method(self._block_texts[block])
-
+        self._read_operations_blocks()
         if emit_python_script:
             target = (
                 Path(python_script_path)
@@ -947,6 +973,15 @@ class ESATANReader:
             emit_script(target, path.stem, self._translated_blocks)
         self._diagnostics.report()
         return self._diagnostics
+
+    def _read_operations_blocks(self) -> None:
+        """Translate the imperative blocks best-effort to Python (no model change)."""
+        for block in _OPERATIONS_BLOCKS if self._operations == "translate" else ():
+            if block in self._block_texts:
+                method = getattr(self, "parse_" + block.lstrip("$").lower())
+                method(self._block_texts[block])
+        # Whoever runs the blocks needs the precision of their literals.
+        self._block_texts.update(self._written_operations)
 
     def _join_submodels(self, text: str) -> str:
         """``text`` as one model when it holds submodels (as ESATAN-TMS joins them)."""
@@ -982,6 +1017,9 @@ class ESATANReader:
         tmm.unflatten(pcc.tmm.FlattenMapping(entries[:, 0].copy(), entries[:, 1].copy()))
         labels = joined.flat_labels
         self._node_labels = {_placed(n, labels): text for n, text in self._node_labels.items()}
+        self._written_temperatures = {
+            _placed(n, labels): value for n, value in self._written_temperatures.items()
+        }
         self._inactive_nodes = {
             _placed(n, labels): node for n, node in self._inactive_nodes.items()
         }
@@ -993,9 +1031,10 @@ class ESATANReader:
             (kind, _placed(n1, labels), _placed(n2, labels)): parts
             for (kind, n1, n2), parts in self._conductor_parts.items()
         }
-        for block in _OPERATIONS_BLOCKS:
-            if block in self._block_texts:
-                self._block_texts[block] = submodels.core_syntax(self._block_texts[block], labels)
+        for texts in (self._block_texts, self._written_operations):
+            for block in _OPERATIONS_BLOCKS:
+                if block in texts:
+                    texts[block] = submodels.core_syntax(texts[block], labels)
         self._diagnostics.info(
             "DECK_SUBMODEL_NODES_PLACED",
             f"{len(joined.placements)} nodes in {len(ids)} submodels, with their numbers as "
@@ -1016,7 +1055,8 @@ class ESATANReader:
         :attr:`solver_settings`, not applied; the rest are only stored.
         """
         settings = self.solver_settings
-        unmapped = sorted(settings.others)
+        kept = self._operations == "keep"  # The caller applies them.
+        unmapped = [] if kept else sorted(settings.others)
         if unmapped:
             self._diagnostics.warning(
                 "DECK_CONTROL_NOT_APPLIED",
@@ -1024,12 +1064,13 @@ class ESATANReader:
                 "as parameters, not applied",
             )
         mapped = sorted(set(self._control) & set(control.CONTROL_NAMES) - {"TABS", "METHOD"})
-        if mapped:
+        if mapped and not kept:
             self._diagnostics.info(
                 "DECK_SOLVER_SETTINGS",
                 f"$CONTROL {', '.join(mapped)}: on reader.solver_settings, not applied to a solver",
             )
-        self._apply_formula_iterations(settings)
+        if not kept:
+            self._apply_formula_iterations(settings)
         try:
             self._tmm.stefan_boltzmann = settings.stefan
         except ValueError:
@@ -1045,7 +1086,8 @@ class ESATANReader:
             assigned = [
                 block
                 for block in _OPERATIONS_BLOCKS
-                if _OPERATIONS_STEFAN_RE.search(self._block_texts.get(block, ""))
+                if not kept
+                and _OPERATIONS_STEFAN_RE.search(self._block_texts.get(block, ""))
                 and not (block == "$INITIAL" and self._initial_applied)
             ]
             report = self._diagnostics.warning if assigned else self._diagnostics.info
@@ -1399,7 +1441,8 @@ class ESATANReader:
 
         A literal's D exponent decides its precision in a formula (see
         :meth:`_single_precision_literals`); the blocks are split again from
-        the body as written, their diagnostics already made.
+        the body as written, their diagnostics already made.  The operations
+        blocks as written are kept apart, for :attr:`block_texts`.
         """
         collector, self._diagnostics = self._diagnostics, DiagnosticCollector()
         try:
@@ -1410,6 +1453,11 @@ class ESATANReader:
             texts = written.get(keyword, [])
             if keyword in parts and len(texts) == len(parts[keyword]):
                 parts[keyword] = texts
+        self._written_operations = {
+            keyword: "\n".join(written[keyword])
+            for keyword in _OPERATIONS_BLOCKS
+            if keyword in written
+        }
 
     def _split_into_blocks(self, text: str) -> dict[str, list[str]]:
         """Split a model body into ``{$BLOCK: [text, ...]}``, one text per occurrence.
@@ -1591,12 +1639,12 @@ class ESATANReader:
 
         # Walk type sections; default to REAL. A definition's own type
         # (``INTEGER*N = 9;``) overrides its section's.
-        sections = self._split_by_type_header(text)
+        sections = self._split_by_type_header(text, default="")
         params = self._tmm.parameters
         for type_name, written in sections:
             section_text = self._convert_designators(written)
             for match in _CONSTANT_DEF_RE.finditer(section_text):
-                kind = (match.group(1) or type_name).upper()
+                kind = (match.group(1) or type_name or "REAL").upper()
                 name = match.group(2)
                 expr = match.group(3).strip()
                 if params.contains(name):
@@ -1632,6 +1680,8 @@ class ESATANReader:
                     params.add_parameter(name, int(value))
                 else:
                     params.add_parameter(name, float(value))
+                    if not (match.group(1) or type_name) and _INTEGER_LITERAL_RE.fullmatch(expr):
+                        self._untyped_integers.add(name)
 
     def _set_temperature_scale(self, units: TemperatureUnits, constants: list[str]) -> None:
         """Settle the deck's ``TABS``; see :meth:`parse_analysis_file`.
@@ -2393,7 +2443,7 @@ class ESATANReader:
         exprs, self._initial_temperature_exprs = self._initial_temperature_exprs, []
         for num, expr in exprs:
             try:
-                value = float(fortran.evaluate(expr, self._entity_value).value) + self._tabs
+                written = float(fortran.evaluate(expr, self._entity_value).value)
             except fortran.FortranError as exc:
                 self._diagnostics.error(
                     "DECK_FORMULA_NOT_BUILT",
@@ -2401,6 +2451,8 @@ class ESATANReader:
                     "left at its default",
                 )
                 continue
+            value = written + self._tabs
+            self._written_temperatures[num] = written
             if num in self._inactive_nodes:
                 self._inactive_nodes[num].T = value
             else:
@@ -2638,6 +2690,7 @@ class ESATANReader:
             if value is not None:
                 if attr_name == "T":
                     # Written in the model's unit, stored in kelvin.
+                    self._written_temperatures[node_num] = value
                     value += self._tabs
                     self._initial_temps[node_num] = value
                 setattr(node, python_attr, value)
@@ -3243,7 +3296,8 @@ class ESATANReader:
         precision number, so ESATAN-TMS does not interpolate at that value.
         The file is read as written here, before its D exponents are
         rewritten.  A REAL variable, constant or local, is double precision and
-        is read correctly.
+        is read correctly.  A literal such as ``20.0`` is read as practically
+        zero, so a zero of any type is the zero written.
         """
         if not interpolation.has_calls(raw):
             return
@@ -3285,7 +3339,7 @@ class ESATANReader:
         def check(call: interpolation.Call) -> str:
             for argument in interpolation.value_arguments(call):
                 kind = self._written_kind(argument)
-                if kind != "R8":
+                if kind != "R8" and not _ZERO_LITERAL_RE.fullmatch(argument.strip()):
                     written = "REAL" if kind == "R4" else "INTEGER"
                     found.append(f"{call.function} is passed {argument} ({written})")
             # The call's own value is double precision.
@@ -3528,6 +3582,23 @@ def _conductor_key(kind: str, args: tuple[fortran.Value, ...]) -> str:
     numbers = [int(arg.value) for arg in args] + [1]
     n1, n2, sequence = numbers[0], numbers[1], numbers[2]
     return f"{kind}({min(n1, n2)},{max(n1, n2)},{sequence})"
+
+
+def _refuse_copied_model(path: Path, uncommented: str) -> None:
+    """Refuse a main model copied from elsewhere, which has no blocks of its own.
+
+    It would be read as an empty model.
+    """
+    upper = uncommented.upper()
+    if not any(f"${word}" in upper for word in ("ELEMENT", "EXTERNAL", "REPEAT", "VIRTUAL")):
+        return
+    implicit = _IMPLICIT_MODEL_RE.search(uncommented)
+    if implicit is not None:
+        msg = (
+            f"{path.name}: ${implicit.group(1).upper()} defines the main model as a copy "
+            "of another one, which has no blocks of its own here"
+        )
+        raise EsatanParseError(msg)
 
 
 def _block_as_written(text: str, keyword: str) -> str:

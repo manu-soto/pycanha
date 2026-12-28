@@ -95,7 +95,8 @@ Reading an analysis file
 
 :class:`~pycanha.io.ESATANReader` parses a ``.d`` file. The declarative blocks
 populate the model. The imperative blocks are translated to Python on a best
-effort basis and never change the model.
+effort basis and never change the model. To solve the file, imperative blocks
+included, see :doc:`esatan_run`.
 
 .. code-block:: python
 
@@ -141,7 +142,7 @@ expression that passes a REAL literal without a D exponent (``20.0``), an
 INTEGER literal or constant, or an expression of only these, is refused the same
 way (``DECK_UNSUPPORTED_ARGUMENT``), since the compiled program reads that value
 as a double precision number; ``ESATANReader(tm, argument_mismatch="convert")``
-converts it instead, with a warning.
+converts it instead, with a warning. A zero is taken as zero in any type.
 
 A line whose first non-blank character is ``$`` holds a keyword, as in
 ESATAN-TMS. A model may hold several ``$CONSTANTS`` and ``$ARRAYS`` blocks: each
@@ -370,6 +371,8 @@ A node defined twice and a conductor to a node that is not defined, which
 ESATAN-TMS refuses, are errors (the first definition is kept, the conductor
 dropped); a constant defined again gets a warning and keeps its first value.
 
+
+.. _esatan-deck-coverage:
 
 Analysis-file construct coverage
 --------------------------------
