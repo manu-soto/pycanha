@@ -867,6 +867,5 @@ class TransientStudy(_Study):
                 for name in accepted:
                     jac[k, :, names.index(name)] = matrix[rows, columns.index(name)]
         finally:
-            if solver.initialized:
-                solver.deinitialize()
+            solver.deinitialize()
         return accepted

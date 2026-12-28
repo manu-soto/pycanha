@@ -63,7 +63,7 @@ __all__ = [
 #: The two bands of a direction map: planet infrared emission and reflected sunlight.
 _BANDS = ("infrared", "solar")
 #: The radiative engine's name of each band.
-_ENGINE_BANDS = {"infrared": "IR", "solar": "Solar"}
+_ENGINE_BANDS = {"infrared": "IR", "solar": "SOLAR"}
 
 _GOLDEN_ANGLE = math.pi * (3.0 - math.sqrt(5.0))
 _INVERSE_GOLDEN_RATIO = (math.sqrt(5.0) - 1.0) / 2.0

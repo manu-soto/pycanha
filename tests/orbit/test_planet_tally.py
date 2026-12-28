@@ -143,7 +143,7 @@ def test_maps_from_a_face_tally() -> None:
     stray = np.full(grid.n_bins, 1.0)
     face_nodes = [7, -1, 7]
     infrared = _fake_result(csr_matrix([0.25 * rows_ir, stray, 0.75 * rows_ir]), "IR")
-    solar = _fake_result(csr_matrix([0.5 * rows_sol, stray, 0.5 * rows_sol]), "Solar")
+    solar = _fake_result(csr_matrix([0.5 * rows_sol, stray, 0.5 * rows_sol]), "SOLAR")
 
     maps = orb.DirectionMaps.from_tallies(infrared=infrared, solar=solar, face_nodes=face_nodes)
     assert maps.grid.n_bins == grid.n_bins
@@ -164,7 +164,7 @@ def test_maps_from_a_face_tally() -> None:
 def test_maps_from_node_tallies_and_checks() -> None:
     cells = 16
     ir = _fake_result(csr_matrix(np.ones((2, cells))), "IR", nodes=[3, 9])
-    sol = _fake_result(csr_matrix(2.0 * np.ones((2, cells))), "Solar", nodes=[9, 12])
+    sol = _fake_result(csr_matrix(2.0 * np.ones((2, cells))), "SOLAR", nodes=[9, 12])
     maps = orb.DirectionMaps.from_tallies(infrared=ir, solar=sol, samples=1)
     # the bands' nodes are joined; a band has zero rows for the nodes it lacks
     np.testing.assert_array_equal(maps.nodes, [3, 9, 12])
@@ -173,7 +173,7 @@ def test_maps_from_node_tallies_and_checks() -> None:
     assert maps.grid.n_bins == cells
     assert orb.DirectionMaps.from_tallies(infrared=ir).solar is None
 
-    with pytest.raises(ValueError, match="band Solar"):
+    with pytest.raises(ValueError, match="band SOLAR"):
         orb.DirectionMaps.from_tallies(solar=ir)
     with pytest.raises(ValueError, match="no escape tally"):
         orb.DirectionMaps.from_tallies(infrared=SimpleNamespace(escape=None))
@@ -183,7 +183,7 @@ def test_maps_from_node_tallies_and_checks() -> None:
         )
     with pytest.raises(ValueError, match="different grids"):
         orb.DirectionMaps.from_tallies(
-            infrared=ir, solar=_fake_result(csr_matrix(np.ones((1, 64))), "Solar", [3])
+            infrared=ir, solar=_fake_result(csr_matrix(np.ones((1, 64))), "SOLAR", [3])
         )
     with pytest.raises(ValueError, match="face_nodes"):
         orb.DirectionMaps.from_tallies(infrared=_fake_result(csr_matrix(np.ones((2, cells))), "IR"))

@@ -96,20 +96,20 @@ def _result(band: str, escape: csr_matrix, nodes: object = None) -> SimpleNamesp
 def test_a_face_tally_is_grouped_per_node_and_table() -> None:
     rng = np.random.default_rng(5)
     face_nodes = np.array([7, 8, 7, -1])
-    escape = {b: csr_matrix(rng.uniform(0.0, 1.0, (4, 16))) for b in ("IR", "Solar")}
+    escape = {b: csr_matrix(rng.uniform(0.0, 1.0, (4, 16))) for b in ("IR", "SOLAR")}
     plain = orb.DirectionMaps.from_tallies(
         infrared=_result("IR", escape["IR"]),
-        solar=_result("Solar", escape["Solar"]),
+        solar=_result("SOLAR", escape["SOLAR"]),
         face_nodes=face_nodes,
     )
     maps = orb.DirectionMaps.from_tallies(
         infrared=_result("IR", escape["IR"]),
-        solar=_result("Solar", escape["Solar"]),
+        solar=_result("SOLAR", escape["SOLAR"]),
         face_nodes=face_nodes,
         materials=_materials(0.3, 0.8),
     )
     assert maps.nodes.tolist() == [7, 8]
-    for band, engine, reference in (("infrared", "IR", 0.8), ("solar", "Solar", 0.3)):
+    for band, engine, reference in (("infrared", "IR", 0.8), ("solar", "SOLAR", 0.3)):
         differ = maps.band(band) != plain.band(band)
         assert isinstance(differ, csr_matrix)
         assert differ.nnz == 0

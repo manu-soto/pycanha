@@ -189,8 +189,8 @@ def test_traced_maps_match_a_planet_traced_at_each_position() -> None:
     model = _model(CUBE, planet=True).gmm
     parts = model.mesh_parts(["planet"])
     for part in parts:
-        planet = part.kind == rad.PartKind.Articulated
-        part.kind = rad.PartKind.CelestialBody if planet else rad.PartKind.Spacecraft
+        planet = part.kind == rad.PartKind.ARTICULATED
+        part.kind = rad.PartKind.CELESTIAL_BODY if planet else rad.PartKind.SPACECRAFT
         part.part_id = 1 if planet else 0
     table = model.material_table()
     scene = rad.RadiativeScene(rad.Device.create(), parts, table)

@@ -485,7 +485,7 @@ class GeometryModel(pcc.gmm.GeometryModel):
         reflects diffusely, or emits, evenly over the face, so a large face
         partly in shade (a solar panel, a sun shield) sends its reflected
         sunlight from where it is lit only once it is cut finer
-        (``SolarDiffuse.Tally`` with ``absorb_diffuse_sources``). A model
+        (``SolarDiffuse.TALLY`` with ``absorb_diffuse_sources``). A model
         whose conduction is computed from its faces conducts differently once
         refined: refine the model the radiative scene is built from.
 
