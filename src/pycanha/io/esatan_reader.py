@@ -2484,6 +2484,21 @@ class ESATANReader:
                     found[_placed(num, labels)] = value + self._tabs
         return found
 
+    def temperature_by_expression(
+        self,
+        node: int | str,
+        element: Callable[[str, tuple[int, ...]], object] | None = None,
+    ) -> float:
+        """The expression [K] of one of :meth:`initial_temperatures`, with all the values of now.
+
+        What ESATAN-TMS gives the node while an operations block has made it a
+        boundary.
+        """
+        labels = self._joined.flat_labels if self._joined is not None else {}
+        nums = self._initial_temperature_exprs
+        num = next(num for num in nums if _placed(num, labels) == node)
+        return self._initial_temperature(num, nums, element) + self._tabs
+
     def _initial_temperature(
         self,
         num: int,

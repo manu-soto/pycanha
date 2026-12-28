@@ -559,11 +559,17 @@ def _data_block_formulas(
         found = reader.initial_temperatures({*nodes, *given}, element)
         return {view.key_of(node): value for node, value in found.items()}
 
+    nodes = {view.key_of(node): node for node in reader.initial_temperatures()}
+
+    def temperature(key: int) -> float:
+        return reader.temperature_by_expression(nodes[key], element)
+
     read = read_places(program.blocks.get("$VARIABLES1", ()), program.routines, view)
     return DataBlockFormulas(
         view,
         fixed=by_place(reader.fixed_entities),
         initial=initial,
+        temperature=temperature,
         models=by_place(reader.conductor_models),
         read=read,
     )

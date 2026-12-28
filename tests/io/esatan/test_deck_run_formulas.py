@@ -37,6 +37,7 @@ def _run(
     sink: str = "0.0",
     link: str = "0.5",
     execution: tuple[str, ...] = STEADY,
+    iteration: Any = "direct",
     **blocks: Any,
 ) -> DeckRun:
     text = f"""\
@@ -64,7 +65,7 @@ KTAB(2) = 1, 2;"""
     ordered |= {name.upper(): lines for name, lines in blocks.items()}
     deck = folder / "small.d"
     deck.write_text(f"{text}{_blocks(ordered)}\n$ENDMODEL SMALL\n", encoding="latin-1")
-    return run(deck)
+    return run(deck, iteration=iteration)
 
 
 def _deg_c(result: DeckRun, solution: str = "steady") -> np.ndarray:
@@ -182,6 +183,69 @@ def test_a_boundary_temperature_follows_its_expression(tmp_path: Path, block: st
     given: dict[str, Any] = {block: ("QLD = 6.0D0",)}
     result = _run(tmp_path, sink="QLD * 2.0", **given)
     assert _deg_c(result)[-1] == pytest.approx([12.0 + 6.0 / 0.5, 12.0, 12.0])
+
+
+def _after(minute: int, *lines: str) -> tuple[str, ...]:
+    """``lines`` at the end of the step that ends then."""
+    time = f"TIMEN .GT. {minute * 60 - 10}.0D0 .AND. TIMEN .LT. {minute * 60 + 10}.0D0"
+    return (f"IF ({time}) THEN", *lines, "END IF")
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+def test_the_temperature_of_a_node_made_a_boundary_is_its_expression(
+    tmp_path: Path, iteration: str
+) -> None:
+    """The expression was the initial value; a node made diffusive again goes on from there."""
+    variables2 = (
+        *_after(1, "CALL STATST('N1', 'B')"),
+        *_after(3, "CALL STATST('N1', 'D')"),
+        "QLD = QLD + 1.0D0",
+    )
+    result = _run(
+        tmp_path,
+        hot="T = QLD * 4.0, C = 100.0, QI = 3.0",
+        two="T = 20.0, C = 100.0, QI = T1 * 0.1",
+        execution=("TIMEND = 240.0D0", *TRANSIENT[1:]),
+        variables2=variables2,
+        iteration=iteration,
+    )
+    first, second = _deg_c(result, "transient")[:, 0], result.solutions["transient"].QI.values[:, 1]
+    assert first[[0, 2, 3]] == pytest.approx([20.0, 24.0, 28.0])
+    assert second[2:4] == pytest.approx([2.4, 2.8])
+    for start, end in ((0, 1), (3, 4)):
+        mean = (first[start] + first[end]) / 2.0
+        assert 100.0 * (first[end] - first[start]) / 60.0 == pytest.approx(3.0 - 0.5 * mean)
+
+
+@pytest.mark.parametrize("sink", ["QLD * 2.0", "NK * 2.0"])
+def test_the_expression_of_a_boundary_node_made_diffusive_rests(tmp_path: Path, sink: str) -> None:
+    variables2 = (
+        *_after(1, "CALL STATST('N9', 'D')"),
+        *_after(3, "CALL STATST('N9', 'B')"),
+        "QLD = QLD + 1.0D0",
+    )
+    result = _run(
+        tmp_path,
+        sink=f"{sink}, C = 200.0",
+        execution=("TIMEND = 240.0D0", *TRANSIENT[1:]),
+        variables2=variables2,
+    )
+    found = _deg_c(result, "transient")
+    given = [10.0, 10.0, 16.0] if "QLD" in sink else [6.0, 6.0, 6.0]
+    assert found[[0, 1, 4], 2] == pytest.approx(given)
+    for start in (1, 2):
+        mean = (found[start] + found[start + 1]) / 2.0
+        flow = 0.5 * (mean[0] - mean[2]) + 0.5 * (mean[1] - mean[2])
+        assert 200.0 * (found[start + 1, 2] - found[start, 2]) / 60.0 == pytest.approx(flow)
+
+
+def test_a_status_set_before_the_solution_decides_what_the_expression_is(tmp_path: Path) -> None:
+    given: tuple[str, ...] = ("CALL STATST('N1', 'B')", "QLD = 8.0D0")
+    result = _run(tmp_path, hot="T = QLD * 4.0, C = 100.0", initial=given)
+    assert _deg_c(result)[-1] == pytest.approx([32.0, 0.0, 0.0], abs=1e-7)
+    given = ("CALL STATST('N9', 'D')", "CALL STATST('N1', 'B')", "QLD = 8.0D0")
+    result = _run(tmp_path, hot="T = QLD * 4.0, C = 100.0", sink="QLD, C = 200.0", initial=given)
+    assert _deg_c(result)[-1] == pytest.approx([32.0, 32.0, 32.0], abs=1e-6)
 
 
 # -- submodels ---------------------------------------------------------------------------

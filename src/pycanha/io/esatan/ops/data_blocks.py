@@ -22,7 +22,8 @@ value of an entity they read.
 
 The temperature of a node that is not a boundary one is an initial value: its
 expression is computed with the first of those statements, unless a block has
-already given the node a temperature.
+already given the node a temperature.  Which of the two an expression of ``T``
+is follows the status of the node, when a block changes it.
 """
 
 from __future__ import annotations
@@ -47,7 +48,8 @@ class DataBlockFormulas:
     ``fixed`` gives the entities whose expression is a number for the whole run
     (it names INTEGER constants only), with that number: the model has no
     formula for them.  ``initial`` computes the initial temperatures [K] given
-    by an expression, by node key, leaving out the nodes it is given.
+    by an expression, by node key, leaving out the nodes it is given, and
+    ``temperature`` that of one of those nodes with the values of now.
     ``evaluate`` evaluates every formula; by default the model's own.
     ``models`` gives the submodel that defines a conductor between nodes of
     others (``"MID:LEAF"``, or ``""`` for the main model).
@@ -61,6 +63,7 @@ class DataBlockFormulas:
         *,
         fixed: Mapping[Place, float] | None = None,
         initial: Callable[[Collection[int]], Mapping[int, float]] | None = None,
+        temperature: Callable[[int], float] | None = None,
         evaluate: Callable[[], None] | None = None,
         models: Mapping[Place, str] | None = None,
         read: Collection[Place] = (),
@@ -83,19 +86,35 @@ class DataBlockFormulas:
         # Of each model, the data that changed since its statements last ran.
         self._late: dict[str, set[Place]] = {}
         self._waiting = set(initial(())) if initial is not None else set()
+        self._starting = frozenset(self._waiting)
+        self._temperature = temperature
+        # The nodes of those that a block has made a boundary, and the
+        # expressions of the boundary nodes that one has made diffusive.
+        self._bounded: set[int] = set()
+        self._changed: set[int] = set()
+        self._set_aside: dict[Place, Any] = {}
         self._settled: set[int] = set()
         self._assigned: set[Place] = set()
         self._stale = False
         self._kept: dict[Place, float] = {}
-        self._read = [p for p in self._formulas if p in read or (p[0],) in read]
+        # Of the entities they give, those a statement reads, or another expression.
+        self._read = [
+            p for p in self._formulas if p in read or (p[0],) in read or p in self._readers
+        ]
+        self._order = list(self._formulas)
         self._left: dict[Place, float] = {}
         self._on_temperatures = any(place[0] == "T" for place in self._readers)
         temperatures = {("T", key) for key in self._waiting}
         given = {*self._formulas, *self._fixed}
-        view.follow({*given, *self._readers, *temperatures}, self._note, expressions=given)
+        statuses = {("STATUS", place[1]) for place in (*given, *temperatures) if place[0] == "T"}
+        followed = {*given, *self._readers, *temperatures, *statuses}
+        view.follow(followed, self._note, expressions=given)
 
     def _note(self, place: Place) -> None:
-        """A block gave ``place`` a value."""
+        """A block gave ``place`` a value, or the node of ``("STATUS", key)`` a status."""
+        if place[0] == "STATUS":
+            self._note_status(int(place[1]))
+            return
         if place in self._formulas or place in self._fixed:
             self._assigned.add(place)
         if place in self._readers:
@@ -106,17 +125,37 @@ class DataBlockFormulas:
         if place[0] == "T" and place[1] in self._waiting:
             self._settled.add(int(place[1]))
 
+    def _note_status(self, key: int) -> None:
+        if key not in self._starting:
+            self._changed.add(key)
+        elif self._view.node_status(key) == "B":
+            self._bounded.add(key)
+        else:
+            self._bounded.discard(key)
+
     # -- when ESATAN evaluates them ----------------------------------------------
+
+    def follow_statuses(self) -> None:
+        """Before a solver starts: only a boundary node's temperature is its expression."""
+        for key in self._changed:
+            place = ("T", key)
+            if self._view.node_status(key) == "B":
+                self._take_back(place)
+            else:
+                self._leave_out(place)
+        self._changed.clear()
 
     def evaluate_all(self) -> None:
         """Every expression, whatever the blocks assigned before."""
+        self.follow_statuses()
+        self._set_bounded()
         self._evaluate()
         self._give(self._fixed)
         self._stale = False
         self._late.clear()
         self._assigned.clear()
         self._kept.clear()
-        self._left = {place: self._value(place) for place in self._read}
+        self._left = self._values_to_read()
         self._set_initial()
 
     def temperatures_moved(self) -> None:
@@ -134,6 +173,7 @@ class DataBlockFormulas:
         model = _core_name(submodel)
         mine = {place for place in self._assigned if self._model(place) == model}
         self._assigned -= mine
+        self._set_bounded(model)
         if self._late.pop(model, None) or self._stale:
             others = self._values_that_stay()
             self._evaluate()
@@ -154,7 +194,7 @@ class DataBlockFormulas:
         self._set_initial()
         self._waiting.clear()
         self._kept = self._values_that_stay()
-        self._left = {place: self._value(place) for place in self._read}
+        self._left = self._values_to_read()
 
     def hold(self) -> None:
         """Give again the values that stay, once the solver has evaluated the formulas."""
@@ -210,6 +250,53 @@ class DataBlockFormulas:
                 node_keys.set_value(self._view.tmm.nodes, "T", key, value)
                 if model is not None:
                     self._settled.add(key)
+
+    def _set_bounded(self, model: str | None = None) -> None:
+        """The temperatures given by an expression of the nodes a block has made a boundary."""
+        if self._temperature is None:
+            return
+        for key in self._bounded:
+            if model is None or self._model(("T", key)) == model:
+                value = self._temperature(key)
+                node_keys.set_value(self._view.tmm.nodes, "T", key, value)
+                self._stale = self._stale or ("T", key) in self._readers
+
+    def _leave_out(self, place: Place) -> None:
+        """The expression of a boundary temperature, once the node is not a boundary."""
+        if place in self._fixed:
+            self._set_aside[place] = self._fixed.pop(place)
+        elif place in self._formulas:
+            formula = self._formulas.pop(place)
+            self._set_aside[place] = formula.clone()
+            self._view.tmm.formulas.remove_formula(formula.entity)
+        self._assigned.discard(place)
+        self._kept.pop(place, None)
+        self._left.pop(place, None)
+
+    def _take_back(self, place: Place) -> None:
+        """The expression of a boundary temperature, once the node is a boundary again."""
+        expression = self._set_aside.pop(place, None)
+        if expression is None:
+            return
+        self._assigned.add(place)
+        if isinstance(expression, float):
+            self._fixed[place] = expression
+            return
+        if place in self._read:
+            self._left[place] = self._value(place)
+        # In the order of the file, which is the one they are evaluated in.
+        after = [p for p in self._order[self._order.index(place) + 1 :] if p in self._formulas]
+        again = {place: expression, **{p: self._formulas[p].clone() for p in after}}
+        formulas = self._view.tmm.formulas
+        for one in after:
+            formulas.remove_formula(self._formulas[one].entity)
+        for one, formula in again.items():
+            formulas.add_formula(formula)
+            self._formulas[one] = formulas.find(formula.entity)
+        self._stale = True
+
+    def _values_to_read(self) -> dict[Place, float]:
+        return {place: self._value(place) for place in self._read if place in self._formulas}
 
     def _model(self, place: Place) -> str:
         """pycanha-core's name of the submodel that defines it, ``""`` for the main model."""

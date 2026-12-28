@@ -485,6 +485,7 @@ class ThermalModelView:
     ) -> None:
         """Have ``assigned`` called with each of ``places`` a block gives a value, once it has.
 
+        ``("STATUS", key)`` is the status of a node.
         ``expressions`` are the places the data blocks give by an expression.
         """
         self._followed, self._on_assigned = places, assigned
@@ -587,6 +588,9 @@ class ThermalModelView:
             self.tmm.nodes.set_type(node_number, kinds[status])
         else:
             self.tmm.nodes.set_type(node_number, kinds[status], submodel=submodel)
+        changed = self._note("STATUS", number)
+        if changed is not None:
+            changed()
 
     # -- Network -------------------------------------------------------------
 

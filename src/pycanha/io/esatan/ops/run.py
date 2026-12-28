@@ -460,6 +460,7 @@ class OpsRun:
                 break
             except _Restart as restart:  # a node status changed between two steps
                 first, forward_done = restart.step, restart.forward_done
+                self.formulas.follow_statuses()
             except OpsUnsupportedError as error:
                 # The solver's own refusal; one of a statement has its line.
                 error.partial = not error.line

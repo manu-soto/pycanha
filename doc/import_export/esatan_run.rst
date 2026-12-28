@@ -160,7 +160,14 @@ where that block says ``GENMOR``. So
 The temperature of a node that is not a boundary node is an initial value: its
 expression is evaluated once, when the first solution starts, with what
 ``$INITIAL`` and that first ``$VARIABLES1`` have changed. A temperature assigned
-before stays.
+before stays. While ``STATST`` has made the node a boundary, its temperature is
+the expression, as that of any boundary node; and the expression of a boundary
+node that ``STATST`` has made diffusive rests until it is a boundary again.
+
+Expressions are evaluated in the order of the file, so one that reads an entity
+given by a later expression reads, in ESATAN-TMS, what the evaluation before
+gave. ``iteration="esatan"`` does the same; the converged steps of the default
+use the present value.
 
 
 Differences from ESATAN-TMS
