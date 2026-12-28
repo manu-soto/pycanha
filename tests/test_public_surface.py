@@ -25,26 +25,9 @@ _INTENTIONALLY_NOT_REEXPORTED = {
     "load_mkl_runtime": "internal",
 }
 
-#: New in pycanha-core 0.25 and not re-exported yet. A name added to pycanha leaves this list.
-_NOT_REEXPORTED_YET = """
-application_threads physical_cores set_application_threads set_solver_threads set_threads
-solver_threads CouplingBlock CouplingSm CouplingSources ExistingCouplingOptions
-ExistingCouplingReport ExistingDataOptions ExistingDataReport ExistingValues FlattenMapping
-LostItems MAX_NODE_NUM MAX_NUM_NODES MAX_SUBMODEL_ID MIN_NODE_NUM ModelStatus NodeOwners
-NodeQuantity NodeSources ROOT_SUBMODEL SharedNodes SubmodelRegistry is_valid_node_num
-node_key_in_submodel node_key_make node_key_number node_key_number_bias node_key_number_bits
-node_key_range node_key_submodel node_key_submodel_base quantity_of FailedFormula
-FormulaDependencies FormulaIterator FormulaKind FormulaTemplate GeneratedFormula
-GenerationReport NodeSlot NumberSlot Origin OriginRank Table TableGeneration TableRange
-may_overwrite rank CapacityScheme RelaxationMode Retracer RetracerCounters PatternState
-RadiativeRetracer RetracerOptions RetracerStatistics CutSense active_side_includes
-compute_face_areas
-"""
-
 
 def _public(module: object) -> set[str]:
-    names = {name for name in dir(module) if not name.startswith("_")}
-    return names - set(_NOT_REEXPORTED_YET.split())
+    return {name for name in dir(module) if not name.startswith("_")}
 
 
 def test_core_root_symbols_reachable() -> None:

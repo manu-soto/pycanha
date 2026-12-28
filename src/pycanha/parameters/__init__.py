@@ -9,11 +9,21 @@ if TYPE_CHECKING:
         CallableFormula,
         DerivativeParameterRegistry,
         ExpressionFormula,
+        FailedFormula,
         Formula,
+        FormulaDependencies,
+        FormulaIterator,
+        FormulaKind,
+        FormulaTemplate,
         GeneralFormula,
+        GeneratedFormula,
+        GenerationReport,
+        NodeSlot,
+        NumberSlot,
     )
     from .formulas import Formulas
-    from .parameters import Parameters
+    from .origin import Origin, OriginRank, may_overwrite, rank
+    from .parameters import Parameters, Table, TableGeneration, TableRange
 
 __all__ = [
     "CallableFormula",
@@ -21,10 +31,26 @@ __all__ = [
     "Entity",
     "EntityType",
     "ExpressionFormula",
+    "FailedFormula",
     "Formula",
+    "FormulaDependencies",
+    "FormulaIterator",
+    "FormulaKind",
+    "FormulaTemplate",
     "Formulas",
     "GeneralFormula",
+    "GeneratedFormula",
+    "GenerationReport",
+    "NodeSlot",
+    "NumberSlot",
+    "Origin",
+    "OriginRank",
     "Parameters",
+    "Table",
+    "TableGeneration",
+    "TableRange",
+    "may_overwrite",
+    "rank",
 ]
 
 
@@ -37,10 +63,26 @@ def __getattr__(name: str) -> Any:
         "Entity": (".entity", "Entity"),
         "EntityType": (".entity", "EntityType"),
         "ExpressionFormula": (".formula", "ExpressionFormula"),
+        "FailedFormula": (".formula", "FailedFormula"),
         "Formula": (".formula", "Formula"),
+        "FormulaDependencies": (".formula", "FormulaDependencies"),
+        "FormulaIterator": (".formula", "FormulaIterator"),
+        "FormulaKind": (".formula", "FormulaKind"),
+        "FormulaTemplate": (".formula", "FormulaTemplate"),
         "Formulas": (".formulas", "Formulas"),
         "GeneralFormula": (".formula", "GeneralFormula"),
+        "GeneratedFormula": (".formula", "GeneratedFormula"),
+        "GenerationReport": (".formula", "GenerationReport"),
+        "NodeSlot": (".formula", "NodeSlot"),
+        "NumberSlot": (".formula", "NumberSlot"),
+        "Origin": (".origin", "Origin"),
+        "OriginRank": (".origin", "OriginRank"),
         "Parameters": (".parameters", "Parameters"),
+        "Table": (".parameters", "Table"),
+        "TableGeneration": (".parameters", "TableGeneration"),
+        "TableRange": (".parameters", "TableRange"),
+        "may_overwrite": (".origin", "may_overwrite"),
+        "rank": (".origin", "rank"),
     }
 
     if name not in module_exports:

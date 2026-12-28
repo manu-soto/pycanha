@@ -1,7 +1,7 @@
 """Slimmed-down mesh operations over a TriMesh (either precision).
 
 These forward to the pycanha-core free functions (bound flat on
-``pycanha_core.gmm``). Only the six operations kept in 0.15 are exposed.
+``pycanha_core.gmm``).
 """
 
 from __future__ import annotations
@@ -14,6 +14,11 @@ import pycanha_core as pcc
 def compute_areas(mesh: Any) -> Any:
     """Per-triangle areas ``(M,)``."""
     return pcc.gmm.compute_areas(mesh)
+
+
+def compute_face_areas(mesh: Any) -> Any:
+    """Per-face areas ``(Nf,)``, by face id: the sum over the face's triangles."""
+    return pcc.gmm.compute_face_areas(mesh)
 
 
 def compute_centroids(mesh: Any) -> Any:

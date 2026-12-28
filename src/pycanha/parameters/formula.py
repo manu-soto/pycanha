@@ -19,6 +19,15 @@ Formula = pcc.parameters.Formula
 # which an empty subclass would not be.
 CallableFormula = pcc.parameters.CallableFormula
 ExpressionFormula = pcc.parameters.ExpressionFormula
+FailedFormula = pcc.parameters.FailedFormula
+FormulaDependencies = pcc.parameters.FormulaDependencies
+FormulaIterator = pcc.parameters.FormulaIterator
+FormulaKind = pcc.parameters.FormulaKind
+FormulaTemplate = pcc.parameters.FormulaTemplate
+GeneratedFormula = pcc.parameters.GeneratedFormula
+GenerationReport = pcc.parameters.GenerationReport
+NodeSlot = pcc.parameters.NodeSlot
+NumberSlot = pcc.parameters.NumberSlot
 
 
 class GeneralFormula:
