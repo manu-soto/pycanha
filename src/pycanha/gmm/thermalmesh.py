@@ -23,6 +23,9 @@ ThermalMesh = pcc.gmm.ThermalMesh
 #: Which of a mesh's two sides take part in one calculation.
 ActiveSide = pcc.gmm.ActiveSide
 
+#: Whether side 1 or 2 is one of those a selector names.
+active_side_includes = pcc.gmm.active_side_includes
+
 _SELECTORS: dict[tuple[bool, bool], pcc.gmm.ActiveSide] = {
     (False, False): ActiveSide.NONE,
     (True, False): ActiveSide.SIDE1,

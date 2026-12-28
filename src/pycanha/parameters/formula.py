@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import math
+from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 
@@ -16,38 +17,53 @@ Formula = pcc.parameters.Formula
 # re-exported rather than subclassed, like Formula above: an object handed back
 # by the core is then already an instance of the ``pycanha.parameters`` name,
 # which an empty subclass would not be.
+CallableFormula = pcc.parameters.CallableFormula
 ExpressionFormula = pcc.parameters.ExpressionFormula
-ParameterFormula = pcc.parameters.ParameterFormula
-ValueFormula = pcc.parameters.ValueFormula
+FailedFormula = pcc.parameters.FailedFormula
+FormulaDependencies = pcc.parameters.FormulaDependencies
+FormulaIterator = pcc.parameters.FormulaIterator
+FormulaKind = pcc.parameters.FormulaKind
+FormulaTemplate = pcc.parameters.FormulaTemplate
+GeneratedFormula = pcc.parameters.GeneratedFormula
+GenerationReport = pcc.parameters.GenerationReport
+NodeSlot = pcc.parameters.NodeSlot
+NumberSlot = pcc.parameters.NumberSlot
 
 
 class GeneralFormula:
+    """A formula written as a Python function of the model.
+
+    :meth:`Formulas.add_general_formula` makes it and stores it in the model as
+    a :class:`CallableFormula`, so it runs with the other formulas, at its
+    position in the insertion order, and also during a solve. ``update``
+    receives the model and returns the value of the target.
+    """
+
     def __init__(
         self,
-        value_formula: pcc.parameters.ValueFormula,
-        update: Callable[[object], float],
+        entity: pcc.parameters.Entity,
+        update: Callable[[Any], float],
         context_getter: Callable[[], object],
         name: str | None = None,
     ) -> None:
-        self._value_formula = value_formula
+        self._entity = entity
         self._update = update
         self._context_getter = context_getter
-        self.name = name if name is not None else value_formula.entity.string_representation()
+        self._value = math.nan
+        self.name = name if name is not None else entity.string_representation()
+
+    def __call__(self) -> float:
+        """Run ``update`` and return its value; the collection writes it to the target."""
+        self._value = float(self._update(self._context_getter()))
+        return self._value
 
     @property
     def entity(self) -> pcc.parameters.Entity:
-        return self._value_formula.entity
+        return self._entity
 
     @property
     def parameter_dependencies(self) -> list[str]:
         return []
-
-    @property
-    def backing_formula(self) -> pcc.parameters.ValueFormula:
-        return self._value_formula
-
-    def compile_formula(self) -> None:
-        return None
 
     def calculate_derivatives(self) -> None:
         return None
@@ -56,19 +72,17 @@ class GeneralFormula:
         return None
 
     def get_value(self) -> float:
-        return self._value_formula.get_value()
+        """The last value given to the target."""
+        return self._value
 
     def set_value(self, value: float) -> None:
-        self._value_formula.set_value(float(value))
-        self._value_formula.apply_formula()
+        """Write a value to the target. The next time the formulas are applied replaces it."""
+        self._value = float(value)
+        self._entity.set_value(self._value)
 
     def apply_formula(self) -> None:
-        value = float(self._update(self._context_getter()))
-        self._value_formula.set_value(value)
-        self._value_formula.apply_formula()
-
-    def apply_compiled_formula(self) -> None:
-        self.apply_formula()
+        """Run ``update`` and write its value to the target, without the other formulas."""
+        self._entity.set_value(self())
 
     def __repr__(self) -> str:
         entity = self.entity.string_representation()

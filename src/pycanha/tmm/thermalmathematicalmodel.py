@@ -85,9 +85,15 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         self._root_model: object = self
         self._formulas._bind_model(self)
 
+    # The compiled base declares the pycanha-core class, without the general
+    # formulas; the base getter returns this same object.
+    @property
+    def formulas(self) -> Formulas:
+        return self._formulas
+
     def _set_root_model(self, root_model: object) -> None:
         self._root_model = root_model
-        self._formulas._bind_model(self, root_model)
+        self._formulas._bind_model(root_model)
 
     def read_tmd(
         self,
@@ -125,13 +131,13 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         interpolation: InterpolationMethod = InterpolationMethod.LINEAR,
         extrapolation: ExtrapolationMethod = ExtrapolationMethod.CONSTANT,
     ) -> None:
-        """Add a time-driven variable from a lookup table of time.
+        """Add a time-driven variable: a table of the parameters evaluated at ``time``.
 
+        Formulas read its value at the current time as the parameter ``name``.
         Accepts any array-like for ``x_data`` / ``y_data`` (coerced to float64).
         """
-        super().add_time_variable(
-            name, _as_1d(x_data), _as_1d(y_data), interpolation, extrapolation
-        )
+        table = pcc.tmm.LookupTable1D(_as_1d(x_data), _as_1d(y_data), interpolation, extrapolation)
+        self.parameters.add_table(name, table, evaluated_at="time")
 
     def add_temperature_variable(
         self,
@@ -141,13 +147,13 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         interpolation: InterpolationMethod = InterpolationMethod.LINEAR,
         extrapolation: ExtrapolationMethod = ExtrapolationMethod.CONSTANT,
     ) -> None:
-        """Add a temperature-driven variable from a lookup table of temperature.
+        """Add a temperature-driven variable: a table of the parameters.
 
-        Accepts any array-like for ``x_data`` / ``y_data`` (coerced to float64).
+        Formulas evaluate it at a temperature with ``name(T1)``. Accepts any
+        array-like for ``x_data`` / ``y_data`` (coerced to float64).
         """
-        super().add_temperature_variable(
-            name, _as_1d(x_data), _as_1d(y_data), interpolation, extrapolation
-        )
+        table = pcc.tmm.LookupTable1D(_as_1d(x_data), _as_1d(y_data), interpolation, extrapolation)
+        self.parameters.add_table(name, table)
 
     def read_tmd_transient(
         self,
