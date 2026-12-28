@@ -447,14 +447,16 @@ def test_a_model_of_submodels_reads_as_its_one_model_equivalent(tmp_path: Path) 
     assert box is not None
     nodes = tmm.nodes
     # Each submodel's nodes in its own submodel, numbered as in the file.
-    assert nodes.get_T(1, panel) == pytest.approx(293.15)
-    assert nodes.get_T(1, box) == pytest.approx(278.15)
-    assert nodes.get_qi(1, panel) == pytest.approx(6.0)
-    assert not nodes.is_node(3, panel)  # a constituent of supernode 1
+    assert nodes.get_T(1, submodel=panel) == pytest.approx(293.15)
+    assert nodes.get_T(1, submodel=box) == pytest.approx(278.15)
+    assert nodes.get_qi(1, submodel=panel) == pytest.approx(6.0)
+    assert not nodes.is_node(3, submodel=panel)  # a constituent of supernode 1
     assert nodes.is_node(1)
     conductive = tmm.conductive_couplings
-    assert conductive.get_coupling_value(2, 1, panel, 0) == pytest.approx(0.8)
-    assert conductive.get_coupling_value(1, 2, panel, box) == pytest.approx(0.25)
+    assert conductive.get_coupling_value(2, 1, submodel_1=panel, submodel_2=0) == pytest.approx(0.8)
+    assert conductive.get_coupling_value(1, 2, submodel_1=panel, submodel_2=box) == pytest.approx(
+        0.25
+    )
     # Flattened as the model written by hand numbers them, the same network.
     tmm.flatten([panel, box], [100, 200])
     expected = _network(by_hand)
@@ -485,14 +487,18 @@ def test_entities_and_constants_of_submodels_in_expressions(tmp_path: Path) -> N
     nodes = tmm.nodes
     assert nodes.get_C(51) == pytest.approx(140.0)
     assert nodes.get_qi(51) == pytest.approx(1.5)
-    assert nodes.get_qi(11, leaf) == pytest.approx(3.0)
+    assert nodes.get_qi(11, submodel=leaf) == pytest.approx(3.0)
     assert nodes.get_C(50) == pytest.approx(120.0)
     assert nodes.get_qi(50) == pytest.approx(0.0)
-    assert not nodes.is_node(13, leaf)
-    assert not nodes.is_node(30, mid)
+    assert not nodes.is_node(13, submodel=leaf)
+    assert not nodes.is_node(30, submodel=mid)
     conductive = tmm.conductive_couplings
-    assert conductive.get_coupling_value(11, 31, leaf, mid) == pytest.approx(0.35)
-    assert conductive.get_coupling_value(12, 50, leaf, 0) == pytest.approx(0.5)
+    assert conductive.get_coupling_value(11, 31, submodel_1=leaf, submodel_2=mid) == pytest.approx(
+        0.35
+    )
+    assert conductive.get_coupling_value(12, 50, submodel_1=leaf, submodel_2=0) == pytest.approx(
+        0.5
+    )
     assert reader.submodel_nodes["MID:BASE:22"] == "50"
     assert reader.submodel_nodes["MID:LEAF:12"] == "mid__leaf:12"
 

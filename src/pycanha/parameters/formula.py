@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 
@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 DerivativeParameterRegistry = pcc.parameters.DerivativeParameterRegistry
 Formula = pcc.parameters.Formula
 FormulaDependencies = pcc.parameters.FormulaDependencies
+FormulaIterator = pcc.parameters.FormulaIterator
 FormulaKind = pcc.parameters.FormulaKind
-Origin = pcc.parameters.Origin
 
 # What a generator (a reader, the conduction builder, the orbit loads) hands
 # to Formulas.add_generated_formulas and what it reports back.
@@ -23,6 +23,8 @@ FailedFormula = pcc.parameters.FailedFormula
 FormulaTemplate = pcc.parameters.FormulaTemplate
 GeneratedFormula = pcc.parameters.GeneratedFormula
 GenerationReport = pcc.parameters.GenerationReport
+NodeSlot = pcc.parameters.NodeSlot
+NumberSlot = pcc.parameters.NumberSlot
 
 # These add nothing on top of the pycanha-core versions, so they are
 # re-exported rather than subclassed, like Formula above: an object handed back
@@ -54,7 +56,7 @@ class GeneralFormula:
     def __init__(
         self,
         entity: pcc.parameters.Entity,
-        update: Callable[[object], float],
+        update: Callable[[Any], float],
         context_getter: Callable[[], object],
         name: str | None = None,
         last: bool = True,

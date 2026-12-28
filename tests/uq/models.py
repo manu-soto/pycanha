@@ -111,10 +111,12 @@ def add_submodel_twin(model: pc.ThermalModel, scale: float = 2.0) -> pc.ThermalM
     for number in numbers:
         old = tmm.nodes.get_node_from_node_num(number)
         boundary = old.type == pm.NodeType.BOUNDARY
-        tmm.add_node(_node(number, old.T, boundary=boundary, capacity=old.C), unit)
+        tmm.add_node(_node(number, old.T, boundary=boundary, capacity=old.C), submodel=unit)
     first, second, values, *_ = tmm.conductive_couplings.to_arrays_sm()
     for n1, n2, value in zip(first, second, values, strict=True):
-        tmm.conductive_couplings.add_coupling(int(n1), int(n2), float(value), unit, unit)
+        tmm.conductive_couplings.add_coupling(
+            int(n1), int(n2), float(value), submodel_1=unit, submodel_2=unit
+        )
     model.parameters.add_parameter("twin", scale)
     for formula in tmm.formulas.formulas:
         target = formula.entity.string_representation()

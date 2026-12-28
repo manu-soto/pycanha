@@ -32,10 +32,10 @@ def model() -> ThermalModel:
             node = pcc.tmm.Node(number)
             node.T = base + number
             node.C = 4.0
-            tmm.add_node(node, submodel)
+            tmm.add_node(node, submodel=submodel)
     panel, box = _id(tmm, "panel"), _id(tmm, "box")
-    tmm.conductive_couplings.add_coupling(1, 1, 0.5, panel, box)
-    tmm.conductive_couplings.add_coupling(2, 1, 0.25, panel, 0)
+    tmm.conductive_couplings.add_coupling(1, 1, 0.5, submodel_1=panel, submodel_2=box)
+    tmm.conductive_couplings.add_coupling(2, 1, 0.25, submodel_1=panel, submodel_2=0)
     return tm
 
 
@@ -44,9 +44,9 @@ def test_entities_of_submodel_nodes(model: ThermalModel) -> None:
     run_block(view, "QI:panel:1 = T:panel:2 - T:box:2", "QI1 = T1", "C:box:2 = C:box:1 * 2")
     tmm = model.tmm
     panel, box = _id(tmm, "panel"), _id(tmm, "box")
-    assert tmm.nodes.get_qi(1, panel) == pytest.approx(302.0 - 282.0)
+    assert tmm.nodes.get_qi(1, submodel=panel) == pytest.approx(302.0 - 282.0)
     assert tmm.nodes.get_qi(1) == pytest.approx(250.0)
-    assert tmm.nodes.get_C(2, box) == pytest.approx(8.0)
+    assert tmm.nodes.get_C(2, submodel=box) == pytest.approx(8.0)
 
 
 def test_conductors_between_submodels(model: ThermalModel) -> None:
@@ -58,8 +58,12 @@ def test_conductors_between_submodels(model: ThermalModel) -> None:
     tmm = model.tmm
     panel, box = _id(tmm, "panel"), _id(tmm, "box")
     conductive = tmm.conductive_couplings
-    assert conductive.get_coupling_value(1, 1, panel, box) == pytest.approx(1.5)
-    assert conductive.get_coupling_value(2, 1, panel, 0) == pytest.approx(0.75)
+    assert conductive.get_coupling_value(1, 1, submodel_1=panel, submodel_2=box) == pytest.approx(
+        1.5
+    )
+    assert conductive.get_coupling_value(2, 1, submodel_1=panel, submodel_2=0) == pytest.approx(
+        0.75
+    )
 
 
 def test_a_parallel_conductor_of_submodel_nodes_by_sequence(model: ThermalModel) -> None:
@@ -68,7 +72,9 @@ def test_a_parallel_conductor_of_submodel_nodes_by_sequence(model: ThermalModel)
     run_block(view, "GL(panel:1, box:1, 2) = 0.4D0")
     tmm = model.tmm
     panel, box = _id(tmm, "panel"), _id(tmm, "box")
-    assert tmm.conductive_couplings.get_coupling_value(1, 1, panel, box) == pytest.approx(0.6)
+    assert tmm.conductive_couplings.get_coupling_value(
+        1, 1, submodel_1=panel, submodel_2=box
+    ) == pytest.approx(0.6)
     with pytest.raises(OpsRuntimeError, match=r"GL\(panel:1, box:1, 3\): the pair has 2"):
         run_block(view, "GL(panel:1, box:1, 3) = 1.0D0")
 

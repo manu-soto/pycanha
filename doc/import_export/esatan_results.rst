@@ -287,7 +287,7 @@ read as one model, the way ESATAN-TMS joins them:
 - the nodes of each submodel go to a pycanha-core submodel of the same name
   (``tm.tmm.add_submodel``; lower case, a nested one named by its path,
   ``MID:LEAF`` -> ``mid__leaf``) with their numbers as written, so two
-  submodels may both have a node 1: ``tm.tmm.nodes.get_T(1, panel)``, with
+  submodels may both have a node 1: ``tm.tmm.nodes.get_T(1, submodel=panel)``, with
   ``panel = tm.tmm.submodel_id("panel")``, is node 1 of ``PANEL``. The main
   model's nodes stay in ROOT with their numbers. Entities and conductors of
   submodel nodes are written as pycanha-core writes them (``T:panel:3``,

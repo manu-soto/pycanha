@@ -271,5 +271,5 @@ def test_the_environment_is_not_a_submodels_node_of_that_number(tmp_path: Path) 
     assert model is not None
     submodel = model.tmm.submodel_id("panel")
     assert submodel is not None
-    assert model.tmm.nodes.get_T(900, submodel) == pytest.approx(323.15)
+    assert model.tmm.nodes.get_T(900, submodel=submodel) == pytest.approx(323.15)
     assert model.tmm.nodes.get_T(900) == pytest.approx(3.15)

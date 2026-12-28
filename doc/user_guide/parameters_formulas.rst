@@ -20,13 +20,14 @@ Concepts
    value.
 
 **Formula**
-   A rule that writes into an entity when ``apply_formulas()`` is called.
+   A rule that writes into an entity.
 
-.. important::
+A solver applies the formulas before every linear solve, so a solve always
+uses the current parameters. Call ``tmm.formulas.apply_formulas()`` to see the
+effect of a parameter change on the model without solving.
 
-   Formulas are not applied automatically. Call
-   ``tmm.formulas.apply_formulas()`` to propagate a parameter change into the
-   model before solving.
+Formulas run in the order they were added, so one may read what an earlier
+one wrote. ``move_formula`` and ``move_formula_to_end`` change the order.
 
 Creating entities
 -----------------
@@ -76,7 +77,6 @@ Sweeping a parameter
 
    for k in k_values:
        tmm.parameters.set_parameter("k", k)
-       tmm.formulas.apply_formulas()
        solver.solve()
        temperatures.append(tmm.nodes.get_T(1))
 
@@ -98,20 +98,25 @@ formulas are applied, at its position among them:
 A formula keeps its target: remove it with ``remove_formula("QI1")`` before
 adding another one there.
 
-A general formula is a Python function of the model. It runs after every
-other formula, as in pycanha 0.24, so it reads their values of the same
-apply; with ``last=False`` it runs at its place in the insertion order
-instead, and ``move_formula`` places it anywhere:
+A general formula is a Python function that receives the model and returns the
+value of the entity, also during a solve:
 
 .. code-block:: python
 
-   tmm.formulas.add_general_formula(
-       "QI3", update=lambda model: 10.0 * model.conductive_couplings.get_coupling_value(1, 2)
-   )
+   def heater(tm):
+       return 10.0 if tm.tmm.nodes.get_T(1) < 273.15 else 0.0
+
+   tmm.formulas.add_general_formula("QI3", update=heater, name="heater")
+
+It runs after every other formula, as in pycanha 0.24, so it reads their values
+of the same apply; with ``last=False`` it runs at its place in the insertion
+order instead, and ``move_formula`` places it anywhere. Prefer an expression
+where one is enough: a Python function is slower and has no derivatives.
 
 Formulas added from C++ (a reader of the core) are not seen by the collection:
 ``tmm.formulas.keep_general_formulas_last()`` puts the general formulas back
-at the end.
+at the end. The same holds for formulas added to a model whose collection is
+not pycanha's.
 
 Tables
 ------
@@ -136,6 +141,9 @@ also looked up at every callback and published as a parameter of its name:
 The ``time`` parameter follows ``tmm.time`` in the solver callbacks. Outside a
 solve, ``tmm.callback_solver_loop()`` after setting ``tmm.time`` publishes the
 tables at that time and applies the formulas.
+
+``tmm.parameters`` holds the tables: ``table(name)`` returns a copy of one,
+``set_table_values`` overwrites its values and ``remove_table`` removes it.
 
 Changes with pycanha-core 0.25
 ------------------------------

@@ -12,9 +12,11 @@ documented on the :doc:`pycanha_core.parameters` page:
 
 * :class:`~pycanha_core.parameters.Entity`
 * :class:`~pycanha_core.parameters.EntityType`
-* :class:`~pycanha_core.parameters.Formula`
-* :class:`~pycanha_core.parameters.FormulaKind`
-* :class:`~pycanha_core.parameters.Table`
+* :class:`~pycanha_core.parameters.Formula`, :class:`~pycanha_core.parameters.FormulaKind` and
+  :class:`~pycanha_core.parameters.FormulaDependencies`
+* :class:`~pycanha_core.parameters.FormulaTemplate`, :class:`~pycanha_core.parameters.NodeSlot`
+  and :class:`~pycanha_core.parameters.NumberSlot`
+* :class:`~pycanha_core.parameters.Origin` and :class:`~pycanha_core.parameters.Table`
 
 Parameters
 ----------

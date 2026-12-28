@@ -1,7 +1,7 @@
 """Nodes by key, for code that works on models with submodels.
 
 pycanha-core identifies a node by its number and its submodel (``tmm.add_submodel``),
-and holds the pair as one 64-bit key (:func:`pycanha.tmm.node_key`): the number itself
+and holds the pair as one 64-bit key (:func:`pycanha.tmm.node_key_make`): the number itself
 for a node of ROOT, so a model without submodels keeps plain node numbers.  A model with
 nodes in submodels refuses the functions that answer with numbers alone
 (``nodes.node_numbers()``, ``couplings.to_arrays()``), because two nodes may share a
@@ -52,7 +52,7 @@ _NUMBER_BIAS = 2**47
 
 def key(number: int, submodel: int = ROOT) -> int:
     """The key of node ``number`` of ``submodel`` (``number`` itself for ROOT)."""
-    return int(pcc.tmm.node_key(number, submodel))
+    return int(pcc.tmm.node_key_make(number, submodel))
 
 
 def number(node_key: int) -> int:
@@ -88,7 +88,7 @@ def is_node(nodes: Any, node_key: int) -> bool:
     store = _nodes(nodes)
     if node_submodel == ROOT:
         return bool(store.is_node(node_number))
-    return bool(store.is_node(node_number, node_submodel))
+    return bool(store.is_node(node_number, submodel=node_submodel))
 
 
 def get(nodes: Any, attribute: str, node_key: int) -> float:
@@ -97,7 +97,7 @@ def get(nodes: Any, attribute: str, node_key: int) -> float:
     node_number, node_submodel = split(node_key)
     if node_submodel == ROOT:
         return float(getter(node_number))
-    return float(getter(node_number, node_submodel))
+    return float(getter(node_number, submodel=node_submodel))
 
 
 def node_type(nodes: Any, node_key: int) -> Any:
@@ -106,7 +106,7 @@ def node_type(nodes: Any, node_key: int) -> Any:
     node_number, node_submodel = split(node_key)
     if node_submodel == ROOT:
         return store.get_type(node_number)
-    return store.get_type(node_number, node_submodel)
+    return store.get_type(node_number, submodel=node_submodel)
 
 
 def set_value(nodes: Any, attribute: str, node_key: int, value: float) -> bool:
@@ -115,7 +115,7 @@ def set_value(nodes: Any, attribute: str, node_key: int, value: float) -> bool:
     node_number, node_submodel = split(node_key)
     if node_submodel == ROOT:
         return bool(setter(node_number, value))
-    return bool(setter(node_number, value, node_submodel))
+    return bool(setter(node_number, value, submodel=node_submodel))
 
 
 def split_arrays(node_keys: ArrayLike) -> tuple[NDArray[np.int64], NDArray[np.uint16]]:
@@ -132,7 +132,7 @@ def get_values(
 ) -> NDArray[np.float64]:
     """One attribute of many nodes by key, in one call; NaN for a node that does not exist."""
     numbers, submodels = split_arrays(node_keys)
-    values = _nodes(nodes).get_values(attribute, numbers, submodels)
+    values = _nodes(nodes).get_values(attribute, numbers, submodel=submodels)
     return np.asarray(values, dtype=np.float64)
 
 
@@ -142,7 +142,9 @@ def set_values(
     """Set one attribute of many nodes by key, in one call; the report counts the unknown nodes."""
     numbers, submodels = split_arrays(node_keys)
     new = np.ascontiguousarray(values, dtype=np.float64)
-    report: pcc.tmm.BulkReport = _nodes(nodes).set_values(attribute, numbers, new, submodels)
+    report: pcc.tmm.BulkReport = _nodes(nodes).set_values(
+        attribute, numbers, new, submodel=submodels
+    )
     return report
 
 

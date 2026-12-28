@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 
-from .formula import GeneralFormula, _deprecated
+from .formula import CallableFormula, GeneralFormula, _deprecated
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -40,16 +40,11 @@ class Formulas(pcc.parameters.Formulas):
             super().__init__(network, parameters)
 
         self._general_formulas: list[GeneralFormula] = []
-        self._tmm: pcc.tmm.ThermalMathematicalModel | None = None
         self._context: object | None = None
 
-    def _bind_model(
-        self,
-        tmm: pcc.tmm.ThermalMathematicalModel,
-        context: object | None = None,
-    ) -> None:
-        self._tmm = tmm
-        self._context = tmm if context is None else context
+    def _bind_model(self, context: object) -> None:
+        """Set the model that the general formulas receive."""
+        self._context = context
 
     def _get_context(self) -> object:
         if self._context is None:
@@ -60,10 +55,15 @@ class Formulas(pcc.parameters.Formulas):
     def _entity(self, entity: pcc.parameters.Entity | str) -> pcc.parameters.Entity:
         if not isinstance(entity, str):
             return entity
-        if self._tmm is None:
-            msg = "formulas are not bound to a model"
+        network = self.network
+        if network is None:
+            msg = "formulas are not associated with a network"
             raise RuntimeError(msg)
-        return self._tmm.entity(entity)
+        found = pcc.parameters.Entity.from_string(network, entity)
+        if found is None:
+            msg = f"Unknown formula target {entity!r}"
+            raise ValueError(msg)
+        return found
 
     @staticmethod
     def _entity_key(entity: pcc.parameters.Entity | str) -> str:
@@ -73,9 +73,18 @@ class Formulas(pcc.parameters.Formulas):
 
     @property
     def general_formulas(self) -> list[GeneralFormula]:
-        return list(self._general_formulas)
+        """The general formulas, in the order they run."""
+        functions = [formula.function for formula in self if isinstance(formula, CallableFormula)]
+        return [function for function in functions if isinstance(function, GeneralFormula)]
+
+    def _is_stored(self, general_formula: GeneralFormula) -> bool:
+        formula = self.find(general_formula.entity)
+        return isinstance(formula, CallableFormula) and formula.function is general_formula
 
     def _last_general_formulas(self) -> list[GeneralFormula]:
+        # The core removes formulas too (remove_formulas, a rebuild of the
+        # network), so the list is checked against the collection.
+        self._general_formulas = [f for f in self._general_formulas if self._is_stored(f)]
         return [formula for formula in self._general_formulas if formula.last]
 
     def keep_general_formulas_last(self) -> None:
@@ -104,7 +113,7 @@ class Formulas(pcc.parameters.Formulas):
         self,
         entity: pcc.parameters.Entity | str,
         *,
-        update: Callable[[object], float],
+        update: Callable[[Any], float],
         initial_value: float = 0.0,
         name: str | None = None,
         last: bool = True,
@@ -155,17 +164,6 @@ class Formulas(pcc.parameters.Formulas):
         report = super().add_generated_formulas(*args, **kwargs)
         self.keep_general_formulas_last()
         return report
-
-    def remove_formula(self, entity: pcc.parameters.Entity | str) -> bool:
-        removed = super().remove_formula(entity)
-        if removed:
-            entity_key = self._entity_key(entity)
-            self._general_formulas = [
-                formula
-                for formula in self._general_formulas
-                if formula.entity.string_representation() != entity_key
-            ]
-        return removed
 
     # Names of pycanha-core 0.24, kept for scripts written against it.
 

@@ -75,8 +75,8 @@ def add_submodel_twins(tm: pc.ThermalModel) -> pc.ThermalModel:
     """
     unit = tm.tmm.add_submodel("unit")
     for number in (100, 101):
-        tm.tmm.add_node(pcc.tmm.Node(number), unit)
-        tm.tmm.nodes.set_T(number, 900.0, unit)
+        tm.tmm.add_node(pcc.tmm.Node(number), submodel=unit)
+        tm.tmm.nodes.set_T(number, 900.0, submodel=unit)
     model = pcc.tmm.DataModel([100, 101, 100, 101], [unit, unit, 0, 0], ["root", "unit"])
     model.T.resize(len(CASE_TIMES), 4)
     for step, time in enumerate(CASE_TIMES):

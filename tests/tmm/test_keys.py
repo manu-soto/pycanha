@@ -22,9 +22,9 @@ def _model() -> tuple[pcc.tmm.ThermalMathematicalModel, int]:
         node = pcc.tmm.Node(number)
         node.T = 300.0 + number
         node.C = 10.0
-        model.add_node(node, panel)
-    model.conductive_couplings.add_coupling(1, 2, 0.5, panel, panel)
-    model.conductive_couplings.add_coupling(1, 1, 0.25, keys.ROOT, panel)
+        model.add_node(node, submodel=panel)
+    model.conductive_couplings.add_coupling(1, 2, 0.5, submodel_1=panel, submodel_2=panel)
+    model.conductive_couplings.add_coupling(1, 1, 0.25, submodel_1=keys.ROOT, submodel_2=panel)
     return model, panel
 
 
@@ -43,7 +43,7 @@ def test_keys_name_the_same_number_in_two_submodels() -> None:
     assert keys.get(model, "T", 1) == pytest.approx(290.0)
     assert keys.get(model, "T", keys.key(1, panel)) == pytest.approx(301.0)
     assert keys.set_value(model, "T", keys.key(2, panel), 350.0)
-    assert model.nodes.get_T(2, panel) == pytest.approx(350.0)
+    assert model.nodes.get_T(2, submodel=panel) == pytest.approx(350.0)
     assert keys.is_node(model, keys.key(2, panel))
     assert not keys.is_node(model, keys.key(3, panel))
 

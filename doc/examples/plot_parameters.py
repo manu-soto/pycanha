@@ -7,7 +7,7 @@ steady-state temperature with the analytical solution
 :math:`T_1 = T_2 + q_i / k`.
 
 Uses :class:`~pycanha.parameters.Parameters` and
-:class:`~pycanha.parameters.ExpressionFormula`.
+:class:`~pycanha.parameters.Formulas`.
 """
 
 # %%
@@ -52,7 +52,6 @@ T_results = np.empty_like(k_values)
 
 for i, k in enumerate(k_values):
     tmm.parameters.set_parameter("k", k)
-    tmm.formulas.apply_formulas()
     solver.solve()
     T_results[i] = tmm.nodes.get_T(1)
 

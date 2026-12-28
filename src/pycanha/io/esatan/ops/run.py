@@ -246,8 +246,7 @@ class OpsRun:
         tmm.time = float(self.view.control.get("TIMEM", tmm.time))
         if start:
             heaters.begin_solve(tmm, steady)
-        if not (start and steady):  # begin_solve evaluates a steady state's heaters
-            heaters.update(tmm)
+        heaters.update(tmm)
 
     def _iteration_settings(self, solver: Any) -> None:
         """``NLOOP`` and ``RELXCA`` of the deck, when it sets them."""

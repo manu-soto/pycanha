@@ -973,7 +973,7 @@ class ESATANReader:
         tmm = self._tmm
         ids = {label: tmm.add_submodel(name) for label, name in joined.core_names.items()}
         entries = sorted(
-            (flat, pcc.tmm.node_key(number, ids[label]))
+            (flat, pcc.tmm.node_key_make(number, ids[label]))
             for label, number, flat in joined.placements
         )
         tmm.unflatten(

@@ -9,6 +9,8 @@ pycanha-core counterparts and add operator overloads:
   appends further cutters to the same cut group. That flattening is sugar, not
   a requirement: since core 0.20 a cut group may itself be cut, so
   ``(a - c1) - c2`` is a legal nested pair and resolves the same way.
+  ``-`` cuts holes; for a cutter that keeps what it encloses, call
+  ``cut_with(cutter, CutSense.KEEP_INSIDE)``.
 
 Only ``GeometryItem`` whose primitive is a closed solid (Sphere, Cylinder, Cone,
 Cube, TriangularPrism) may be a cutter; this is enforced by the C++ side.
@@ -25,6 +27,10 @@ if TYPE_CHECKING:
 
 # Abstract base of the scene tree; re-exported for isinstance checks.
 Geometry = pcc.gmm.Geometry
+
+#: What a cutter of a GeometryGroupCutted keeps: KEEP_OUTSIDE cuts a hole,
+#: KEEP_INSIDE leaves only what the cutter encloses.
+CutSense = pcc.gmm.CutSense
 
 
 def _flatten(geometry: pcc.gmm.Geometry) -> list[pcc.gmm.Geometry]:

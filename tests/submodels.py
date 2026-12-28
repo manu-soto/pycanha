@@ -41,10 +41,12 @@ def repeated_numbers(submodels: Sequence[str] = ("panel", "box")) -> pc.ThermalM
                 node.type = pm.NodeType.BOUNDARY
             node.T = BASE_T[owner] + number
             node.capacity = 50.0
-            tmm.add_node(node, submodel)
-        tmm.conductive_couplings.add_coupling(1, 2, 2.0, submodel, submodel)
-        tmm.conductive_couplings.add_coupling(2, BOUNDARY, 1.0, submodel, submodel)
-        tmm.nodes.set_qi(1, 10.0, submodel)
+            tmm.add_node(node, submodel=submodel)
+        tmm.conductive_couplings.add_coupling(1, 2, 2.0, submodel_1=submodel, submodel_2=submodel)
+        tmm.conductive_couplings.add_coupling(
+            2, BOUNDARY, 1.0, submodel_1=submodel, submodel_2=submodel
+        )
+        tmm.nodes.set_qi(1, 10.0, submodel=submodel)
     return model
 
 

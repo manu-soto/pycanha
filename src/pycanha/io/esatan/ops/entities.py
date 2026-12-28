@@ -159,8 +159,8 @@ class NodeEntity(Ref):
             self._get = lambda: getter(node_number)
             self._set = lambda value: setter(node_number, value)
         else:
-            self._get = lambda: getter(node_number, submodel)
-            self._set = lambda value: setter(node_number, value, submodel)
+            self._get = lambda: getter(node_number, submodel=submodel)
+            self._set = lambda value: setter(node_number, value, submodel=submodel)
         self.number = number
         self.entity = entity
         self.offset = offset
@@ -222,21 +222,20 @@ class Conductor(Ref):
         self.second = second
         n1, s1 = node_keys.split(first)
         n2, s2 = node_keys.split(second)
-        self._pair: tuple[int, ...] = (n1, n2) if s1 == s2 == node_keys.ROOT else (n1, n2, s1, s2)
+        self._pair = (n1, n2)
+        self._submodels: dict[str, int] = (
+            {} if s1 == s2 == node_keys.ROOT else {"submodel_1": s1, "submodel_2": s2}
+        )
         self.text = text if text is not None else f"{kind}({first}, {second})"
 
     def describe(self) -> str:
         return self.text
 
     def get(self) -> Value:
-        return float(self.couplings.get_coupling_value(*self._pair))
+        return float(self.couplings.get_coupling_value(*self._pair, **self._submodels))
 
     def _store(self, value: Value) -> None:
-        if len(self._pair) == 2:
-            self.couplings.set_coupling_value(*self._pair, float(value))
-        else:
-            n1, n2, s1, s2 = self._pair
-            self.couplings.set_coupling_value(n1, n2, float(value), s1, s2)
+        self.couplings.set_coupling_value(*self._pair, float(value), **self._submodels)
 
 
 class ConductorPart(Conductor):
@@ -480,7 +479,7 @@ class ThermalModelView:
         node_type = (
             nodes.get_type(node_number)
             if submodel == node_keys.ROOT
-            else nodes.get_type(node_number, submodel)
+            else nodes.get_type(node_number, submodel=submodel)
         )
         return "B" if node_type == pcc.tmm.NodeType.BOUNDARY else "D"
 
@@ -496,7 +495,7 @@ class ThermalModelView:
         if submodel == node_keys.ROOT:
             self.tmm.nodes.set_type(node_number, kinds[status])
         else:
-            self.tmm.nodes.set_type(node_number, kinds[status], submodel)
+            self.tmm.nodes.set_type(node_number, kinds[status], submodel=submodel)
 
     # -- Network -------------------------------------------------------------
 

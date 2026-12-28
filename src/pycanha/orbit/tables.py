@@ -472,15 +472,17 @@ def _write(
             name = _table_of(tmm, kind, node)
             if not add(name, column):
                 continue
-            where = node_keys.split(node)
+            number, submodel = node_keys.split(node)
             expression = f"{name}(time)"
             for t in terms.get(node, []):
                 share = _table_of(tmm, kind, node, t.share)
                 # the light arriving at these faces, so that the factor is a difference
                 if add(share, columns[t.column] / t.reference):
-                    own_t = pcc.parameters.Entity.t(tmm.network, *where).string_representation()
+                    own = pcc.parameters.Entity.t(tmm.network, number, submodel=submodel)
+                    own_t = own.string_representation()
                     expression += f" + {share}(time) * ({t.table}({own_t}) - {t.reference!r})"
-            targets[kind].append((entity[kind](tmm.network, *where), expression))
+            target = entity[kind](tmm.network, number, submodel=submodel)
+            targets[kind].append((target, expression))
 
     stale = [name for name in old if name.lower() not in written]
     for name in stale:

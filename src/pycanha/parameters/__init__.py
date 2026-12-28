@@ -12,14 +12,17 @@ if TYPE_CHECKING:
         FailedFormula,
         Formula,
         FormulaDependencies,
+        FormulaIterator,
         FormulaKind,
         FormulaTemplate,
         GeneralFormula,
         GeneratedFormula,
         GenerationReport,
-        Origin,
+        NodeSlot,
+        NumberSlot,
     )
     from .formulas import Formulas
+    from .origin import Origin, OriginRank, may_overwrite, rank
     from .parameters import Parameters, Table, TableGeneration, TableRange
 
 __all__ = [
@@ -31,17 +34,23 @@ __all__ = [
     "FailedFormula",
     "Formula",
     "FormulaDependencies",
+    "FormulaIterator",
     "FormulaKind",
     "FormulaTemplate",
     "Formulas",
     "GeneralFormula",
     "GeneratedFormula",
     "GenerationReport",
+    "NodeSlot",
+    "NumberSlot",
     "Origin",
+    "OriginRank",
     "Parameters",
     "Table",
     "TableGeneration",
     "TableRange",
+    "may_overwrite",
+    "rank",
 ]
 
 
@@ -64,17 +73,23 @@ def __getattr__(name: str) -> Any:
         "FailedFormula": (".formula", "FailedFormula"),
         "Formula": (".formula", "Formula"),
         "FormulaDependencies": (".formula", "FormulaDependencies"),
+        "FormulaIterator": (".formula", "FormulaIterator"),
         "FormulaKind": (".formula", "FormulaKind"),
         "FormulaTemplate": (".formula", "FormulaTemplate"),
         "Formulas": (".formulas", "Formulas"),
         "GeneralFormula": (".formula", "GeneralFormula"),
         "GeneratedFormula": (".formula", "GeneratedFormula"),
         "GenerationReport": (".formula", "GenerationReport"),
-        "Origin": (".formula", "Origin"),
+        "NodeSlot": (".formula", "NodeSlot"),
+        "NumberSlot": (".formula", "NumberSlot"),
+        "Origin": (".origin", "Origin"),
+        "OriginRank": (".origin", "OriginRank"),
         "Parameters": (".parameters", "Parameters"),
         "Table": (".parameters", "Table"),
         "TableGeneration": (".parameters", "TableGeneration"),
         "TableRange": (".parameters", "TableRange"),
+        "may_overwrite": (".origin", "may_overwrite"),
+        "rank": (".origin", "rank"),
     }
 
     if name in _REMOVED:

@@ -94,8 +94,8 @@ def test_nodes_of_submodels_are_found_by_key(model: ThermalModel) -> None:
     panel = model.tmm.add_submodel("panel")
     node = pcc.tmm.Node(10)
     node.T = 300.0
-    model.tmm.add_node(node, panel)
-    model.tmm.conductive_couplings.add_coupling(10, 10, 0.75, 0, panel)
+    model.tmm.add_node(node, submodel=panel)
+    model.tmm.conductive_couplings.add_coupling(10, 10, 0.75, submodel_1=0, submodel_2=panel)
     key = node_keys.parse(model.tmm, "panel:10")
     assert key is not None
     view = ThermalModelView(model)

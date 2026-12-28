@@ -15,6 +15,12 @@ Parameters
 
 .. autoclass:: Table
    :members:
+   :special-members: __init__
+   :exclude-members: __dict__, __weakref__, __module__
+
+.. autoclass:: Origin
+   :members:
+   :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__
 
 Entities
@@ -48,6 +54,26 @@ Formulas
    :exclude-members: __dict__, __weakref__, __module__
 
 .. autoclass:: CallableFormula
+   :members:
+   :special-members: __init__
+   :exclude-members: __dict__, __weakref__, __module__
+
+.. autoclass:: FormulaTemplate
+   :members:
+   :special-members: __init__
+   :exclude-members: __dict__, __weakref__, __module__
+
+.. autoclass:: NodeSlot
+   :members:
+   :special-members: __init__
+   :exclude-members: __dict__, __weakref__, __module__
+
+.. autoclass:: NumberSlot
+   :members:
+   :special-members: __init__
+   :exclude-members: __dict__, __weakref__, __module__
+
+.. autoclass:: FormulaDependencies
    :members:
    :special-members: __init__
    :exclude-members: __dict__, __weakref__, __module__

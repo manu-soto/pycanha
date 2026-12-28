@@ -27,7 +27,7 @@ dependencies = [
     "lark>=1.1",
     "matplotlib>=3.10.8",
     "numpy>=2.0",
-    "pycanha-core==0.24.0",
+    "pycanha-core==0.25.0",
     # Qt for the interactive viewer (``pycanha.plot``). Essentials rather than the
     # ``PySide6`` meta-package: it carries QtCore/QtGui/QtWidgets - all that pyvistaqt,
     # matplotlib's QtAgg backend and the viewer import - while the meta-package also
@@ -205,13 +205,6 @@ ignore_missing_imports = true
 
 [tool.pyright]
 include = ["src", "tests"]
-# Test files that still have pre-existing type errors. This list is a ratchet:
-# every test file not named here is checked, so new breakage cannot land.
-# Remove entries as they are fixed; do not add new ones.
-exclude = [
-    # Needs the same accessor-narrowing on ThermalMathematicalModel.formulas.
-    "tests/tmm/test_thermal_model.py",
-]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"
 reportMissingImports = "error"
@@ -220,11 +213,14 @@ reportMissingTypeStubs = false
 # Tests are checked, but at a lower strictness than the package: test code
 # legitimately reaches for private attributes and passes deliberately-wrong
 # types to assert that they raise. A bare expression is the normal way to
-# trigger the error inside a `with pytest.raises(...)` block.
+# trigger the error inside a `with pytest.raises(...)` block. A lookup by name
+# (`gmm.get_item("plate")`) may give None; in a test that already fails, on the
+# attribute read from it.
 [[tool.pyright.executionEnvironments]]
 root = "tests"
 reportPrivateUsage = "none"
 reportUnusedExpression = "none"
+reportOptionalMemberAccess = "none"
 
 [tool.ty.rules]
 unused-ignore-comment = "warn"

@@ -87,9 +87,15 @@ class ThermalMathematicalModel(pcc.tmm.ThermalMathematicalModel):
         self._root_model: object = self
         self._formulas._bind_model(self)
 
+    # The compiled base declares the pycanha-core class, without the general
+    # formulas; the base getter returns this same object.
+    @property
+    def formulas(self) -> Formulas:
+        return self._formulas
+
     def _set_root_model(self, root_model: object) -> None:
         self._root_model = root_model
-        self._formulas._bind_model(self, root_model)
+        self._formulas._bind_model(root_model)
 
     def read_tmd(
         self,

@@ -1560,15 +1560,15 @@ wheels = [
 
 [[package]]
 name = "mkl"
-version = "2026.2.0"
+version = "2026.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "intel-openmp" },
     { name = "tbb" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/dc/51/3447e212ae3b09f3da7f0ae1b834aa452b8114cfffbb7a8f702715cb3706/mkl-2026.2.0-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:eaab1875ce9f47ab3c66d5632cef06baf768c05781f2f28847bdbc4343500ed7", size = 221067932, upload-time = "2026-10-16T12:37:17.127Z" },
-    { url = "https://files.pythonhosted.org/packages/31/bc/0e8380d982d353bad1f01d4828830563e53d309eeb38d5be3d6f519d83cb/mkl-2026.2.0-py2.py3-none-win_amd64.whl", hash = "sha256:5f2c187f0dda47efa19c1922cb3c8815924b8e5ed1613d28a3a69ec2327d4045", size = 185172289, upload-time = "2026-10-16T12:33:55.113Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/31/53bb8fd1098caaf2c634cae75a1abbc1d3c67089a085afa38eeea79f7ea7/mkl-2026.2.1-py2.py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:76322a3abf512594ab7b4e82cb72df91e4e5d195498769aa8b292373c1ddd6d1", size = 229090670, upload-time = "2026-11-12T15:02:49.435Z" },
+    { url = "https://files.pythonhosted.org/packages/47/db/8cad265c49b425e51dda3ba2fe7397f51ad0604cae0f5a129dfbc7f2ee92/mkl-2026.2.1-py2.py3-none-win_amd64.whl", hash = "sha256:96f9ee6a5f101801c56225bd6b7a4a82c95d3da1268d7bf952fa07d09992a619", size = 185223117, upload-time = "2026-11-12T15:03:42.019Z" },
 ]
 
 [[package]]
@@ -2355,7 +2355,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
     { name = "numpy", marker = "extra == 'doc'" },
     { name = "numpydoc", marker = "extra == 'doc'" },
-    { name = "pycanha-core", specifier = "==0.24.0" },
+    { name = "pycanha-core", specifier = "==0.25.0" },
     { name = "pydata-sphinx-theme", marker = "extra == 'doc'", specifier = ">=0.16" },
     { name = "pyside6-essentials", specifier = ">=6.8" },
     { name = "pyvista", specifier = ">=0.44" },
@@ -2389,24 +2389,24 @@ dev = [
 
 [[package]]
 name = "pycanha-core"
-version = "0.24.0"
+version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mkl", marker = "sys_platform != 'darwin'" },
     { name = "numpy" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/9e/4c0f4b7d2161d6c48101692dd5c2d6c999f1f68186ce72c085a076732392/pycanha_core-0.24.0.tar.gz", hash = "sha256:c3337a5f43b46e3c991e5a1ce94490e6d2dfca453d571584a278d8d00c665a19", size = 163770, upload-time = "2026-11-23T16:31:07.46Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/b8/64d2bdf1d9927815a970811e9dc785d41b7b9a97f8f97e957158642b7cb9/pycanha_core-0.25.0.tar.gz", hash = "sha256:eb9dc7b83c3d63e4b10ebe5e209c74033c71008107b126e84850d65171026ad4", size = 236119, upload-time = "2026-12-26T17:49:25.182Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4c/53/9cffb2fa8eea5a68e7a41303a477cdada4d09adcc6fcc6ef6255696c2361/pycanha_core-0.24.0-cp313-cp313-macosx_26_0_arm64.whl", hash = "sha256:2ef5ecad47af8206d69aa30a0515ebb4c6858b41bb88abe12ef2c6d1722ba069", size = 3738698, upload-time = "2026-11-23T16:30:50.235Z" },
-    { url = "https://files.pythonhosted.org/packages/fa/64/326faa1710dcd81549d0c3b7cf770a5e43aeeef127c6fdd58d31ad03fcaf/pycanha_core-0.24.0-cp313-cp313-manylinux_2_39_x86_64.whl", hash = "sha256:241c55fcf1face43d54a955da50ae5d916d1b81e202ceb361b546659636416fe", size = 6032889, upload-time = "2026-11-23T16:30:52.002Z" },
-    { url = "https://files.pythonhosted.org/packages/ef/8d/565dd7af76f3efe6a689143d44e290fe97167d0080bc9e2fd191195c70b1/pycanha_core-0.24.0-cp313-cp313-win_amd64.whl", hash = "sha256:496f566a8022cfa160adf0b9f5e883b63819cc5b393c969cb31dd3ef453392fa", size = 3010319, upload-time = "2026-11-23T16:30:54.091Z" },
-    { url = "https://files.pythonhosted.org/packages/4a/7d/0266a221381230f6d5bec6c9ef2010e77b6546a6f8d5961367db73c711e6/pycanha_core-0.24.0-cp314-cp314-macosx_26_0_arm64.whl", hash = "sha256:4a818b5fda689d0bca7ee5b82678e42c4cf7218ec2b46fd8e62b5d125bfac3d7", size = 3739816, upload-time = "2026-11-23T16:30:56.151Z" },
-    { url = "https://files.pythonhosted.org/packages/31/ee/84670527f61722fa8f5859b2d81a046721ba075d1762f93e7ad5d43e9fc5/pycanha_core-0.24.0-cp314-cp314-manylinux_2_39_x86_64.whl", hash = "sha256:82a4a9ad985d4ea6a6f9d1d7938d620735a6fbfc86391b0ec0b59f998f115bd4", size = 6033230, upload-time = "2026-11-23T16:30:58.031Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/66/29cd164360a2972c320750f17b9484341044c2b117441b8e54e2e3999878/pycanha_core-0.24.0-cp314-cp314-win_amd64.whl", hash = "sha256:84cba5619815daadcf92be3c8a83156a38850aca86093afbcb4ced8e97c00ff7", size = 3100440, upload-time = "2026-11-23T16:31:00.062Z" },
-    { url = "https://files.pythonhosted.org/packages/eb/cc/eee689c0c104613c7304d0569975198641932db271de3d510ec261a6df83/pycanha_core-0.24.0-cp315-cp315-macosx_26_0_arm64.whl", hash = "sha256:0efde6bad9446347278abc48fc5f7cc4ba273f08f63ee2cf3d7d7e507ce61bee", size = 3739640, upload-time = "2026-11-23T16:31:01.795Z" },
-    { url = "https://files.pythonhosted.org/packages/70/bb/71841b713d27e91bdde727da2d918664f2635bd91496b484dfdaf183e257/pycanha_core-0.24.0-cp315-cp315-manylinux_2_39_x86_64.whl", hash = "sha256:199d517355286be8f963c1f4bc6099a5570497b322c1c680a639bdc062cf6198", size = 6033080, upload-time = "2026-11-23T16:31:03.34Z" },
-    { url = "https://files.pythonhosted.org/packages/0d/3c/2fd0a85b5b44c5676a086a9f00ea9596cab854660ee96282b45e7930d2ab/pycanha_core-0.24.0-cp315-cp315-win_amd64.whl", hash = "sha256:ed28fd6f43b9298a59fd825ee0e0ba686c52562386d880e79a17d4653139013b", size = 3100614, upload-time = "2026-11-23T16:31:06.01Z" },
+    { url = "https://files.pythonhosted.org/packages/82/50/f1cf6a5a94aa20ad552034ae54eef68c0cdbfce284c395044bff45c04d3d/pycanha_core-0.25.0-cp313-cp313-macosx_26_0_arm64.whl", hash = "sha256:7892ccddad68467ab83b48767252aab549f89269061226c068bfeb73b8a8e3e5", size = 4477394, upload-time = "2026-12-26T17:49:09.241Z" },
+    { url = "https://files.pythonhosted.org/packages/13/bd/62f221c54d0f369a00b945812cf42e2146164e684bad48a5ce7b44524c39/pycanha_core-0.25.0-cp313-cp313-manylinux_2_39_x86_64.whl", hash = "sha256:8f38a838e1b3c9703c467f6f95434aea2bb3049f9a3859592dffb1394964ebb5", size = 6978802, upload-time = "2026-12-26T17:49:11.303Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/cd/7a0a46a4a4be885a9b4cd22439a49601e60b8c1a329618dab4112a3a6060/pycanha_core-0.25.0-cp313-cp313-win_amd64.whl", hash = "sha256:a3b8d22e27348a82068f6b7ba92b44d3c8be6e34ac02957f2cf7ff83936e3c42", size = 3627234, upload-time = "2026-12-26T17:49:13.032Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/ce/27bef60998881b740db9f8831d56869d38c672adace77d31a03f5b0ef3f9/pycanha_core-0.25.0-cp314-cp314-macosx_26_0_arm64.whl", hash = "sha256:824189ea5e8ea35f5940ebc1714e6e55253bffaf6aa624de8d2f6ff03841bd0d", size = 4477398, upload-time = "2026-12-26T17:49:14.587Z" },
+    { url = "https://files.pythonhosted.org/packages/71/81/d6b7d7c5477e886a9b113fcbf25b2bf44f73be4bc54c3210e2f36d3b39ce/pycanha_core-0.25.0-cp314-cp314-manylinux_2_39_x86_64.whl", hash = "sha256:3acb9b27fd459bdafbfb138088ed255782115a6853ea648428613d117fe529ac", size = 6979284, upload-time = "2026-12-26T17:49:16.364Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/7e/307238cf99c3cbace5dc9b860bd547de28a372fd48be782fa0d8003272d9/pycanha_core-0.25.0-cp314-cp314-win_amd64.whl", hash = "sha256:86d9dac788dc86e9ab0a485b5a63722cf8b763cac64c826a3bd0fb2c359dac8e", size = 3741952, upload-time = "2026-12-26T17:49:18.19Z" },
+    { url = "https://files.pythonhosted.org/packages/80/62/5a28efc8f113fcf5dbd4c41516553800b650cae2f8e4a450db6be35fd5e3/pycanha_core-0.25.0-cp315-cp315-macosx_26_0_arm64.whl", hash = "sha256:62ab50328fecdf6ef18b0f1c45d6a5aa90ea01fb19443498b902baad64783992", size = 4477145, upload-time = "2026-12-26T17:49:20.024Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/02/1f35b929029b577135e182e19d312c4d9f5128cea56dd3964ed94a93e3d0/pycanha_core-0.25.0-cp315-cp315-manylinux_2_39_x86_64.whl", hash = "sha256:f140fe3443d4aa81208404c95dea78e9abc17e944d23d6d450fdb48630ac3e47", size = 6979336, upload-time = "2026-12-26T17:49:21.995Z" },
+    { url = "https://files.pythonhosted.org/packages/73/1a/cd4fabcaa07a3a31516186dfc5144978a9bc09555376174ac50f08c41a60/pycanha_core-0.25.0-cp315-cp315-win_amd64.whl", hash = "sha256:e79647b6d02c66e596f12d87bacb527f1712dd0de28e2d002f0afbf955f8fe86", size = 3742029, upload-time = "2026-12-26T17:49:23.711Z" },
 ]
 
 [[package]]

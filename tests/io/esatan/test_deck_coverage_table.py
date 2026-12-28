@@ -79,12 +79,18 @@ def _sm(tm: pc.ThermalModel, name: str) -> int:
 def _t_sm(tm: pc.ThermalModel, name: str, node: int) -> float:
     submodel = _sm(tm, name)
     nodes = tm.tmm.nodes
-    return float(nodes.get_T(node, submodel)) if nodes.is_node(node, submodel) else float("nan")
+    return (
+        float(nodes.get_T(node, submodel=submodel))
+        if nodes.is_node(node, submodel=submodel)
+        else float("nan")
+    )
 
 
 def _gl_sm(tm: pc.ThermalModel, n1: int, n2: int, name1: str, name2: str) -> float:
     conductive = tm.tmm.conductive_couplings
-    return float(conductive.get_coupling_value(n1, n2, _sm(tm, name1), _sm(tm, name2)))
+    return float(
+        conductive.get_coupling_value(n1, n2, submodel_1=_sm(tm, name1), submodel_2=_sm(tm, name2))
+    )
 
 
 def _param(tm: pc.ThermalModel, name: str) -> object:
@@ -167,7 +173,7 @@ EXAMPLES: dict[str, Example] = {
         "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0, QI = QMAIN;\n$ENDMODEL SUBA\n"
         + _TWO_NODES
         + "$CONSTANTS\n$REAL\nQMAIN = 4.0;\n",
-        probe=lambda tm, _r: tm.tmm.nodes.get_qi(5, _sm(tm, "suba")) == 4.0,
+        probe=lambda tm, _r: tm.tmm.nodes.get_qi(5, submodel=_sm(tm, "suba")) == 4.0,
     ),
     "$CONTROL constants of a submodel": Example(
         "$MODEL SUBA\n$NODES\nD5 = 'c', T = 1.0, C = 1.0;\n"
@@ -328,7 +334,7 @@ EXAMPLES: dict[str, Example] = {
         _SUBA + _TWO_NODES + "D8 = 'S' = SUBA:5 + SUBA:12, T = 1.0;\n",
         probe=lambda tm, r: (
             tm.tmm.nodes.is_node(8)
-            and not tm.tmm.nodes.is_node(5, _sm(tm, "suba"))
+            and not tm.tmm.nodes.is_node(5, submodel=_sm(tm, "suba"))
             and r.supernodes == {"8": ("SUBA:5", "SUBA:12")}
         ),
     ),
@@ -434,7 +440,8 @@ EXAMPLES: dict[str, Example] = {
         + _TWO_NODES
         + "$CONDUCTORS\nGL(MID:LEAF:5, 1) = 0.5;\n",
         probe=lambda tm, _r: (
-            tm.tmm.nodes.is_node(9, _sm(tm, "mid")) and _gl_sm(tm, 9, 1, "mid", "root") == 0.5
+            tm.tmm.nodes.is_node(9, submodel=_sm(tm, "mid"))
+            and _gl_sm(tm, 9, 1, "mid", "root") == 0.5
         ),
     ),
     "two-dimensional real array": Example(

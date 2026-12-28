@@ -106,4 +106,4 @@ def test_jacobian_propagation_outputs_models() -> None:
         np.testing.assert_allclose(jacobian_output[row], expected_jacobian, atol=5e-6)
 
     solver.deinitialize()
-    assert solver.initialized is False
+    assert not solver.is_initialized()
