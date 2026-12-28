@@ -39,7 +39,7 @@ from __future__ import annotations
 import bisect
 import itertools
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType
@@ -89,6 +89,35 @@ def cyclic_point(x: float, period: float, *, keep_first_period: bool) -> float:
     return math.fmod(x, period)
 
 
+class _Points(NamedTuple):
+    """The x values of a table and whether they increase."""
+
+    values: list[float]
+    increasing: bool
+
+
+def _points(values: list[float]) -> _Points:
+    return _Points(values, not any(b <= a for a, b in itertools.pairwise(values)))
+
+
+# What a table's arrays hold, read once and kept by the array until it changes
+# (FArray.derived): a deck calls these routines for every load at every iteration.
+
+
+def _reals(array: FArray) -> list[float]:
+    return [float(v) for v in array.defined_values()]
+
+
+def _abscissae(array: FArray) -> _Points:
+    return _points(array.derived(_reals))
+
+
+def _halves(array: FArray) -> tuple[_Points, list[float]]:
+    """The x and the y values of a (2, n) table."""
+    values = _reals(array)
+    return _points(values[0::2]), values[1::2]
+
+
 def _scalar(arg: Ref | FArray | CName) -> float:
     if not isinstance(arg, Ref):  # pragma: no cover - the parameter types are checked first
         raise OpsRuntimeError("expected a scalar argument")
@@ -96,13 +125,14 @@ def _scalar(arg: Ref | FArray | CName) -> float:
 
 
 def _interpolate(
-    context: CallContext, x: float, xs: Sequence[float], ys: Sequence[float], order: int
+    context: CallContext, x: float, points: _Points, ys: Sequence[float], order: int
 ) -> float:
     """The Lagrange value at ``x``, with ESATAN's order and range rules."""
+    xs = points.values
     if len(xs) < 2:
         msg = f"{context.name}: a table needs two points at least"
         raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
-    if any(b <= a for a, b in itertools.pairwise(xs)):
+    if not points.increasing:
         msg = f"{context.name}: the x values are not in increasing order"
         raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
     valid = min(max(order, 0), len(xs) - 1)
@@ -114,26 +144,25 @@ def _interpolate(
     return lagrange(x, xs, ys, valid)
 
 
-def _pairs(context: CallContext, table: Ref | FArray | CName) -> tuple[list[float], list[float]]:
+def _pairs(context: CallContext, table: Ref | FArray | CName) -> tuple[_Points, list[float]]:
     if not isinstance(table, FArray) or len(table.bounds) != 2 or table.shape[0] != 2:
         name = getattr(table, "name", "the argument")
         raise OpsUnsupportedError(
             f"{context.name} on an array that is not (2, n)",
             f"{context.name} interpolates a (2, n) real array; {name} is not one",
         )
-    values = [float(v) for v in table.defined_values()]
-    return values[0::2], values[1::2]
+    return table.derived(_halves)
 
 
 def _columns(
     context: CallContext, arrx: Ref | FArray | CName, arry: Ref | FArray | CName
-) -> tuple[list[float], list[float]]:
+) -> tuple[_Points, list[float]]:
     if not (isinstance(arrx, FArray) and isinstance(arry, FArray)):  # pragma: no cover
         raise OpsRuntimeError(f"{context.name} takes two arrays")
-    xs = [float(v) for v in arrx.defined_values()]
-    ys = [float(v) for v in arry.defined_values()]
-    if len(xs) != len(ys):
-        msg = f"{context.name}: {arrx.name} has {len(xs)} values and {arry.name} {len(ys)}"
+    xs = arrx.derived(_abscissae)
+    ys = arry.derived(_reals)
+    if len(xs.values) != len(ys):
+        msg = f"{context.name}: {arrx.name} has {len(xs.values)} values and {arry.name} {len(ys)}"
         raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
     return xs, ys
 

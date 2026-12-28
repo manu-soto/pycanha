@@ -12,7 +12,7 @@ import pytest
 
 from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
 from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError, default_library
-from pycanha.io.esatan.ops.ftypes import FType
+from pycanha.io.esatan.ops.ftypes import FType, Value
 from pycanha.io.esatan.ops.interpolation import cyclic_point
 from pycanha.io.esatan.ops.storage import FArray, Ref, Variable
 
@@ -152,3 +152,44 @@ def test_cyclic_errors(statement: str, code: str) -> None:
     with pytest.raises(OpsRuntimeError) as caught:
         _value(Arrays(**CYC), statement)
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("call", "change", "expected"),
+    [
+        ("INTCYC(1.0D0, XS, YS, 1, 4.0D0, 0.0D0)", "YS(2) = 30.0D0", 15.0),
+        ("INTCYC(1.0D0, XS, YS, 1, 4.0D0, 0.0D0)", "XS(2) = 1.0D0", 10.0),
+        ("INTERP(1.0D0, XS, YS, 1)", "YS(1) = 4.0D0", 7.0),
+        ("INTRP1(1.0D0, PAIRS, 1)", "PAIRS(2, 2) = 30.0D0", 15.0),
+        ("INTCY1(1.0D0, PAIRS, 1, 4.0D0, 0.0D0)", "PAIRS(1, 2) = 1.0D0", 10.0),
+    ],
+)
+def test_a_table_changed_between_two_calls(call: str, change: str, expected: float) -> None:
+    model = Arrays(XS=[0.0, 2.0, 4.0], YS=[0.0, 10.0, 0.0], PAIRS=[0.0, 0.0, 2.0, 10.0, 4.0, 0.0])
+    assert _value(model, f"X = {call}")[0] == 5.0
+    run_block(model, change, library=default_library())
+    assert _value(model, f"X = {call}")[0] == expected
+
+
+def test_a_table_put_out_of_order_after_a_call_is_refused() -> None:
+    model = Arrays(XS=[0.0, 2.0, 4.0], YS=[0.0, 10.0, 0.0])
+    call = "X = INTERP(1.0D0, XS, YS, 1)"
+    assert _value(model, call)[0] == 5.0
+    run_block(model, "XS(2) = 9.0D0", library=default_library())
+    with pytest.raises(OpsRuntimeError, match="increasing"):
+        _value(model, call)
+
+
+def test_a_table_is_read_once_while_it_does_not_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = Arrays(XS=[0.0, 2.0, 4.0], YS=[0.0, 10.0, 0.0])
+    read: list[str] = []
+    defined_values = FArray.defined_values
+
+    def counted(array: FArray) -> list[Value]:
+        read.append(array.name)
+        return defined_values(array)
+
+    monkeypatch.setattr(FArray, "defined_values", counted)
+    for x, expected in ((1.0, 5.0), (3.0, 5.0), (5.0, 5.0)):
+        assert _value(model, f"X = INTCYC({x}D0, XS, YS, 1, 4.0D0, 0.0D0)")[0] == expected
+    assert sorted(read) == ["XS", "YS"]
