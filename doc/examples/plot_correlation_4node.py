@@ -130,7 +130,7 @@ entities = [
 ]
 for name, entity, value in zip(PARAM_NAMES, entities, REFERENCE):
     model.parameters.add_parameter(name, float(value))
-    tmm.formulas.add_parameter_formula(entity, name)
+    tmm.formulas.add_formula(entity, name)
     tmm.formulas.parameters_with_derivatives.add_parameter(name)
 
 # Push the reference parameter values into the network.

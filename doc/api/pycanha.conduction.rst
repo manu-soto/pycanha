@@ -8,9 +8,8 @@ face that carries a node number on a side either active-side selector picks,
 and the in-plane and through-thickness couplings the *conductively* active ones
 imply. See :doc:`/user_guide/conduction` for the split between the two.
 
-Radiative couplings, parameters, formulas and thermal data are left untouched.
-The build refuses to run on a TMM that already holds nodes or conductive
-couplings.
+On a TMM that already holds nodes or conductive couplings the build keeps the
+values that the user or a file set.
 
 .. code-block:: python
 

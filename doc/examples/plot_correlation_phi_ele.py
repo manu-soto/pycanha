@@ -139,7 +139,7 @@ for name, value in zip(PARAM_NAMES, REFERENCE):
     model.parameters.add_parameter(name, float(value))
     for n1, n2 in COUPLING_GROUPS[name]:
         entity = tmm.entities.conductive_coupling(n1, n2)
-        tmm.formulas.add_parameter_formula(entity, name)
+        tmm.formulas.add_formula(entity, name)
 
 tmm.formulas.apply_formulas()
 

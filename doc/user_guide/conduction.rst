@@ -16,9 +16,12 @@ active faces imply.
    report = tm.build_tmm_from_gmm()
    print(pc.conduction.summary(report))
 
-The build refuses to run on a TMM that already holds nodes or conductive
-couplings. There is no merge. Radiative couplings, parameters, formulas and
-thermal data are left untouched.
+On a TMM that already holds nodes or conductive couplings the build runs again
+over them: it writes the values it generates and keeps the ones the user or a
+file set. ``TmmBuildOptions.existing``
+(:class:`pycanha.tmm.ExistingDataOptions`) changes that, and
+``report.existing`` tells what happened. Radiative couplings between nodes that
+stay, parameters and thermal data are left untouched.
 
 What it generates
 -----------------
