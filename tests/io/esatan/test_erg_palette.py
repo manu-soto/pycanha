@@ -230,8 +230,8 @@ def test_the_feature_model_writes_no_colour_diagnostic() -> None:
         diagnostics = model.io.write_esatan_erg(
             out, name="FEATURES", on_diagnostic=lambda _note: None
         )
-    assert "ERG_WRITE_NO_COLOUR" not in diagnostics.codes()
-    assert not diagnostics.codes()
+    # A conductivity given as a table is written with its number, and said so.
+    assert diagnostics.codes() == {"ERG_WRITE_TABLE"}
 
 
 def test_a_side_with_no_colour_takes_the_formats_default(tmp_path: Path) -> None:

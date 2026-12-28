@@ -537,8 +537,9 @@ def test_the_feature_model_survives_a_write_intact() -> None:
         )
         second = read(out, "BACK")
 
-    # The only thing the model cannot supply is the palette name of a colour.
-    assert diagnostics.codes() <= {"ERG_WRITE_NO_COLOUR"}
+    # What the file does not carry: the palette name of a colour, and the table
+    # of a conductivity over the temperature.
+    assert diagnostics.codes() <= {"ERG_WRITE_NO_COLOUR", "ERG_WRITE_TABLE"}
 
     before, after = items(first), items(second)
     assert set(before) == set(after)

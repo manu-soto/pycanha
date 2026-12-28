@@ -393,7 +393,7 @@ def test_a_run_keeps_the_submodel_of_each_column(tmp_path: Path) -> None:
     assert empty.load_results(path, state=False) == [name]
     loaded = empty.tmm.thermal_data.models.get_model(name)
     assert_same_data_model(loaded, original)
-    assert loaded.node_submodels == original.node_submodels
+    np.testing.assert_array_equal(loaded.node_submodels, original.node_submodels)
     assert loaded.submodel_names == original.submodel_names
     assert sorted(keys.column_labels(loaded)) == sorted(submodels.temperatures(model))
 
@@ -457,4 +457,4 @@ def test_a_file_whose_submodels_do_not_fit_changes_nothing(tmp_path: Path, group
     with pytest.raises(ValueError, match="submodel_names"):
         model.load_results(path, overwrite=True)
     kept = model.tmm.thermal_data.models.get_model("run")
-    assert kept.node_submodels == [0, 1]
+    np.testing.assert_array_equal(kept.node_submodels, [0, 1])

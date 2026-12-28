@@ -1696,7 +1696,8 @@ def test_a_bulk_field_set_by_its_new_name(tmp_path: Path) -> None:
 # -- flat cutters --------------------------------------------------------------
 
 _PLATE_1M = (
-    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 4, nodes2 = 4);\n"
+    "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 4, nodes2 = 4, "
+    "nbase = 1);\n"
 )
 
 # The plane x = 0.6, with surface 1 facing +x: point1 -> point2 runs along y and
@@ -1772,7 +1773,7 @@ def test_a_half_space_cuts_every_target_it_is_taken_from(tmp_path: Path) -> None
     model, diagnostics = build(
         tmp_path,
         _PLATE_1M
-        + "GEOMETRY Q;\nQ = SHELL_SCS_RECTANGLE(xmax = 1.0, ymin = 2.0, ymax = 3.0);\n"
+        + "GEOMETRY Q;\nQ = SHELL_SCS_RECTANGLE(xmax = 1.0, ymin = 2.0, ymax = 3.0, nbase = 101);\n"
         + _HALF_SPACE.format(sense="")
         + "GEOMETRY X;\nX = P - K;\nGEOMETRY Y;\nY = Q - K;\nM = X + Y;",
     )
@@ -2238,7 +2239,7 @@ def _grid(name: str, n1: int, n2: int, extra: str = "") -> str:
     )
 
 
-def _numbers(model: GeometryModel, name: str, side: int = 1) -> list[int]:
+def _grid_numbers(model: GeometryModel, name: str, side: int = 1) -> list[int]:
     mesh = model.get_item(name).thermal_mesh
     n1, n2 = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
     return [mesh.node_of(i, j, side) for j in range(n2) for i in range(n1)]
@@ -2254,10 +2255,10 @@ def test_per_direction_steps_that_one_step_reproduces_are_kept(tmp_path: Path) -
         + _grid("C", 1, 3, ", nbase1 = 300, ndelta1_1 = 7, ndelta1_2 = 4")
         + _grid("D", 2, 2, ", nbase1 = 400, ndelta1_2 = 2"),
     )
-    assert _numbers(model, "A") == [100, 102, 104, 106, 108, 110]
-    assert _numbers(model, "B") == [200, 205, 210]
-    assert _numbers(model, "C") == [300, 304, 308]
-    assert _numbers(model, "D") == [400, 401, 402, 403]
+    assert _grid_numbers(model, "A") == [100, 102, 104, 106, 108, 110]
+    assert _grid_numbers(model, "B") == [200, 205, 210]
+    assert _grid_numbers(model, "C") == [300, 304, 308]
+    assert _grid_numbers(model, "D") == [400, 401, 402, 403]
     assert "ERG_PER_DIRECTION_NDELTA" not in diagnostics.codes()
 
 
@@ -2265,7 +2266,7 @@ def test_per_direction_steps_no_single_step_gives_are_kept(tmp_path: Path) -> No
     model, diagnostics = build(
         tmp_path, _grid("A", 2, 3, ", nbase1 = 1000, ndelta1_1 = 1, ndelta1_2 = 10")
     )
-    assert _numbers(model, "A") == [1000, 1001, 1010, 1011, 1020, 1021]
+    assert _grid_numbers(model, "A") == [1000, 1001, 1010, 1011, 1020, 1021]
     assert "ERG_PER_DIRECTION_NDELTA" not in diagnostics.codes()
 
 
@@ -2279,8 +2280,8 @@ def test_face_selections_number_the_cells_they_name(tmp_path: Path) -> None:
         _faces("R", face, 100 + 2 * ((face - 1) // 2)) for face in range(1, 7)
     )
     model, diagnostics = build(tmp_path, body)
-    assert _numbers(model, "R", 1) == [100, 102, 104]
-    assert _numbers(model, "R", 2) == [100, 102, 104]
+    assert _grid_numbers(model, "R", 1) == [100, 102, 104]
+    assert _grid_numbers(model, "R", 2) == [100, 102, 104]
     assert "ERG_ATTRIBUTE_SELECTION" not in diagnostics.codes()
 
 
@@ -2289,8 +2290,8 @@ def test_face_selections_may_number_cells_downwards(tmp_path: Path) -> None:
         _faces("R", face, 104 - 2 * ((face - 1) // 2)) for face in range(1, 7)
     )
     model, diagnostics = build(tmp_path, body)
-    assert _numbers(model, "R", 1) == [104, 102, 100]
-    assert _numbers(model, "R", 2) == [104, 102, 100]
+    assert _grid_numbers(model, "R", 1) == [104, 102, 100]
+    assert _grid_numbers(model, "R", 2) == [104, 102, 100]
     assert "ERG_ATTRIBUTE_SELECTION" not in diagnostics.codes()
 
 
@@ -2301,8 +2302,8 @@ def test_face_numbers_that_break_the_step_are_reported(tmp_path: Path) -> None:
     (note,) = [d for d in diagnostics.items if d.code == "ERG_ATTRIBUTE_SELECTION"]
     assert "surface 1" in note.message
     # Side 1 keeps its own numbering; side 2 was not named.
-    assert _numbers(model, "R", 1) == [1, 2, 3]
-    assert _numbers(model, "R", 2) == [11, 12, 13]
+    assert _grid_numbers(model, "R", 1) == [1, 2, 3]
+    assert _grid_numbers(model, "R", 2) == [11, 12, 13]
 
 
 def test_face_selections_with_other_attributes_stay_unapplied(tmp_path: Path) -> None:
@@ -2314,7 +2315,7 @@ def test_face_selections_with_other_attributes_stay_unapplied(tmp_path: Path) ->
         + "DEFINE_GEOMETRY_ATTRIBUTES(geometry = R, faces = {1, 3}, nbase = 7);",
     )
     assert [d.code for d in diagnostics.items].count("ERG_ATTRIBUTE_SELECTION") == 2
-    assert _numbers(model, "R", 1) == [1, 2]
+    assert _grid_numbers(model, "R", 1) == [1, 2]
 
 
 def test_two_sub_models_on_one_node_number_is_an_error(tmp_path: Path) -> None:

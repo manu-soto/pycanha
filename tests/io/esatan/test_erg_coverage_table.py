@@ -119,19 +119,14 @@ def test_most_constructs_are_exercised_by_a_committed_model(table: list[coverage
     # `supported` is allowed above only for INCLUDE, which resolves paths
     # relative to the working directory and so is covered by its own tests,
     # and for the constructs whose tests are inline models until FEATURES.erg
-    # carries them: the half space, the cutters that keep their inside, the
-    # node without geometry, the control-flow statements, the geometry vector,
-    # the fused interface of two shells.
+    # carries them: the cutters that keep their inside, the node without
+    # geometry, the control-flow statements, the geometry vector, the fused
+    # interface of two shells.
     supported = {row.construct for row in unexercised if row.pycanha_status == "supported"}
     # Any closed cutter keeps its inside on a core whose cuts hold a sense.
     sensed = {"cut (-), sense = +1"} if hasattr(pcc.gmm, "CutSense") else set()
-    # A bulk takes a table over the temperature on a core whose materials name one.
-    if hasattr(pcc.gmm.BulkMaterial, "conductivity_table"):
-        sensed.add("PROPERTY / DEFINE_PROPERTY")
     assert supported == {
         "INCLUDE",
-        "SHELL_HALF_SPACE",
-        "cut with a planar cutter",
         "cut (-), sense = +1, box or prism",
         "NON_GEOMETRIC_THERMAL_NODE",
         "IF / SWITCH",

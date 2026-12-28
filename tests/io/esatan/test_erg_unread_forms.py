@@ -35,7 +35,8 @@ def test_a_moved_copy_is_built_and_the_original_stays(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path, _PLATE + "GEOMETRY A;\nA = TRANSLATE(object_name = B, x_dist = 1.0);\n"
     )
-    assert not diagnostics.codes()
+    # Nothing names either, so both are parts of the model.
+    assert diagnostics.codes() == {"ERG_MULTIPLE_ROOTS"}
     assert translation(model, "A") == pytest.approx([1.0, 0.0, 0.0])
     assert translation(model, "B") == pytest.approx([0.0, 0.0, 0.0])
 

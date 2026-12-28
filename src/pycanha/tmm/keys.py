@@ -192,8 +192,9 @@ def column_labels(data_model: Any) -> list[str]:
     """Each column of a ``DataModel`` written ``"12"`` or ``"panel:12"``, with the submodel
     names stored with the data (they stay right after a later rename)."""
     numbers = [int(n) for n in data_model.node_numbers]
-    submodels = list(getattr(data_model, "node_submodels", None) or [ROOT] * len(numbers))
-    names = list(getattr(data_model, "submodel_names", None) or [])
+    submodels = [int(s) for s in getattr(data_model, "node_submodels", ())]
+    submodels = submodels or [ROOT] * len(numbers)
+    names = list(getattr(data_model, "submodel_names", ()))
     return [
         str(n) if s == ROOT else f"{names[s] if s < len(names) else s}:{n}"
         for n, s in zip(numbers, submodels, strict=True)

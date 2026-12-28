@@ -574,7 +574,8 @@ def test_a_half_space_cuts_away_one_side_of_its_plane(
     model, diagnostics = build(
         tmp_path, HALF_SPACE_CUT.replace("sense = -1", sense), "KEEPER + HALVED"
     )
-    assert not diagnostics.codes()
+    # The sphere states the numbers of one side; the other gets ESATAN's.
+    assert diagnostics.codes() == {"ERG_AUTO_NODE_NUMBERS"}
     cut = model.get_cut_group("HALVED")
     # A spherical cap of height h on a sphere of radius R has area 2 pi R h.
     area = float(mesh_ops.compute_areas(cut.mesh).sum())
