@@ -42,7 +42,16 @@ from .ftypes import (
 )
 from .library import CallContext, Library, Param, Routine
 from .library_names import ESATAN_LIBRARY
-from .storage import CName, Constant, FArray, Ref, Substring, Variable
+from .storage import (
+    ArrayElement,
+    ArraySection,
+    CName,
+    Constant,
+    FArray,
+    Ref,
+    Substring,
+    Variable,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
@@ -134,6 +143,21 @@ def submodel_designator(
     return CName(arg.name.upper())
 
 
+def whole_model_array(dummy: str, array: FArray) -> OpsUnsupportedError:
+    """A routine that reads elements of the model array it is passed whole.
+
+    What ESATAN passes for a model array named without subscripts is a number
+    that says where it is, which its library takes; as an array of the
+    routine's own, its elements are not the array's.
+    """
+    first = ", ".join(str(lower) for lower, _ in array.bounds)
+    return OpsUnsupportedError(
+        "elements of a model array passed whole to a routine",
+        f"the routine's {dummy} is passed the model's array {array.name}, whose elements it does "
+        f"not get in ESATAN; it does if it is passed {array.name}({first})",
+    )
+
+
 def refused_in_submodel(
     used: ir.Name | ir.Apply | Routine, submodel: str
 ) -> OpsUnsupportedError | None:
@@ -193,6 +217,8 @@ class _Frame:
         self.declared: set[int] = set()
         #: Dummy arguments and a function's result: their declarations are allowed.
         self.bound: set[str] = set()
+        #: The name of the function that runs, whose own declaration gives its type.
+        self.result = ""
         #: The names with only a type, or only a DIMENSION: the other may follow.
         self.typed: set[str] = set()
         self.dimensioned: set[str] = set()
@@ -305,6 +331,7 @@ class Interpreter:
         if result is not None:
             frame.names[result.name] = result
             frame.bound.add(result.name)
+            frame.result = result.name
         self._run_frame(body, frame)
         if result is None:
             return None
@@ -537,8 +564,9 @@ class Interpreter:
             if key in frame.bound:
                 # A dummy's type was matched when the routine was called; a
                 # function's result takes its declared type.
-                result = frame.names.get(key)
-                if isinstance(result, Variable) and result.value is None and stmt.type:
+                if item.dims:
+                    self._dummy_array(item, frame, stmt.line)
+                elif key == frame.result and stmt.type:
                     frame.names[key] = Variable(key, _TYPES[stmt.type], item.length)
                 continue
             earlier = frame.names.get(key)
@@ -568,6 +596,25 @@ class Interpreter:
             else:
                 frame.names[key] = Variable(key, ftype, length)
                 frame.typed.add(key)
+
+    def _dummy_array(self, item: ir.Declarator, frame: _Frame, line: int) -> None:
+        """A dummy argument declared an array: what it is passed, with the bounds given here."""
+        key = item.name.upper()
+        passed = frame.names[key]
+        if isinstance(passed, FArray) and passed.linear:
+            return  # Of the model, which a routine may only pass on.
+        bounds = [self._bound(dim, frame, line) for dim in item.dims]
+        if isinstance(passed, ArraySection):
+            frame.names[key] = ArraySection(key, passed.base, passed.start, bounds)
+        elif isinstance(passed, FArray):
+            frame.names[key] = ArraySection(key, passed, 0, bounds)
+        elif isinstance(passed, ArrayElement):
+            frame.names[key] = ArraySection(key, passed.array, passed.offset, bounds)
+        else:
+            what = passed.describe()
+            raise OpsUnsupportedError(
+                "a single value passed to an array", f"{key} is an array, and is passed {what}"
+            )
 
     def _is_model_name(self, name: str) -> bool:
         """True when the model holds ``name``; a form it refuses (``T99`` with no
@@ -670,6 +717,8 @@ class Interpreter:
         if base is None and self.model is not None:
             base = self.model.lookup(expr.name)
         if isinstance(base, FArray):
+            if key in frame.bound and base.linear:
+                raise whole_model_array(expr.name, base)
             return base.element(self._indices(expr, frame, line))
         if base is None or base.ftype is not FType.CHARACTER:
             return None
@@ -833,6 +882,12 @@ class Interpreter:
         if param is Param.ARRAY or param is Param.ANY:
             if param is Param.ARRAY and not isinstance(place, FArray):
                 raise OpsRuntimeError(f"{where} must be an array", code="OPS_CALL")
+            if param is Param.ARRAY and isinstance(place, ArraySection):
+                raise OpsUnsupportedError(
+                    "a routine's own array passed to a library routine",
+                    f"{where} is {place.name}, the elements of {place.base.name} from one on; "
+                    "ESATAN's library takes an array of the model, named without subscripts",
+                )
             return place
         if isinstance(place, FArray):
             raise OpsRuntimeError(f"{where} must not be a whole array", code="OPS_CALL")

@@ -138,7 +138,10 @@ class FArray:
 
     def offset(self, indices: Sequence[int]) -> int:
         """Position of an element in storage order; an index out of bounds is an error."""
-        if self.linear and len(indices) == 1 and 1 <= indices[0] <= self.size:
+        if self.linear and len(indices) == 1:
+            if not 1 <= indices[0] <= self.size:
+                msg = f"index {indices[0]} of {self.name} is outside 1:{self.size}"
+                raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
             return indices[0] - 1
         if len(indices) != len(self.bounds):
             msg = f"array {self.name} has {len(self.bounds)} dimensions, got {len(indices)} indices"
@@ -185,10 +188,38 @@ class FArray:
         return out
 
 
+class ArraySection(FArray):
+    """``base`` from one of its elements on, as an array of its own with other bounds.
+
+    What a routine's dummy array is of the element it is passed, or of the
+    whole array: the same storage, counted from there.  Its bounds may go past
+    the end of ``base``, as in Fortran; an element there is an error.
+    """
+
+    def __init__(
+        self, name: str, base: FArray, start: int, bounds: Sequence[tuple[int, int]]
+    ) -> None:
+        super().__init__(name, base.ftype, bounds, length=base.length)
+        self.base = base
+        self.start = start
+        self.values = []  # They are those of the base.
+
+    def element(self, indices: Sequence[int]) -> ArrayElement:
+        offset = self.start + self.offset(indices)
+        if offset >= self.base.size:
+            text = f"{self.name}({', '.join(map(str, indices))})"
+            msg = f"{text} is past the end of the array {self.base.name}, which it is passed"
+            raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
+        return ArrayElement(self.base, offset, tuple(indices), self.name)
+
+
 class ArrayElement(Ref):
     """One element of an :class:`FArray`."""
 
-    def __init__(self, array: FArray, offset: int, indices: tuple[int, ...]) -> None:
+    def __init__(
+        self, array: FArray, offset: int, indices: tuple[int, ...], name: str = ""
+    ) -> None:
+        self.name = name or array.name
         self.array = array
         self.offset = offset
         self.indices = indices
@@ -196,7 +227,7 @@ class ArrayElement(Ref):
         self.length = array.length
 
     def describe(self) -> str:
-        return f"{self.array.name}({', '.join(map(str, self.indices))})"
+        return f"{self.name}({', '.join(map(str, self.indices))})"
 
     def get(self) -> Value:
         value = self.array.values[self.offset]

@@ -51,18 +51,21 @@ from .ops import (
     logical_lines,
     parse_block,
 )
+from .ops.data_blocks import DataBlockFormulas
 from .ops.entities import CONTROL_CONSTANTS, CONTROL_DEFAULTS
 from .ops.ftypes import FType
-from .ops.preflight import changed_names, check, reached_routines, solves_once
+from .ops.heaters import DEFINITIONS
+from .ops.preflight import changed_names, check, reached_routines, read_places
 from .ops.storage import FArray
 from .ops.subroutines import UserRoutine, define, parse_subroutines
 from .statement_translator import code_lines
-from .submodels import split_operations
+from .submodels import calling_order, split_operations
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from .arrays import DeckArray
+    from .ops.entities import Place
     from .ops.ftypes import Value
 
 __all__ = ["DeckNotSupportedError", "DeckProblem", "DeckRun", "run"]
@@ -254,7 +257,9 @@ def run(
         program.blocks,
         library=_library(),
         diagnostics=diagnostics,
-        genmor=_genmor(model),
+        formulas=_data_block_formulas(view, reader, program),
+        defines_heaters=program.defines_heaters(),
+        submodels=calling_order(reader.submodels),
         iteration=iteration,
         output=output,
         argument_mismatch=argument_mismatch,
@@ -336,14 +341,13 @@ class _Program:
 
     def changed_names(self) -> list[tuple[ir.Block, ir.Stmt, str]]:
         """Every name of the model the blocks and routines give a value."""
-        return changed_names(chain(*self.blocks.values()), self.routines)
+        return changed_names(chain(*self.blocks.values()), self.routines, _library())
 
     def stale_data(self, reader: ESATANReader) -> list[DeckProblem]:
         """What the blocks change of which the data blocks' formulas keep the first value.
 
         The reader puts an INTEGER constant into the formula by its value, and
-        pycanha interpolates in its own copy of an array.  An initial
-        temperature it computes at once, ESATAN when the first solution starts.
+        pycanha interpolates in its own copy of an array.
         """
         text = " ".join(
             _STRING_RE.sub("", line).partition("#")[0]
@@ -355,26 +359,16 @@ class _Program:
         folded = {name.upper() for name in reader.folded_constants}
         kept = used & (arrays | folded)
         blocks = list(chain(*self.blocks.values()))
-        once = solves_once(blocks, self.routines)
+        reached = reached_routines(blocks, self.routines)
         found = []
-        for body, stmt, name in changed_names(blocks, reached_routines(blocks, self.routines)):
+        for body, stmt, name in changed_names(blocks, reached, _library()):
             if name in kept:
                 message = (
                     f"{name} is changed by the operations blocks, and the formulas of the data "
                     "blocks that read it would keep the value of the deck"
                 )
-            elif name in reader.initial_temperature_names and not (
-                once and body.name == "$VARIABLES2"  # After the only start there is.
-            ):
-                message = (
-                    f"{name} is changed by the operations blocks, and the initial temperatures "
-                    "computed from it would keep the value of the deck; set the temperatures "
-                    "themselves in $INITIAL"
-                )
-            else:
-                continue
-            error = OpsUnsupportedError("changed data of a formula", message)
-            found.append(self._problem(error.at(stmt.line, body.source), None))
+                error = OpsUnsupportedError("changed data of a formula", message)
+                found.append(self._problem(error.at(stmt.line, body.source), None))
         return found
 
     def problems(self, interpreter: Interpreter, view: ThermalModelView) -> list[DeckProblem]:
@@ -391,6 +385,17 @@ class _Program:
             allow = error.construct if isinstance(error, OpsUnsupportedError) else None
             found.append(self._problem(error, None if error.code in _MISMATCHES else allow))
         return found
+
+    def defines_heaters(self) -> bool:
+        """Whether a block that runs during a solution may define a heater."""
+        names = ("$VARIABLES1", "$VARIABLES2", "$OUTPUTS")
+        blocks = list(chain.from_iterable(self.blocks.get(name, ()) for name in names))
+        bodies = [*blocks, *(routine.body for routine in reached_routines(blocks, self.routines))]
+        return any(
+            isinstance(stmt, ir.Call) and stmt.name.upper() in DEFINITIONS
+            for body in bodies
+            for stmt in body.statements()
+        )
 
     def _problem(self, error: OpsError, allow: str | None) -> DeckProblem:
         block = error.source.rpartition(" $")[2]
@@ -534,15 +539,34 @@ def _library() -> Library:
     return library
 
 
-def _genmor(model: ThermalModel) -> Callable[[], None]:
-    """GENMOR: the formulas of the data blocks, evaluated now."""
+def _data_block_formulas(
+    view: ThermalModelView, reader: ESATANReader, program: _Program
+) -> DataBlockFormulas:
+    """The expressions of the deck's data blocks, which the run evaluates again as ESATAN does."""
 
-    def apply() -> None:
-        formulas = model.tmm.formulas
-        if len(formulas.formulas):
-            formulas.apply_formulas()
+    def by_place[T](entities: Mapping[tuple[int | str, ...], T]) -> dict[Place, T]:
+        return {
+            (kind, *sorted(view.key_of(end) for end in ends)): value
+            for (kind, *ends), value in entities.items()
+        }
 
-    return apply
+    def element(name: str, indices: Sequence[int]) -> Value | None:
+        array = view.lookup(name)
+        return array.element(indices).get() if isinstance(array, FArray) else None
+
+    def initial(given: Collection[int]) -> dict[int, float]:
+        nodes = {view.node_name(key) for key in given}
+        found = reader.initial_temperatures({*nodes, *given}, element)
+        return {view.key_of(node): value for node, value in found.items()}
+
+    read = read_places(program.blocks.get("$VARIABLES1", ()), program.routines, view)
+    return DataBlockFormulas(
+        view,
+        fixed=by_place(reader.fixed_entities),
+        initial=initial,
+        models=by_place(reader.conductor_models),
+        read=read,
+    )
 
 
 # -- the results -----------------------------------------------------------------------

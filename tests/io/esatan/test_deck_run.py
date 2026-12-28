@@ -513,46 +513,6 @@ def test_data_a_formula_would_not_follow_cannot_be_changed(
 
 
 @pytest.mark.parametrize(
-    ("change", "refused"),
-    [
-        ({"initial": "TST = 2.0D0"}, True),
-        ({"initial": "TAB(1) = 2.0D0"}, True),
-        ({"variables1": "TST = 2.0D0"}, True),
-        ({"variables2": "TST = 2.0D0"}, False),  # The only solution has started.
-        ({"variables2": "TAB(1) = 2.0D0"}, False),
-        ({"subroutines": ("SUBROUTINE UNUSED", "TST = 2.0D0", "END")}, False),
-        ({"initial": "TSINK = 5.0D0"}, False),
-    ],
-)
-def test_an_initial_temperature_cannot_lose_a_change_of_its_formula(
-    tmp_path: Path, change: dict[str, str | tuple[str, ...]], refused: bool
-) -> None:
-    """It is computed once, as the deck is read; a boundary's follows its constants."""
-    blocks = {
-        name: fixed_form(*((lines,) if isinstance(lines, str) else lines))
-        for name, lines in change.items()
-    }
-    deck = _deck(
-        tmp_path,
-        execution=fixed_form("TIMEND = 60.0D0", "DTIMEI = 60.0D0", "CALL SLCRNC"),
-        nodes=(
-            "D1 = 'HOT', T = TST, C = 100.0;\nD2 = 'TOO', T = TAB(1), C = 100.0;\n"
-            "B9 = 'SINK', T = TSINK;"
-        ),
-        arrays="$REAL\nTAB(2) = 20.0, 1.0;",
-        control="RELXCA = 1.0D-9; NLOOP = 500;\n$REAL\nTST = 20.0; TSINK = 0.0;",
-        **blocks,
-    )
-    if refused:
-        with pytest.raises(DeckNotSupportedError, match="initial temperatures computed from it"):
-            run(deck)
-        return
-    sink = 5.0 if "initial" in change else 0.0
-    start = run(deck).solutions["transient"].T.values[0] - TABS
-    assert start == pytest.approx([20.0, 20.0, sink])
-
-
-@pytest.mark.parametrize(
     "call",
     [
         "FLUXL(1, 1, 3, 3)",

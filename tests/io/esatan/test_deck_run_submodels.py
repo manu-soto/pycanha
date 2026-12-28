@@ -14,7 +14,7 @@ import pytest
 
 from pycanha.io.esatan import DeckNotSupportedError, DeckRun, run
 from pycanha.io.esatan.ops import OpsUnsupportedError
-from pycanha.io.esatan.submodels import split_operations
+from pycanha.io.esatan.submodels import calling_order, split_operations
 from pycanha.tmm import keys
 
 from .ops.blocks import fixed_form
@@ -96,7 +96,7 @@ def test_each_submodels_block_is_a_subroutine(
 
 def test_a_local_of_one_submodel_has_no_value_in_another(tmp_path: Path) -> None:
     deck = _deck(tmp_path, _block("VARIABLES1", "P = 4.0"), _block("VARIABLES1", "QI1 = P"))
-    with pytest.raises(Exception, match=r"\$VARIABLES1 of BOX:1: .*P is used before"):
+    with pytest.raises(DeckNotSupportedError, match=r"P has no value.*that the submodel sees"):
         run(deck)
 
 
@@ -201,6 +201,28 @@ def test_a_concatenated_name_can_go_on_in_the_next_line(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "lines",
+    [
+        ("QI1 = WAT", "&|TS + 1.0D0"),
+        ("QI1 = W", "&|AT", "&|TS + 1.0D0"),
+        ("Q", "&|I1 = WATTS + 1.0D0"),
+        ("QI1 = WATTS + 1.0", "&|D0"),
+        ("QI1 = 0.0D0 +", *["&| 0.0D0 +"] * 6, "&| WATTS + 1.0D0"),
+        ("IF (T1 .GT. -500.0D0) QI1 = WA", "&|TTS + 1.0D0"),
+    ],
+    ids=["constant", "three-lines", "target", "number", "long", "logical-if"],
+)
+def test_a_name_that_goes_on_in_the_next_line_is_the_submodels(
+    tmp_path: Path, lines: tuple[str, ...]
+) -> None:
+    """WATTS is 3 W in PANEL, and the main model has one of 7 W."""
+    data = MAIN.replace("$CONTROL", "$REAL\nWATTS = 7.0;\n$CONTROL")
+    block = _block("VARIABLES1", *lines).replace("    & ", "     &")
+    result = run(_deck(tmp_path, panel=f"\n$CONSTANTS\n$REAL\nWATTS = 3.0;{block}", data=data))
+    assert _temperatures(result) == pytest.approx((24.0, 16.0, 6.0))
+
+
+@pytest.mark.parametrize(
     "panel",
     [
         _block("VARIABLES1", "X = 3.0D0", "QI1 = X"),
@@ -209,8 +231,17 @@ def test_a_concatenated_name_can_go_on_in_the_next_line(tmp_path: Path) -> None:
         + _block("VARIABLES2", "X = 9.0D0"),
         _block("VARIABLES1", "DOUBLE PRECISION X(3)", "X(2) = 3.0D0", "QI1 = X(2)"),
         _block("VARIABLES1", "DO 10 KEEP = 1, 3", "QI1 = KEEP * 1.0D0", "10| CONTINUE"),
+        _block("VARIABLES1", "DIMENSION X(3)", "X(2) = 3.0D0", "QI1 = X(2)"),
+        _block("VARIABLES1", "DOUBLE PRECISION Y,", "&| X", "X = 3.0D0", "QI1 = X").replace(
+            "    & ", "     &"
+        ),
+        _block("SUBROUTINES", "SUBROUTINE GIVE(X)", "DOUBLE PRECISION X", "QI1 = X", "END")
+        + _block("VARIABLES1", "CALL GIVE(3.0D0)"),
     ],
-    ids=["undeclared", "declared-once", "array", "do-variable"],
+    ids=[
+        *("undeclared", "declared-once", "array", "do-variable"),
+        *("dimension", "declared-in-two-lines", "dummy-argument"),
+    ],
 )
 def test_a_local_variable_called_as_a_constant_of_another_model_is_local(
     tmp_path: Path, panel: str
@@ -253,6 +284,15 @@ def test_reports_name_the_nodes_of_a_submodel(tmp_path: Path) -> None:
     heading = (result.directory / "P.CSV").read_text(encoding="latin-1").upper()
     assert "GL:(PANEL:1;PANEL:2)" in heading
     assert str(keys.key(1, 1)) not in heading + listing
+
+
+def test_the_submodels_run_before_the_model_that_holds_them() -> None:
+    submodels = ("MID", "MID:LEAF", "MID:LEAF:TIP", "MID:TWO", "MID2", "ARM", "ARM:END")
+    assert calling_order(submodels) == [
+        *("MID:LEAF:TIP", "MID:LEAF", "MID:TWO", "MID"),
+        *("MID2", "ARM:END", "ARM"),
+    ]
+    assert calling_order(()) == []
 
 
 def test_the_operations_of_each_model_are_separated() -> None:

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 from dataclasses import dataclass, replace
@@ -34,9 +35,10 @@ from pycanha.io.esatan.preprocessor import (
 )
 from pycanha.io.esatan.statement_translator import code_lines, count_statements, translate_block
 from pycanha.io.esatan.units import UNITS, convert_designators, has_designators, to_celsius
+from pycanha.tmm import keys as node_keys
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     from pycanha.io.diagnostics import Diagnostic
     from pycanha.io.esatan.submodels import Flattened
@@ -488,8 +490,7 @@ class ESATANReader:
         self._inactive_conductors: list[tuple[str, int | str, int | str, float | str]] = []
         # INTEGER constants folded into a node or conductor expression.
         self._folded_constants: set[str] = set()
-        # The names that node expressions read: initial temperatures and all others.
-        self._initial_temperature_names: set[str] = set()
+        # The names that node expressions read, but those of initial temperatures.
         self._node_formula_names: set[str] = set()
         # TABS of the model: a temperature is stored as the written one plus
         # TABS (pycanha works in kelvin). The file or the caller resets it.
@@ -499,7 +500,12 @@ class ESATANReader:
         self._scale_given: TemperatureUnits | None = None
         # The D-node temperatures given by an expression: initial values,
         # computed once the nodes are read (ESATAN-TMS does not re-evaluate them).
-        self._initial_temperature_exprs: list[tuple[int, str]] = []
+        self._initial_temperature_exprs: dict[int, tuple[str, str]] = {}
+        # Every node entity given by an expression, as written: ("T", 3) -> "T9 + 5.0".
+        self._node_expressions: dict[tuple[str, int], str] = {}
+        # Those whose expression became a number at reading, and the conductors'.
+        self._fixed_nodes: dict[tuple[str, int], float] = {}
+        self._fixed_conductors: set[tuple[str, int, int]] = set()
         # Unit of the literal temperatures of $NODES ($MODEL ..., TEMP = unit).
         self._temperature_unit = "C"
         # Whether a designator in a model with another TABS was reported.
@@ -711,15 +717,6 @@ class ESATANReader:
         expressions here, as it does in ESATAN-TMS.
         """
         return frozenset(self._folded_constants)
-
-    @property
-    def initial_temperature_names(self) -> frozenset[str]:
-        """The constants and arrays, upper case, that an initial temperature is computed from.
-
-        That of a node which is not a boundary: it is computed once, as the
-        deck is read, with their values in the deck.
-        """
-        return frozenset(self._initial_temperature_names)
 
     @property
     def node_formula_names(self) -> frozenset[str]:
@@ -2447,17 +2444,131 @@ class ESATANReader:
         if match is None:
             msg = f"{name} is neither a constant nor a node entity"
             raise fortran.FortranError(msg)
-        attr = ESATAN_NODE_ATTRS[match.group(1).upper()]
-        num = int(match.group(2))
-        nodes = self._tmm.nodes
-        if nodes.is_node(num):
-            value = float(getattr(nodes, "get_" + attr)(num))
-        elif num in self._inactive_nodes:
-            value = float(getattr(self._inactive_nodes[num], attr))
+        entity, num = match.group(1).upper(), int(match.group(2))
+        attr = ESATAN_NODE_ATTRS[entity]
+        labels = self._joined.flat_labels if self._joined is not None else {}
+        placed = _placed(num, labels)
+        inactive = self._inactive_nodes.get(num, self._inactive_nodes.get(placed))
+        key = num if self._tmm.nodes.is_node(num) else node_keys.parse(self._tmm, str(placed))
+        if key is not None and node_keys.is_node(self._tmm, key):
+            value = node_keys.get(self._tmm.nodes, attr, key)
+        elif inactive is not None:
+            value = float(getattr(inactive, attr))
         else:
             msg = f"{name}: node {num} is not defined"
             raise fortran.FortranError(msg)
         return fortran.Value("R8", value - self._tabs if attr == "T" else value)
+
+    def initial_temperatures(
+        self,
+        given: Collection[int | str] = (),
+        element: Callable[[str, tuple[int, ...]], object] | None = None,
+    ) -> dict[int | str, float]:
+        """The initial temperatures [K] given by an expression, with the constants of now.
+
+        By node, a number or ``"panel:3"``: those of the nodes that are not
+        boundary ones, for which the expression of ``T`` is a starting value.
+        ESATAN-TMS computes them when the first solution starts, from what the
+        operations blocks have made of the constants by then, and not for a
+        node a block has given a temperature: those are ``given``, and keep it.
+        ``element`` gives the present value of an array's element, by default
+        the file's.
+        """
+        labels = self._joined.flat_labels if self._joined is not None else {}
+        kept = {num for num in self._initial_temperature_exprs if _placed(num, labels) in given}
+        found: dict[int | str, float] = {}
+        for num in self._initial_temperature_exprs:
+            if num not in kept:
+                with contextlib.suppress(fortran.FortranError):  # Reported at reading.
+                    value = self._initial_temperature(num, kept, element)
+                    found[_placed(num, labels)] = value + self._tabs
+        return found
+
+    def _initial_temperature(
+        self,
+        num: int,
+        given: Collection[int] = (),
+        element: Callable[[str, tuple[int, ...]], object] | None = None,
+    ) -> float:
+        """The expression of ``T`` of node ``num``, in the model's unit.
+
+        What it reads that has an expression too is computed first, whatever
+        the order in the file.
+        """
+        written, folded = self._initial_temperature_exprs[num]
+        under_way: set[tuple[str, int]] = {("T", num)}
+
+        def element_of(name: str, args: tuple[fortran.Value, ...]) -> fortran.Value:
+            deck = self._element_value(name, args)
+            if element is not None:
+                now = element(name, tuple(int(arg.value) for arg in args))
+                if isinstance(now, int | float):
+                    return fortran.Value(deck.kind, now)
+            return deck
+
+        def value_of(name: str) -> fortran.Value:
+            match = _INACTIVE_ENTITY_REF_RE.fullmatch(name)
+            entity = (match.group(1).upper(), int(match.group(2))) if match is not None else None
+            expr = self._node_expressions.get(entity) if entity is not None else None
+            if entity is None or expr is None or (entity[0] == "T" and entity[1] in given):
+                return self._entity_value(name)
+            if entity in under_way:
+                msg = f"{name} is given by an expression that reads itself"
+                raise fortran.FortranError(msg)
+            under_way.add(entity)
+            try:
+                value = float(fortran.evaluate(expr, value_of, element_of))
+            except fortran.FortranError:
+                return self._entity_value(name)  # An interpolation, say: what the node holds.
+            finally:
+                under_way.discard(entity)
+            return fortran.Value("R8", value)
+
+        try:
+            return float(fortran.evaluate(written, value_of, element_of))
+        except fortran.FortranError:
+            return float(fortran.evaluate(folded, value_of))
+
+    @property
+    def fixed_entities(self) -> dict[tuple[int | str, ...], float]:
+        """The entities given by an expression that is one number for the whole run.
+
+        That of an expression whose only names are INTEGER constants, which are
+        read into it: ``("QI", 3)`` or ``("GL", 1, "panel:3")`` -> its value
+        (kelvin for a temperature).  ESATAN-TMS assigns them again during the
+        solution, as it does the ones with a formula of the model.
+        """
+        labels = self._joined.flat_labels if self._joined is not None else {}
+        found: dict[tuple[int | str, ...], float] = {
+            (kind, _placed(num, labels)): value
+            for (kind, num), value in self._fixed_nodes.items()
+            if num not in self._inactive_nodes and _placed(num, labels) not in self._inactive_nodes
+        }
+        for kind, n1, n2 in self._fixed_conductors:
+            if (kind, n1, n2) not in self._conductor_formula_idx:
+                pair = (_placed(n1, labels), _placed(n2, labels))
+                if not any(end in self._inactive_nodes for end in (n1, n2, *pair)):
+                    found[(kind, *pair)] = self._conductor_sums[(kind, n1, n2)]
+        return found
+
+    @property
+    def conductor_models(self) -> dict[tuple[int | str, ...], str]:
+        """The submodel that defines a conductor, where its nodes are not both of it.
+
+        ``("GL", "panel:1", "panel:2")`` -> ``""`` for one that the main model
+        defines between two nodes of a submodel.
+        """
+        if self._joined is None:
+            return {}
+        labels = self._joined.flat_labels
+        return {
+            (kind, _placed(n1, labels), _placed(n2, labels)): model
+            for (kind, n1, n2), model in self._joined.conductor_models.items()
+            if not any(
+                end in self._inactive_nodes
+                for end in (n1, n2, _placed(n1, labels), _placed(n2, labels))
+            )
+        }
 
     def _compute_initial_temperatures(self) -> None:
         """Set the D-node temperatures given by an expression, once.
@@ -2466,10 +2577,11 @@ class ESATANReader:
         does not re-evaluate it, unlike the other entities' expressions.
         """
         nodes = self._tmm.nodes
-        exprs, self._initial_temperature_exprs = self._initial_temperature_exprs, []
-        for num, expr in exprs:
+        for num, (_, expr) in self._initial_temperature_exprs.items():
+            if num in self._written_temperatures:
+                continue
             try:
-                written = float(fortran.evaluate(expr, self._entity_value).value)
+                written = self._initial_temperature(num)
             except fortran.FortranError as exc:
                 self._diagnostics.error(
                     "DECK_FORMULA_NOT_BUILT",
@@ -2763,19 +2875,26 @@ class ESATANReader:
             )
             return None
         initial = attr_name == "T" and not boundary
-        read = self._initial_temperature_names if initial else self._node_formula_names
-        read.update(name.upper() for name in fortran.names(clean))
+        names = () if initial else fortran.names(clean)
+        self._node_formula_names.update(name.upper() for name in names)
         folded = self._fold_integers(f"{attr_name}{node_num}", clean)
         if folded != clean and (attr_name != "T" or boundary):
             # Still an expression for $INITIAL, which it wins over (folded
             # only for the core's formulas).
             self._formula_targets.add((attr_name, node_num))
-        clean = folded
+        self._node_expressions[(attr_name, node_num)] = clean
+        written, clean = clean, folded
         value = _arithmetic_value(clean)
+        if initial and fortran.has_names(written):
+            self._initial_temperature_exprs[node_num] = (written, clean)
+            return None
         if value is not None:
+            if fortran.has_names(written) and attr_name in FORMULA_ENTITY_ATTRS:
+                kelvin = self._tabs if attr_name == "T" else 0.0
+                self._fixed_nodes[(attr_name, node_num)] = value + kelvin
             return value
-        if attr_name == "T" and not boundary:
-            self._initial_temperature_exprs.append((node_num, clean))
+        if initial:
+            self._initial_temperature_exprs[node_num] = (written, clean)
         elif attr_name in FORMULA_ENTITY_ATTRS:
             formula = self._in_user_temperatures(clean)
             if attr_name == "T" and self._tabs != 0.0:
@@ -3024,6 +3143,8 @@ class ESATANReader:
         case definition file.
         """
         key = (kind, *_pair(kind, n1, n2))
+        if expression and value is not None:
+            self._fixed_conductors.add(key)
         idx = self._conductor_formula_idx.get(key)
         if idx is not None or key in self._conductor_sums:
             self._parallel_counts[key] = self._parallel_counts.get(key, 1) + 1

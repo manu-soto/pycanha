@@ -84,7 +84,7 @@ _ROUTINES = (
     *files.ROUTINES,
     *tmd.ROUTINES,
     *heaters.ROUTINES,
-    Routine("THRMST", (_D, _D, _D, _I), _thrmst, doc="Thermostat"),
+    Routine("THRMST", (_D, _D, _D, _I), _thrmst, doc="Thermostat", outputs=(3,)),
 )
 
 

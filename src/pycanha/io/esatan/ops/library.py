@@ -59,6 +59,7 @@ class Routine:
     ``params`` lists each parameter's type -- an :class:`~.ftypes.FType`, or
     a :class:`Param` -- and ``optional`` how many trailing ones may be left
     out.  ``run`` returns the function's value (``None`` for a subroutine).
+    ``outputs`` are the places of the arguments the routine gives a value.
     """
 
     name: str
@@ -67,6 +68,7 @@ class Routine:
     result: FType | None = None
     optional: int = 0
     doc: str = field(default="", compare=False)
+    outputs: tuple[int, ...] = ()
 
     @property
     def is_function(self) -> bool:

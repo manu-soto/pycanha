@@ -105,10 +105,9 @@ person who knows the model to say. A specification such as ``SAVE`` or
 ``COMMON`` takes its whole block with it.
 
 Some of the list has no name in brackets, and the file has to be changed: its
-mistakes, and what a block changes that the data blocks would not follow here:
-an array or an ``INTEGER`` constant read by a formula of ``$NODES`` or
-``$CONDUCTORS``, and what an initial temperature is computed from. The
-temperatures themselves can be set in ``$INITIAL``.
+mistakes, such as a variable that nothing gives a value, and an array or an
+``INTEGER`` constant that a block changes and an expression of ``$NODES`` or
+``$CONDUCTORS`` reads, which would not follow the change here.
 
 What is supported, in short:
 
@@ -130,9 +129,38 @@ given by variables: only the blocks of the main model can use them.
 ``PRINT`` and ``WRITE`` are left out with a warning: their texts and files are
 not written.
 
+A routine of ``$SUBROUTINES`` can use the elements of an array of the model when
+it is passed one of them, as in ``CALL MINE(TAB(1, 1))``. Of an array passed by
+its name alone, ``CALL MINE(TAB)``, ESATAN-TMS gives the routine only a
+reference, good for passing on to a library routine; reading its elements is
+refused.
+
 A few things depend on values and only show when the run reaches them, such as
 a node whose status changes within a time step. The run stops there with an
 error, and what it had solved until then is saved.
+
+
+Expressions in the data blocks
+------------------------------
+
+An entity that ``$NODES`` or ``$CONDUCTORS`` gives by an expression, as in
+``QI = QLOAD * 2.0`` or ``GL(1, 2) = K1 * T1``, is evaluated when ESATAN-TMS
+does it: at the end of each ``$VARIABLES1`` of the model that defines it, or
+where that block says ``GENMOR``. So
+
+* the expression replaces a value that the same ``$VARIABLES1`` assigned to the
+  entity. To change it, change the constants the expression reads, or assign it
+  after ``GENMOR``;
+* the statements of ``$VARIABLES1`` read the value of the evaluation before;
+* the blocks of a submodel, with its expressions, run before those of the model
+  that holds it, which has the last word;
+* a heater cannot give its power to a node whose ``QI`` (``QR``) is an
+  expression, for the power would be lost. It is refused.
+
+The temperature of a node that is not a boundary node is an initial value: its
+expression is evaluated once, when the first solution starts, with what
+``$INITIAL`` and that first ``$VARIABLES1`` have changed. A temperature assigned
+before stays.
 
 
 Differences from ESATAN-TMS
@@ -147,8 +175,10 @@ Differences from ESATAN-TMS
 * The power of a proportional heater, or of one whose load is a table of its
   node's temperature, stays in ESATAN-TMS that of the second iteration, so it
   depends on how the step is iterated. The transients of a model with such a
-  heater are always iterated as ESATAN-TMS does, with a note
-  (``OPS_HEATER_ITERATION``).
+  heater, or whose blocks define heaters during the solution, are always
+  iterated as ESATAN-TMS does, with a note (``OPS_HEATER_ITERATION``). Not with
+  ``DAMPT``: the power is then that of the converged step, with a warning
+  (``OPS_DAMPT_HEATER``).
 * A literal of another type than a routine takes, ``20.0`` where it takes
   ``20.0D0``, is refused: ESATAN-TMS reads practically zero there, which is
   hardly what the file means. ``argument_mismatch="convert"`` takes the value as

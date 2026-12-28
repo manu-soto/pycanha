@@ -6,12 +6,13 @@ joined to a sink at 0 deg C by 0.5 W/K each.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
 
 from pycanha.io.esatan import run
+from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError
 
 from .ops.blocks import fixed_form
 
@@ -25,11 +26,14 @@ TABS = 273.15
 GL = 0.5
 CAPACITY = 100.0
 STEP = 60.0
+ITERATIONS: tuple[Literal["direct", "esatan"], ...] = ("direct", "esatan")
 
 
 def _heater(
     power: str = "10.0D0",
     *,
+    name: str = "H1",
+    on: str = "HOT",
     load: str = "0",
     shares: str = "0",
     band: tuple[str, str] = ("500.0D0", "501.0D0"),
@@ -38,8 +42,8 @@ def _heater(
 ) -> str:
     """HEATER_DEFINE on the nodes HOT, always on by default."""
     return (
-        f"CALL HEATER_DEFINE('H1', 'HOT', {band[0]}, {band[1]}, 1, 'HOT', {shares}, {depends}, "
-        f"{power}, {load}, 1.0D0, 1.0D0, {transient}, 1, 1, 1.0D0, 1.0D0, 0.0D0)"
+        f"CALL HEATER_DEFINE('{name}', '{on}', {band[0]}, {band[1]}, 1, '{on}', {shares}, "
+        f"{depends}, {power}, {load}, 1.0D0, 1.0D0, {transient}, 1, 1, 1.0D0, 1.0D0, 0.0D0)"
     )
 
 
@@ -49,11 +53,20 @@ def _run(
     initial: tuple[str, ...],
     execution: tuple[str, ...],
     nodes: int = 1,
+    load: str = "0.0",
     arrays: str = "",
+    control: str = "",
+    subroutines: tuple[str, ...] = (),
+    variables1: tuple[str, ...] = (),
     variables2: tuple[str, ...] = ("CONTINUE",),
     iteration: Literal["direct", "esatan"] = "direct",
 ) -> DeckRun:
-    hot = [f"D{i} = 'HOT', T = 20.0, C = {CAPACITY};" for i in range(1, nodes + 1)]
+    hot = [
+        f"D{i} = 'HOT', T = 20.0, C = {CAPACITY}, QI = {load};"
+        if load != "0.0"
+        else f"D{i} = 'HOT', T = 20.0, C = {CAPACITY};"
+        for i in range(1, nodes + 1)
+    ]
     lines = [
         "$MODEL SMALL",
         "$NODES",
@@ -63,14 +76,16 @@ def _run(
         *(f"GL({i}, 9) = {GL};" for i in range(1, nodes + 1)),
         "$CONSTANTS",
         "$CONTROL",
-        "RELXCA = 1.0D-11; NLOOP = 5000;",
+        f"RELXCA = 1.0D-11; NLOOP = 5000;{control}",
         "$ARRAYS",
         "$REAL",
         f"{arrays}SPARE(1) = 0.0;",
+        *(["$SUBROUTINES", fixed_form(*subroutines)] if subroutines else []),
         "$INITIAL",
         fixed_form(*initial),
         "$EXECUTION",
         fixed_form(*execution),
+        *(["$VARIABLES1", fixed_form(*variables1)] if variables1 else []),
         "$VARIABLES2",
         fixed_form(*variables2),
         "$ENDMODEL SMALL",
@@ -193,3 +208,125 @@ def test_a_constant_power_leaves_the_iteration_as_asked(tmp_path: Path) -> None:
     for _ in range(5):
         expected.append(_step(expected[-1], 10.0, 10.0))
     assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-8)
+
+
+def test_heaters_whose_names_differ_in_a_sign_keep_their_own_tables(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        nodes=2,
+        arrays=(
+            "PWA(2, 2) = 0.0, 10.0, 10000.0, 10.0;\nPWB(2, 2) = 0.0, 30.0, 10000.0, 30.0;\n"
+            "PWC(2, 2) = 0.0, 5.0, 10000.0, 5.0;\n"
+        ),
+        initial=(
+            _heater(name="H-1", on="#1", load="PWA", depends=1),
+            _heater(name="H.1", on="#2", load="PWB", depends=1),
+            # Defined again, it lets its first table go.
+            _heater(name="H-1", on="#1", load="PWC", depends=1),
+        ),
+        execution=("CALL SOLVFM",),
+    )
+    assert _deg_c(result, "steady")[-1] == pytest.approx([5.0 / GL, 30.0 / GL, 0.0])
+
+
+def test_the_arrays_of_a_heater_may_be_completed_after_its_definition(tmp_path: Path) -> None:
+    given: dict[str, Any] = {
+        "arrays": "PWR(2, 2) = 0.0, 20.0;\n",
+        "execution": ("CALL SOLVFM",),
+    }
+    first = (_heater(load="PWR", depends=1),)
+    last = ("PWR(1, 2) = 9999.0D0", "PWR(2, 2) = 20.0D0")
+    result = _run(tmp_path, initial=(*first, *last), **given)
+    assert _deg_c(result, "steady")[-1, 0] == pytest.approx(20.0 / GL)
+    with pytest.raises(OpsRuntimeError):
+        _run(tmp_path, initial=first, **given)
+
+
+@pytest.mark.parametrize("block", ["variables1", "variables2"])
+def test_a_heater_defined_during_a_solution_is_iterated_from_its_start(
+    tmp_path: Path, block: str
+) -> None:
+    """Its power follows the temperature, though no heater does when the solution starts."""
+    definition = _heater("40.0D0", band=("15.0D0", "40.0D0"), transient=2)
+    given: dict[str, Any] = {block: (definition,)}
+    expected = [20.0]
+    for step in range(5):
+        start = expected[-1]
+        # That of $VARIABLES2 acts from the second step on.
+        works = block == "variables1" or step > 0
+        before = _proportional(start) if works else 0.0
+        end = (CAPACITY / STEP * start + before) / (CAPACITY / STEP + GL)
+        for _ in range(2):
+            end = _step(start, before, _proportional(end) if works else 0.0)
+        expected.append(end)
+    found = [
+        _deg_c(
+            _run(
+                tmp_path,
+                initial=("CONTINUE",),
+                execution=TRANSIENT,
+                iteration=iteration,
+                **given,
+            ),
+            "transient",
+        )[:, 0]
+        for iteration in ITERATIONS
+    ]
+    assert found[0] == pytest.approx(found[1], abs=1e-9)
+    assert found[0] == pytest.approx(expected, abs=1e-7)
+
+
+def test_a_load_array_may_be_named_again_during_a_transient(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        arrays="PWR(2, 2) = 0.0, 10.0, 10000.0, 10.0;\nPWS(2, 2) = 0.0, 20.0, 10000.0, 20.0;\n",
+        initial=(_heater(load="PWR", depends=1),),
+        execution=TRANSIENT,
+        variables2=(_heater(load="PWS", depends=1),),
+    )
+    expected = [20.0, _step(20.0, 10.0, 10.0)]
+    for _ in range(4):
+        expected.append(_step(expected[-1], 20.0, 20.0))
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-7)
+
+
+def test_a_damped_step_ends_with_the_power_at_its_own_temperature(tmp_path: Path) -> None:
+    """And says that ESATAN's is another."""
+    result = _run(
+        tmp_path,
+        control=" DAMPT = 0.5;",
+        initial=(_heater("40.0D0", band=("15.0D0", "40.0D0"), transient=2),),
+        execution=TRANSIENT,
+    )
+    expected = [20.0]
+    for _ in range(5):
+        start = end = expected[-1]
+        for _ in range(200):
+            end = _step(start, _proportional(start), _proportional(end))
+        expected.append(end)
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-6)
+    said = [d for d in result.diagnostics if d.code == "OPS_DAMPT_HEATER"]
+    assert len(said) == 1
+
+
+def test_a_heater_cannot_write_a_load_given_by_an_expression(tmp_path: Path) -> None:
+    with pytest.raises(OpsUnsupportedError, match="gives by an expression") as caught:
+        _run(tmp_path, load="SPARE(1) + 1.0", initial=(_heater(),), execution=("CALL SOLVFM",))
+    assert caught.value.construct == "heater on a node whose load is an expression"
+
+
+def test_a_heater_takes_the_arrays_of_the_model_only(tmp_path: Path) -> None:
+    routine = (
+        "SUBROUTINE HEAT(P)",
+        "DOUBLE PRECISION P(2, 2)",
+        _heater(load="P", depends=1),
+        "END",
+    )
+    with pytest.raises(OpsUnsupportedError, match="named without subscripts"):
+        _run(
+            tmp_path,
+            arrays="PWR(2, 2) = 0.0, 10.0, 10000.0, 10.0;\n",
+            subroutines=routine,
+            initial=("CALL HEAT(PWR(1, 1))",),
+            execution=("CALL SOLVFM",),
+        )
