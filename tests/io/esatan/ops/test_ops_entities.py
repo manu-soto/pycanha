@@ -215,3 +215,35 @@ def test_a_control_constant_without_a_default_is_undefined(model: ThermalModel, 
 def test_every_default_has_the_type_of_its_constant() -> None:
     for name, value in CONTROL_DEFAULTS.items():
         assert type_of(value) is CONTROL_CONSTANTS[name][0], name
+
+
+def test_the_entity_of_a_name_is_kept_while_the_nodes_are_the_same(model: ThermalModel) -> None:
+    view = ThermalModelView(model)
+    kept = view.lookup("QI10")
+    assert kept is not None
+    assert view.lookup("QI10") is kept
+    model.tmm.nodes.set_qi(10, 7.0)
+    assert isinstance(kept, Ref)
+    assert kept.get() == 7.0  # the value is read from the model at every use
+
+
+def test_a_kept_name_follows_the_nodes_of_the_model(model: ThermalModel) -> None:
+    view = ThermalModelView(model)
+    run_block(view, "QI20 = 1.0D0")
+    with pytest.raises(OpsRuntimeError, match="does not exist"):
+        view.lookup("QI40")
+    model.tmm.add_node(pcc.tmm.Node(40))
+    run_block(view, "QI40 = 2.0D0", "QI20 = 3.0D0")
+    assert [model.tmm.nodes.get_qi(n) for n in (20, 40)] == [3.0, 2.0]
+    model.tmm.nodes.remove_node(40)
+    with pytest.raises(OpsRuntimeError, match="does not exist"):
+        view.lookup("QI40")
+
+
+def test_a_kept_temperature_follows_the_deck_units(model: ThermalModel) -> None:
+    view = ThermalModelView(model)
+    run_block(view, "QI10 = T10")
+    view.temperature_offset = 273.15
+    run_block(view, "QI20 = T10")
+    assert model.tmm.nodes.get_qi(10) == 300.0
+    assert model.tmm.nodes.get_qi(20) == pytest.approx(300.0 - 273.15)

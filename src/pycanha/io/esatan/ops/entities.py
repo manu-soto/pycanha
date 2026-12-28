@@ -132,6 +132,9 @@ _USER_ENTITY_RE = re.compile(r"([A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)([0-9]+)")
 #: Length of a CHARACTER user nodal entity (user manual, user-defined nodal entities).
 USER_ENTITY_LENGTH = 24
 _NOT_HELD = frozenset({"QAI", "QEI", "QSI"})
+#: Names a view keeps read (:meth:`ThermalModelView._of_node`): more than the blocks of a
+#: large deck name, and a bound for the reports, which ask for every entity of every node.
+KEPT_NAMES = 50_000
 _COUPLINGS = {"GL": "conductive_couplings", "GR": "radiative_couplings"}
 _VERSIONS = {"GL": "conductive", "GR": "radiative"}  # of tmm.structure_versions()
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
@@ -421,6 +424,8 @@ class ThermalModelView:
         self._pairs: dict[str, set[tuple[int, int]]] = {}
         self._indices: dict[str, tuple[int, CouplingIndex]] = {}
         self._constant_names: dict[str, str] = {}
+        self._names: dict[str, NodeEntity | None] = {}
+        self._names_of: tuple[int, float] | None = None
         self.refresh()
 
     def _key_of(self, node: int | str) -> int:
@@ -610,7 +615,24 @@ class ThermalModelView:
 
     def _of_node(self, name: str) -> Ref | None:
         """A name made of an entity and a node number (``T12``, ``L12``, a user
-        entity, the identifier ``D12``); ``None`` for any other name."""
+        entity, the identifier ``D12``); ``None`` for any other name.
+
+        A statement asks for the same names at every iteration of a solver, so
+        the entities of nodes, and the names that are not of a node, are kept
+        while the model has the same nodes.
+        """
+        names_of = (self.tmm.structure_versions().nodes, self.temperature_offset)
+        if names_of != self._names_of or len(self._names) >= KEPT_NAMES:
+            self._names, self._names_of = {}, names_of
+        if name in self._names:
+            return self._names[name]
+        found = self._read_of_node(name)
+        if found is None or isinstance(found, NodeEntity):
+            self._names[name] = found
+        return found
+
+    def _read_of_node(self, name: str) -> Ref | None:
+        """:meth:`_of_node` from the name's text."""
         match = _NODE_ENTITY_RE.fullmatch(name)
         if match is not None:
             entity, key = match.group(1).upper(), int(match.group(2))

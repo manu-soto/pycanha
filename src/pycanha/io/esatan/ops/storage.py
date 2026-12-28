@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .errors import OpsRuntimeError
 from .ftypes import FType, Value, convert
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 __all__ = ["ArrayElement", "CName", "Constant", "FArray", "Ref", "Substring", "Variable"]
 
@@ -97,7 +97,8 @@ class FArray:
     """An array with Fortran bounds, stored in column-major order.
 
     ``bounds`` holds ``(lower, upper)`` per dimension.  ``values`` defaults to
-    every element undefined, as a local array starts.
+    every element undefined, as a local array starts.  An element is set through
+    :meth:`element` or :meth:`store`, which keep :meth:`derived` right.
     """
 
     def __init__(
@@ -124,6 +125,7 @@ class FArray:
                 msg = f"array {name} needs {self.size} values, got {len(values)}"
                 raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
             self.values = [convert(v, ftype, length) for v in values]
+        self._derived: dict[Callable[[FArray], Any], Any] = {}
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -148,6 +150,23 @@ class FArray:
     def element(self, indices: Sequence[int]) -> ArrayElement:
         """The element at ``indices`` (Fortran subscripts)."""
         return ArrayElement(self, self.offset(indices), tuple(indices))
+
+    def store(self, offset: int, value: Value) -> None:
+        """Set the element at a position in storage order to a value of the array's type."""
+        self.values[offset] = value
+        self._derived.clear()
+
+    def derived[T](self, make: Callable[[FArray], T]) -> T:
+        """``make(self)``, kept until an element is set.
+
+        For what a routine reads from a whole array at every call, such as the
+        points of an interpolation table.  ``make`` is the same function at
+        every call; its result is shared, so nobody changes it.
+        """
+        if make not in self._derived:
+            self._derived[make] = make(self)
+        kept: T = self._derived[make]
+        return kept
 
     def defined_values(self) -> list[Value]:
         """Every element in storage order; an undefined one is an error."""
@@ -181,7 +200,7 @@ class ArrayElement(Ref):
         return value
 
     def _store(self, value: Value) -> None:
-        self.array.values[self.offset] = value
+        self.array.store(self.offset, value)
 
 
 class Substring(Ref):

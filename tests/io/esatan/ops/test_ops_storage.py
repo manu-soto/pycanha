@@ -45,3 +45,18 @@ def test_constants_are_read_only() -> None:
     with pytest.raises(OpsRuntimeError) as caught:
         Constant(1.0, FType.DOUBLE).set(2.0)
     assert caught.value.code == "OPS_READ_ONLY"
+
+
+def test_what_is_derived_from_an_array_is_kept_until_an_element_is_set() -> None:
+    array = FArray("V", FType.DOUBLE, [(1, 3)], [1.0, 2.0, 3.0])
+    calls: list[int] = []
+
+    def total(of: FArray) -> float:
+        calls.append(1)
+        return sum(float(v) for v in of.defined_values())
+
+    assert [array.derived(total), array.derived(total)] == [6.0, 6.0]
+    assert len(calls) == 1
+    array.element([2]).set(5.0)
+    assert [array.derived(total), array.derived(total)] == [9.0, 9.0]
+    assert len(calls) == 2
