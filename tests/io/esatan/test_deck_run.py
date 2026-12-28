@@ -512,6 +512,152 @@ def test_data_a_formula_would_not_follow_cannot_be_changed(
     run(_deck(tmp_path, **data, subroutines=local, initial=fixed_form("CALL OWN(XLOC)")))
 
 
+@pytest.mark.parametrize(
+    ("change", "refused"),
+    [
+        ({"initial": "TST = 2.0D0"}, True),
+        ({"initial": "TAB(1) = 2.0D0"}, True),
+        ({"variables1": "TST = 2.0D0"}, True),
+        ({"variables2": "TST = 2.0D0"}, False),  # The only solution has started.
+        ({"variables2": "TAB(1) = 2.0D0"}, False),
+        ({"subroutines": ("SUBROUTINE UNUSED", "TST = 2.0D0", "END")}, False),
+        ({"initial": "TSINK = 5.0D0"}, False),
+    ],
+)
+def test_an_initial_temperature_cannot_lose_a_change_of_its_formula(
+    tmp_path: Path, change: dict[str, str | tuple[str, ...]], refused: bool
+) -> None:
+    """It is computed once, as the deck is read; a boundary's follows its constants."""
+    blocks = {
+        name: fixed_form(*((lines,) if isinstance(lines, str) else lines))
+        for name, lines in change.items()
+    }
+    deck = _deck(
+        tmp_path,
+        execution=fixed_form("TIMEND = 60.0D0", "DTIMEI = 60.0D0", "CALL SLCRNC"),
+        nodes=(
+            "D1 = 'HOT', T = TST, C = 100.0;\nD2 = 'TOO', T = TAB(1), C = 100.0;\n"
+            "B9 = 'SINK', T = TSINK;"
+        ),
+        arrays="$REAL\nTAB(2) = 20.0, 1.0;",
+        control="RELXCA = 1.0D-9; NLOOP = 500;\n$REAL\nTST = 20.0; TSINK = 0.0;",
+        **blocks,
+    )
+    if refused:
+        with pytest.raises(DeckNotSupportedError, match="initial temperatures computed from it"):
+            run(deck)
+        return
+    sink = 5.0 if "initial" in change else 0.0
+    start = run(deck).solutions["transient"].T.values[0] - TABS
+    assert start == pytest.approx([20.0, 20.0, sink])
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "FLUXL(1, 1, 3, 3)",
+        "FLUXL(1, 2, 3, 3)",  # The inactive node adds nothing.
+        "FLUXL(D1, D1, D6, D6)",
+        "FLUXT(1, 1, INTNOD(CURRENT, 6), INTNOD(CURRENT, 6))",
+    ],
+)
+def test_flows_between_bands_count_the_inactive_nodes(tmp_path: Path, call: str) -> None:
+    """The 5 W of node 1 go to node 6, the third with the inactive one between them."""
+    result = run(
+        _deck(
+            tmp_path,
+            nodes=(
+                "D1 = 'HOT', T = 20.0, C = 1.0, QI = 5.0;\nX5 = 'OFF', T = 0.0;\n"
+                "D6 = 'NEXT', T = 20.0, C = 1.0;\nD7 = 'SEEN', T = 0.0, C = 1.0;\n"
+                "B9 = 'SINK', T = 0.0;"
+            ),
+            conductors="GL(1, 6) = 1.0;\nGL(6, 9) = 1.0;\nGL(7, 9) = 1.0;\nGL(5, 1) = 4.0;",
+            variables1=fixed_form(f"QI7 = {call}"),
+        )
+    )
+    assert result.solutions["steady"].T.values[0] - TABS == pytest.approx([10.0, 5.0, -5.0, 0.0])
+
+
+def test_without_outint_the_outputs_are_the_start_and_the_end(tmp_path: Path) -> None:
+    execution = fixed_form("TIMEND = 600.0D0", "DTIMEI = 60.0D0", "CALL SLCRNC")
+    result = run(_deck(tmp_path, execution=execution))
+    assert list(result.solutions["transient"].T.times) == [0.0, 600.0]
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        {"subroutines": fixed_form("SUBROUTINE UNUSED", "METHOD = 1", "CALL SLCRNC", "END")},
+        {"variables2": fixed_form("IF (LOOPCT .LT. 0) THEN", "CALL SLCRNC", "END IF")},
+        {"execution": fixed_form("CALL SOLVFM", "IF (LOOPCT .GE. 0) RETURN", "CALL SLCRNC")},
+    ],
+    ids=["never-called", "condition", "after-return"],
+)
+def test_a_transient_that_is_not_reached_needs_no_times(
+    tmp_path: Path, blocks: dict[str, str]
+) -> None:
+    result = run(_deck(tmp_path, **blocks))
+    assert result.solutions["steady"].T.values[0, 0] - TABS == pytest.approx(10.0)
+
+
+def test_a_transient_reached_through_a_condition_still_says_what_it_needs(tmp_path: Path) -> None:
+    execution = fixed_form("IF (LOOPCT .EQ. 0) CALL SLCRNC")
+    with pytest.raises(OpsRuntimeError, match="needs the control constant TIMEND"):
+        run(_deck(tmp_path, execution=execution))
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        ("DOUBLE PRECISION KW", "DIMENSION KW(3)"),
+        ("DIMENSION KW(3)", "DOUBLE PRECISION KW"),
+    ],
+)
+def test_a_type_and_a_dimension_declare_one_array(
+    tmp_path: Path, declared: tuple[str, str]
+) -> None:
+    lines = (*declared, "KW(2) = 2.5D0", "QI1 = KW(2)")
+    result = run(_deck(tmp_path, variables1=fixed_form(*lines)))
+    assert result.solutions["steady"].T.values[0, 0] - TABS == pytest.approx(5.0)
+    again = fixed_form(*declared, declared[0], *lines[2:])
+    with pytest.raises(DeckNotSupportedError, match="KW is declared twice"):
+        run(_deck(tmp_path, variables1=again))
+
+
+def test_one_subscript_counts_the_elements_of_a_table(tmp_path: Path) -> None:
+    """The first subscript of TAB runs first: its fifth element is TAB(1, 3)."""
+    result = run(
+        _deck(
+            tmp_path,
+            arrays="$REAL\nTAB(2, 3) = 1.0, 2.0, 3.0, 4.0, 5.0, 6.0;",
+            variables1=fixed_form("TAB(5) = 9.0D0", "QI1 = TAB(1, 3) + TAB(2)"),
+        )
+    )
+    assert result.solutions["steady"].T.values[0, 0] - TABS == pytest.approx(2.0 * (9.0 + 2.0))
+    with pytest.raises(DeckNotSupportedError, match="TAB"):
+        run(
+            _deck(
+                tmp_path,
+                arrays="$REAL\nTAB(2, 2) = 1.0, 2.0, 3.0, 4.0;",
+                variables1=fixed_form("QI1 = TAB(5)"),
+            )
+        )
+
+
+def test_an_earlier_result_open_in_another_program_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deck = _deck(tmp_path)
+    run(deck, tmp_path / "out")
+
+    def locked(path: Path) -> None:
+        raise PermissionError(13, "in use", str(path))
+
+    monkeypatch.setattr(type(deck), "unlink", locked)
+    with pytest.raises(PermissionError, match="of an earlier run, cannot be replaced"):
+        run(deck, tmp_path / "out")
+
+
 def test_an_inactive_node_has_its_place_among_the_others(tmp_path: Path) -> None:
     """QI1(1) is that of the node after node 1, the inactive one."""
     data = {

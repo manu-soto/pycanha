@@ -42,15 +42,17 @@ from .run import (
 from .storage import Constant, FArray
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     from .entities import ThermalModelView
     from .ftypes import Value
     from .interpreter import Interpreter
     from .subroutines import UserRoutine
 
-__all__ = ["changed_names", "check"]
+__all__ = ["changed_names", "check", "reached_routines", "solves_once"]
 
+#: Statements after which the next one may not run.
+_LEAVES = (ir.GoTo, ir.Return, ir.Stop, ir.Refused)
 #: Conductor kinds a model never holds, whatever nodes they join.
 _NEVER_HELD = frozenset({"GF", "GV", "GP", "M"})
 _CONDUCTORS = frozenset({"GL", "GR"})
@@ -115,6 +117,64 @@ def changed_names(
     ]
 
 
+def reached_routines(
+    blocks: Iterable[ir.Block], routines: Sequence[UserRoutine]
+) -> list[UserRoutine]:
+    """Those of ``routines`` that a statement of ``blocks`` can lead to."""
+    by_name = {routine.name.upper(): routine for routine in routines}
+    reached: dict[str, UserRoutine] = {}
+    bodies = list(blocks)
+    for body in bodies:  # It grows as the routines call others.
+        for stmt in body.statements():
+            calls: list[ir.Apply | ir.Call] = [stmt] if isinstance(stmt, ir.Call) else []
+            calls += [expr for expr in _expressions(stmt) if isinstance(expr, ir.Apply)]
+            for key in (call.name.upper() for call in calls):
+                if key in by_name and key not in reached:
+                    reached[key] = by_name[key]
+                    bodies.append(by_name[key].body)
+    return list(reached.values())
+
+
+def solves_once(blocks: Iterable[ir.Block], routines: Sequence[UserRoutine]) -> bool:
+    """Whether the blocks solve the model once at most, as far as their text shows."""
+    blocks = list(blocks)
+    solvers = {"SOLVFM", "SLCRNC"}
+    bodies = [*blocks, *(routine.body for routine in reached_routines(blocks, routines))]
+    calls = [
+        (body, stmt)
+        for body in bodies
+        for stmt in body.statements()
+        if isinstance(stmt, ir.Call) and stmt.name.upper() in solvers
+    ]
+    if len(calls) != 1:
+        return not calls
+    body, stmt = calls[0]
+    jumps = any(isinstance(other, ir.GoTo) for other in body.statements())
+    return body in blocks and stmt in body.body and not jumps
+
+
+def _always_calls(
+    body: Iterable[ir.Stmt],
+    name: str,
+    routines: Mapping[str, UserRoutine],
+    seen: frozenset[str] = frozenset(),
+) -> bool:
+    """Whether running ``body`` calls ``name`` whatever its conditions give."""
+    for stmt in body:
+        if isinstance(stmt, ir.Call):
+            key = stmt.name.upper()
+            if key == name:
+                return True
+            routine = routines.get(key) if key not in seen else None
+            if routine is not None and _always_calls(
+                routine.body.body, name, routines, seen | {key}
+            ):
+                return True
+        if any(isinstance(one, _LEAVES) for one in ir.walk((stmt,))):
+            return False
+    return False
+
+
 class _Preflight:
     def __init__(
         self, interpreter: Interpreter, view: ThermalModelView, routines: Sequence[UserRoutine]
@@ -130,16 +190,12 @@ class _Preflight:
         #: The names the statement's block declares, and the submodel it is of.
         self.declared: dict[str, _Declared] = {}
         self.submodel = ""
-        #: Whether some block or routine calls SLCRNC.
+        #: Whether the deck calls SLCRNC whatever its conditions give.  If it only
+        #: may, the solver itself says what it does not run with.
         self.transient = False
 
     def run(self, blocks: Sequence[ir.Block]) -> list[OpsError]:
-        bodies = [*blocks, *(routine.body for routine in self.routines.values())]
-        self.transient = any(
-            isinstance(stmt, ir.Call) and stmt.name.upper() == "SLCRNC"
-            for body in bodies
-            for stmt in body.statements()
-        )
+        self.transient = any(_always_calls(block.body, "SLCRNC", self.routines) for block in blocks)
         found = [error for block in blocks for error in self._block(block, frozenset())]
         for name in self.reached:  # It grows as the routines call others.
             routine = self.routines[name]
@@ -162,6 +218,13 @@ class _Preflight:
         for stmt in block.statements():
             for error in self._statement(stmt, local, bound):
                 yield error.at(stmt.line, block.source)
+        if self.transient:
+            for stmt in block.body:  # A control constant SLCRNC does not run with.
+                if isinstance(stmt, ir.Assign) and isinstance(stmt.target, ir.Name):
+                    given = _constant(stmt.value)
+                    if given is not None:
+                        refused = refused_control(stmt.target.name.upper(), given.value)
+                        yield from (error.at(stmt.line, block.source) for error in _some(refused))
 
     def _statement(
         self, stmt: ir.Stmt, local: frozenset[str], bound: frozenset[str]
@@ -174,11 +237,6 @@ class _Preflight:
             yield from self._declaration(stmt, bound)
         elif isinstance(stmt, ir.Call):
             yield from self._call(stmt.name, stmt.args, stmt.line, as_function=False)
-        elif isinstance(stmt, ir.Assign) and isinstance(stmt.target, ir.Name) and self.transient:
-            # A control constant given a literal with which SLCRNC does not run.
-            given = _constant(stmt.value)
-            if given is not None:
-                yield from _some(refused_control(stmt.target.name.upper(), given.value))
         elif isinstance(stmt, ir.DoLoop):
             yield from self._do_loop(stmt, local)
         yield from self._used(stmt, local, bound)
@@ -244,7 +302,7 @@ class _Preflight:
     def _declaration(self, stmt: ir.Declaration, bound: frozenset[str]) -> Iterator[OpsError]:
         for item in stmt.items:
             key = item.name.upper()
-            if key not in bound and self.declared[key].first is not item:
+            if key not in bound and not any(item is one for one in self.declared[key].items):
                 yield OpsUnsupportedError("a name declared twice", f"{item.name} is declared twice")
                 continue
             if item.name.upper() in bound or self._name(item.name) is not None:
@@ -356,11 +414,20 @@ def _error_of(action: Callable[[], object]) -> OpsError | None:
 
 @dataclass(frozen=True)
 class _Declared:
-    """A name a block declares, by the first declaration of it."""
+    """A name a block declares, by its declaration or by a type and a DIMENSION statement."""
 
-    first: ir.Declarator | None
+    items: tuple[ir.Declarator, ...]
     ftype: FType
     indexed: bool = False
+    typed: bool = True
+
+    def with_other(self, other: _Declared) -> _Declared:
+        """Both halves of the declaration, or this one alone when the other is not its half."""
+        halves = all(one.items and bool(one.items[0].dims) != one.typed for one in (self, other))
+        if len(self.items) != 1 or not halves or self.typed == other.typed:
+            return self
+        ftype = self.ftype if self.typed else other.ftype
+        return _Declared((*self.items, *other.items), ftype, indexed=True)
 
 
 def _declared(block: ir.Block) -> dict[str, _Declared]:
@@ -372,10 +439,11 @@ def _declared(block: ir.Block) -> dict[str, _Declared]:
                 key = item.name.upper()
                 ftype = FType(stmt.type) if stmt.type is not None else implicit_type(key)
                 indexed = bool(item.dims) or ftype is FType.CHARACTER
-                names.setdefault(key, _Declared(item, ftype, indexed))
+                new = _Declared((item,), ftype, indexed, typed=stmt.type is not None)
+                names[key] = names[key].with_other(new) if key in names else new
         elif isinstance(stmt, ir.Parameter):
             for name, _ in stmt.items:
-                names.setdefault(name.upper(), _Declared(None, implicit_type(name.upper())))
+                names.setdefault(name.upper(), _Declared((), implicit_type(name.upper())))
     return names
 
 

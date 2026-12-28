@@ -369,7 +369,7 @@ class Block:
 
     def statements(self) -> Iterator[Stmt]:
         """Every statement, nested ones included, in source order."""
-        yield from _walk(self.body)
+        yield from walk(self.body)
 
     def refused(self) -> list[Refused]:
         """Every :class:`Refused` statement, nested ones included, in order."""
@@ -393,11 +393,12 @@ class Block:
         return counts
 
 
-def _walk(body: tuple[Stmt, ...]) -> Iterator[Stmt]:
+def walk(body: tuple[Stmt, ...]) -> Iterator[Stmt]:
+    """Every statement of ``body``, nested ones included, in source order."""
     for stmt in body:
         yield stmt
         for inner in _bodies(stmt):
-            yield from _walk(inner)
+            yield from walk(inner)
 
 
 def _bodies(stmt: Stmt) -> list[tuple[Stmt, ...]]:

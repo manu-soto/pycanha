@@ -98,7 +98,9 @@ class FArray:
 
     ``bounds`` holds ``(lower, upper)`` per dimension.  ``values`` defaults to
     every element undefined, as a local array starts.  An element is set through
-    :meth:`element` or :meth:`store`, which keep :meth:`derived` right.
+    :meth:`element` or :meth:`store`, which keep :meth:`derived` right.  With
+    ``linear``, as the model's arrays are in ESATAN, one subscript of an array
+    of more dimensions counts its elements in storage order.
     """
 
     def __init__(
@@ -109,10 +111,12 @@ class FArray:
         values: Sequence[Value] | None = None,
         *,
         length: int | None = None,
+        linear: bool = False,
     ) -> None:
         self.name = name
         self.ftype = ftype
         self.length = length
+        self.linear = linear
         self.bounds = tuple(bounds)
         if any(upper < lower for lower, upper in self.bounds) or not self.bounds:
             msg = f"array {name} has empty or reversed bounds {self.bounds}"
@@ -134,6 +138,8 @@ class FArray:
 
     def offset(self, indices: Sequence[int]) -> int:
         """Position of an element in storage order; an index out of bounds is an error."""
+        if self.linear and len(indices) == 1 and 1 <= indices[0] <= self.size:
+            return indices[0] - 1
         if len(indices) != len(self.bounds):
             msg = f"array {self.name} has {len(self.bounds)} dimensions, got {len(indices)} indices"
             raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")

@@ -37,6 +37,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network, NodeTable
 from .network import conductors_between
+from .nodes import node_name, node_places
 from .storage import Ref
 
 if TYPE_CHECKING:
@@ -126,11 +127,15 @@ def _flow(kinds: tuple[str, ...]) -> Callable[..., Value]:
             # the model.
             raise OpsUnsupportedError(
                 "overlapping node groups in a heat flow",
-                f"{context.name}: the groups share nodes {sorted(first & second)}",
+                f"{context.name}: the groups share nodes {_names(view, first & second)}",
             )
         return heat_flow(view, network, first, second, kinds)
 
     return run
+
+
+def _names(view: object, numbers: set[int]) -> str:
+    return ", ".join(node_name(view, number) for number in sorted(numbers))
 
 
 def _band(numbers: Sequence[int], low: int, high: int) -> set[int]:
@@ -141,12 +146,12 @@ def _band(numbers: Sequence[int], low: int, high: int) -> set[int]:
 def _band_flow(kinds: tuple[str, ...]) -> Callable[..., Value]:
     def run(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value:
         view, network, table = _network(context)
-        numbers = table.node_numbers()
+        numbers = node_places(table)  # An inactive node has its place, and no conductor.
         ends = [_integer(arg) for arg in args]
         first = _band(numbers, ends[0], ends[1])
         second = _band(numbers, ends[2], ends[3])
         if first & second:
-            shared = sorted(first & second)
+            shared = _names(view, first & second)
             context.warn("OPS_OVERLAPPING_BANDS", f"the node bands share nodes {shared}: 0")
             return 0.0
         return heat_flow(view, network, first, second, kinds)

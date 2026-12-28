@@ -105,15 +105,17 @@ person who knows the model to say. A specification such as ``SAVE`` or
 ``COMMON`` takes its whole block with it.
 
 Some of the list has no name in brackets, and the file has to be changed: its
-mistakes, and an array or an ``INTEGER`` constant that a block changes while a
-formula of ``$NODES`` or ``$CONDUCTORS`` reads it, which here would keep the
-value of the file.
+mistakes, and what a block changes that the data blocks would not follow here:
+an array or an ``INTEGER`` constant read by a formula of ``$NODES`` or
+``$CONDUCTORS``, and what an initial temperature is computed from. The
+temperatures themselves can be set in ``$INITIAL``.
 
 What is supported, in short:
 
 * the data blocks as in :ref:`esatan-deck-coverage`, submodels included;
 * ``SOLVFM`` for the steady state and ``SLCRNC`` with a constant time step for
-  transients;
+  transients, whose outputs without ``OUTINT`` are those of the start and the
+  end;
 * ``$INITIAL``, ``$EXECUTION``, ``$VARIABLES1``, ``$VARIABLES2``, ``$OUTPUTS``
   and the MORTRAN routines of ``$SUBROUTINES``;
 * the library routines that pycanha implements, in
@@ -142,6 +144,11 @@ Differences from ESATAN-TMS
   ``METHOD = 2``. pycanha gives the temperatures ESATAN-TMS approaches with a
   small ``RELXCA`` and ``METHOD = 2``; ``iteration="esatan"`` iterates as
   ESATAN-TMS does.
+* The power of a proportional heater, or of one whose load is a table of its
+  node's temperature, stays in ESATAN-TMS that of the second iteration, so it
+  depends on how the step is iterated. The transients of a model with such a
+  heater are always iterated as ESATAN-TMS does, with a note
+  (``OPS_HEATER_ITERATION``).
 * A literal of another type than a routine takes, ``20.0`` where it takes
   ``20.0D0``, is refused: ESATAN-TMS reads practically zero there, which is
   hardly what the file means. ``argument_mismatch="convert"`` takes the value as

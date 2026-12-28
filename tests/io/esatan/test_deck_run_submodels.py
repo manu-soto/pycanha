@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pycanha.io.esatan import DeckNotSupportedError, DeckRun, run
+from pycanha.io.esatan.ops import OpsUnsupportedError
 from pycanha.io.esatan.submodels import split_operations
 from pycanha.tmm import keys
 
@@ -46,13 +47,13 @@ def _block(name: str, *lines: str) -> str:
     return f"\n${name}\n{fixed_form(*lines)}"
 
 
-def _deck(folder: Path, panel: str = "", box: str = "", main: str = "") -> Path:
+def _deck(folder: Path, panel: str = "", box: str = "", main: str = "", data: str = MAIN) -> Path:
     """The deck with these operations blocks added to each model."""
     models = [
         "$MODEL TOP",
         f"$MODEL PANEL\n{PANEL}{panel}\n$ENDMODEL PANEL",
         f"$MODEL BOX\n{BOX}{box}\n$ENDMODEL BOX",
-        f"{MAIN}{main}",
+        f"{data}{main}",
         "$ENDMODEL TOP\n",
     ]
     path = folder / "two.d"
@@ -176,6 +177,68 @@ def test_a_routine_of_the_main_model_works_on_all_of_it(
     with pytest.raises(DeckNotSupportedError) as caught:
         run(_deck(tmp_path, main=_block("VARIABLES1", call.format(designator))))
     assert [problem.allow for problem in caught.value.problems] == [construct]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [("GL(1,", "&| 2) = 1.0D0"), ("GL(1", "&| ,", "&| 2) = 1.0D0"), ("GL(1, 2)", "&| = 1.0D0")],
+)
+def test_a_conductor_that_goes_on_in_the_next_line_is_the_submodels(
+    tmp_path: Path, reference: tuple[str, ...]
+) -> None:
+    """The main model has the pair 1, 2 too, which stays as it is."""
+    data = MAIN.replace("$CONDUCTORS", "D2 = 'PLATE', T = 20.0, C = 1.0, QI = 1.0;\n$CONDUCTORS")
+    data = data.replace("$CONSTANTS", "GL(2, 1) = 0.5;\n$CONSTANTS")
+    block = _block("VARIABLES1", *reference).replace("    & ", "     &")
+    result = run(_deck(tmp_path, panel=block, data=data))
+    assert _temperatures(result) == pytest.approx((10.0, 8.0, 6.0))
+    assert result.solutions["steady"].T.values[-1, 1] - 273.15 == pytest.approx(2.0)
+
+
+def test_a_concatenated_name_can_go_on_in_the_next_line(tmp_path: Path) -> None:
+    block = _block("VARIABLES1", "QI:BOX:", "&| 1 = 4.0D0").replace("    & ", "     &")
+    assert _temperatures(run(_deck(tmp_path, main=block))) == pytest.approx((12.0, 8.0, 8.0))
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        _block("VARIABLES1", "X = 3.0D0", "QI1 = X"),
+        # Declared in one block, and not in the other that uses it.
+        _block("VARIABLES1", "DOUBLE PRECISION X", "X = 3.0D0", "QI1 = X")
+        + _block("VARIABLES2", "X = 9.0D0"),
+        _block("VARIABLES1", "DOUBLE PRECISION X(3)", "X(2) = 3.0D0", "QI1 = X(2)"),
+        _block("VARIABLES1", "DO 10 KEEP = 1, 3", "QI1 = KEEP * 1.0D0", "10| CONTINUE"),
+    ],
+    ids=["undeclared", "declared-once", "array", "do-variable"],
+)
+def test_a_local_variable_called_as_a_constant_of_another_model_is_local(
+    tmp_path: Path, panel: str
+) -> None:
+    """The main model's X and KEEP keep their values, 7 W into BOX:1 the second time."""
+    data = MAIN.replace("$CONTROL", "$REAL\nX = 7.0;\n$INTEGER\nKEEP = 7;\n$CONTROL")
+    data = f"{data}\n      CALL SOLVFM"
+    given = _block("VARIABLES1", "QI:BOX:1 = X * KEEP / 7")
+    result = run(_deck(tmp_path, panel=panel, main=given, data=data))
+    assert _temperatures(result) == pytest.approx((18.0, 12.0, 14.0))
+
+
+def test_a_node_shared_by_two_groups_is_named_as_in_the_deck(tmp_path: Path) -> None:
+    block = _block("VARIABLES1", "QI:BOX:1 = FLUXGL('SKIN', CURRENT, 'SKIN', CURRENT)")
+    with pytest.raises(OpsUnsupportedError, match="the groups share nodes panel:1"):
+        run(_deck(tmp_path, main=block))
+
+
+@pytest.mark.parametrize(
+    ("offset", "expected"),
+    [(1, (42.0, 28.0, 6.0)), (2, (40.0, 36.0, 6.0)), (3, (12.0, 8.0, 14.0))],
+)
+def test_a_node_offset_of_the_main_model_goes_on_into_the_submodels(
+    tmp_path: Path, offset: int, expected: tuple[float, float, float]
+) -> None:
+    """7 W on one of them; they count in the order of the models: the sink, PANEL's two, BOX's."""
+    result = run(_deck(tmp_path, main=_block("VARIABLES1", f"QI1({offset}) = 7.0D0")))
+    assert _temperatures(result) == pytest.approx(expected)
 
 
 def test_reports_name_the_nodes_of_a_submodel(tmp_path: Path) -> None:

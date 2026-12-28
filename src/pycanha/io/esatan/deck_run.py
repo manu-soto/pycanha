@@ -53,7 +53,7 @@ from .ops import (
 )
 from .ops.entities import CONTROL_CONSTANTS, CONTROL_DEFAULTS
 from .ops.ftypes import FType
-from .ops.preflight import changed_names, check
+from .ops.preflight import changed_names, check, reached_routines, solves_once
 from .ops.storage import FArray
 from .ops.subroutines import UserRoutine, define, parse_subroutines
 from .statement_translator import code_lines
@@ -205,7 +205,9 @@ def run(
         Those of ``entities`` also written as CSV files.
     iteration
         ``"direct"`` solves each time step to convergence; ``"esatan"``
-        iterates it node by node as ESATAN does, to the deck's ``RELXCA``.
+        iterates it node by node as ESATAN does, to the deck's ``RELXCA``.  A
+        deck with a heater whose power follows a temperature is always
+        iterated as ESATAN does.
     argument_mismatch
         What to do with a literal of another type than the routine it is
         passed to takes, such as ``20.0`` where it takes ``20.0D0``.
@@ -340,25 +342,39 @@ class _Program:
         """What the blocks change of which the data blocks' formulas keep the first value.
 
         The reader puts an INTEGER constant into the formula by its value, and
-        pycanha interpolates in its own copy of an array.
+        pycanha interpolates in its own copy of an array.  An initial
+        temperature it computes at once, ESATAN when the first solution starts.
         """
         text = " ".join(
             _STRING_RE.sub("", line).partition("#")[0]
-            for name in ("$LOCALS", "$NODES", "$CONDUCTORS")
+            for name in ("$LOCALS", "$CONDUCTORS")
             for line in reader.block_texts.get(name, "").splitlines()
         )
-        used = {name.upper() for name in _NAME_RE.findall(text)}
-        arrays = used & {name.upper() for name in (*reader.array_definitions, *reader.tables)}
+        used = {name.upper() for name in _NAME_RE.findall(text)} | reader.node_formula_names
+        arrays = {name.upper() for name in (*reader.array_definitions, *reader.tables)}
         folded = {name.upper() for name in reader.folded_constants}
+        kept = used & (arrays | folded)
+        blocks = list(chain(*self.blocks.values()))
+        once = solves_once(blocks, self.routines)
         found = []
-        for body, stmt, name in self.changed_names():
-            if name in arrays or name in folded:
+        for body, stmt, name in changed_names(blocks, reached_routines(blocks, self.routines)):
+            if name in kept:
                 message = (
                     f"{name} is changed by the operations blocks, and the formulas of the data "
                     "blocks that read it would keep the value of the deck"
                 )
-                error = OpsUnsupportedError("changed data of a formula", message)
-                found.append(self._problem(error.at(stmt.line, body.source), None))
+            elif name in reader.initial_temperature_names and not (
+                once and body.name == "$VARIABLES2"  # After the only start there is.
+            ):
+                message = (
+                    f"{name} is changed by the operations blocks, and the initial temperatures "
+                    "computed from it would keep the value of the deck; set the temperatures "
+                    "themselves in $INITIAL"
+                )
+            else:
+                continue
+            error = OpsUnsupportedError("changed data of a formula", message)
+            found.append(self._problem(error.at(stmt.line, body.source), None))
         return found
 
     def problems(self, interpreter: Interpreter, view: ThermalModelView) -> list[DeckProblem]:
@@ -458,7 +474,11 @@ def _make_ready(folder: Path, deck: Path, listing: Path, diagnostics: Diagnostic
     left = []
     for path in sorted(folder.iterdir()):
         if path == listing or own.fullmatch(path.name):
-            path.unlink()
+            try:
+                path.unlink()
+            except PermissionError as error:
+                msg = f"{path}, of an earlier run, cannot be replaced: is it open somewhere?"
+                raise PermissionError(msg) from error
         elif re.fullmatch(r"\.(csv|unf|tmd\d*)", path.suffix, re.IGNORECASE):
             left.append(path.name)
     if left:
@@ -498,7 +518,7 @@ def _controls(reader: ESATANReader) -> dict[str, Value]:
 def _array(array: DeckArray) -> FArray:
     """An array of ``$ARRAYS``; the elements the deck gives no value are undefined."""
     dims = array.dims if len(array.dims) > 1 else (array.length,)
-    found = FArray(array.name, _ARRAY_TYPES[array.type], [(1, dim) for dim in dims])
+    found = FArray(array.name, _ARRAY_TYPES[array.type], [(1, dim) for dim in dims], linear=True)
     for i, value in enumerate(array.values[: found.size]):
         found.store(i, value)
     return found

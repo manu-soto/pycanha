@@ -488,6 +488,9 @@ class ESATANReader:
         self._inactive_conductors: list[tuple[str, int | str, int | str, float | str]] = []
         # INTEGER constants folded into a node or conductor expression.
         self._folded_constants: set[str] = set()
+        # The names that node expressions read: initial temperatures and all others.
+        self._initial_temperature_names: set[str] = set()
+        self._node_formula_names: set[str] = set()
         # TABS of the model: a temperature is stored as the written one plus
         # TABS (pycanha works in kelvin). The file or the caller resets it.
         self._tabs: float = control.TABS
@@ -708,6 +711,20 @@ class ESATANReader:
         expressions here, as it does in ESATAN-TMS.
         """
         return frozenset(self._folded_constants)
+
+    @property
+    def initial_temperature_names(self) -> frozenset[str]:
+        """The constants and arrays, upper case, that an initial temperature is computed from.
+
+        That of a node which is not a boundary: it is computed once, as the
+        deck is read, with their values in the deck.
+        """
+        return frozenset(self._initial_temperature_names)
+
+    @property
+    def node_formula_names(self) -> frozenset[str]:
+        """The names, upper case, that the other expressions of the node definitions read."""
+        return frozenset(self._node_formula_names)
 
     @property
     def block_texts(self) -> dict[str, str]:
@@ -2745,6 +2762,9 @@ class ESATANReader:
                 "DECK_UNDEFINED_VALUE", f"{attr_name}{node_num} = U (undefined): left at default"
             )
             return None
+        initial = attr_name == "T" and not boundary
+        read = self._initial_temperature_names if initial else self._node_formula_names
+        read.update(name.upper() for name in fortran.names(clean))
         folded = self._fold_integers(f"{attr_name}{node_num}", clean)
         if folded != clean and (attr_name != "T" or boundary):
             # Still an expression for $INITIAL, which it wins over (folded

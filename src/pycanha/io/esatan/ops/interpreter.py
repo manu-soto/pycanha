@@ -149,13 +149,13 @@ def refused_in_submodel(
         if FType.CHARACTER not in used.params and Param.CNAME not in used.params:
             return None
         construct = "library routine on the nodes of a submodel"
-        what = f"{used.name} would work on the nodes of the whole model"
+        what = f"{used.name} would work on the whole model"
     elif isinstance(used, ir.Name):
         if _NODE_IDENTIFIER_RE.fullmatch(used.name) is None:
             return None
         construct, what = "node identifier in a submodel", f"{used.name} would be the main model's"
     elif used.name.upper() in ("GL", "GR"):
-        if all(isinstance(arg, ir.IntConst | ir.CharConst) for arg in used.args[:2]):
+        if all(isinstance(arg, ir.CharConst) for arg in used.args[:2]):  # As the reader writes it.
             return None
         construct = "conductor of a submodel by variables"
         what = f"{used.name}(...) would be between nodes of the main model"
@@ -193,6 +193,9 @@ class _Frame:
         self.declared: set[int] = set()
         #: Dummy arguments and a function's result: their declarations are allowed.
         self.bound: set[str] = set()
+        #: The names with only a type, or only a DIMENSION: the other may follow.
+        self.typed: set[str] = set()
+        self.dimensioned: set[str] = set()
 
 
 class _Converted(Ref):
@@ -538,7 +541,18 @@ class Interpreter:
                 if isinstance(result, Variable) and result.value is None and stmt.type:
                     frame.names[key] = Variable(key, _TYPES[stmt.type], item.length)
                 continue
-            if key in frame.names or key in frame.parameters:
+            earlier = frame.names.get(key)
+            if stmt.type is None and isinstance(earlier, Variable) and key in frame.typed:
+                bounds = [self._bound(dim, frame, stmt.line) for dim in item.dims]
+                frame.names[key] = FArray(key, earlier.ftype, bounds, length=earlier.length)
+                frame.typed.remove(key)
+                continue
+            if stmt.type is not None and isinstance(earlier, FArray) and key in frame.dimensioned:
+                length = item.length or stmt.length
+                frame.names[key] = FArray(key, _TYPES[stmt.type], earlier.bounds, length=length)
+                frame.dimensioned.remove(key)
+                continue
+            if earlier is not None or key in frame.parameters:
                 msg = f"{item.name} is declared twice"
                 raise OpsUnsupportedError("a name declared twice", msg)
             if self._is_model_name(item.name):
@@ -549,8 +563,11 @@ class Interpreter:
             if item.dims:
                 bounds = [self._bound(dim, frame, stmt.line) for dim in item.dims]
                 frame.names[key] = FArray(key, ftype, bounds, length=length)
+                if stmt.type is None:
+                    frame.dimensioned.add(key)
             else:
                 frame.names[key] = Variable(key, ftype, length)
+                frame.typed.add(key)
 
     def _is_model_name(self, name: str) -> bool:
         """True when the model holds ``name``; a form it refuses (``T99`` with no

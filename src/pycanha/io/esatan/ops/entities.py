@@ -419,6 +419,8 @@ class ThermalModelView:
         self.types = {name.upper(): ftype for name, ftype in (types or {}).items()}
         self._inactive = frozenset(self._key_of(node) for node in inactive)
         self._places: list[int] = []
+        #: The heaters defined with arrays, by name (:mod:`.heaters`).
+        self.heater_arrays: dict[str, Any] = {}
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
         for node, deck in (deck_temperatures or {}).items():
             key = self._key_of(node)
@@ -595,15 +597,14 @@ class ThermalModelView:
     def _offset_node(self, entity: str, name: str, base: int, args: Sequence[Value]) -> Ref:
         """``T10(5)``: the entity of the node ``args[0]`` places after node ``base``.
 
-        Among the nodes of the main model, the inactive ones included, as ESATAN
-        counts them.
+        Among all the nodes, as ESATAN counts them: the inactive ones too, and
+        those of the submodels after the main model's.
         """
         position = internal_number(self._places, base) - 1
         if position < 0:
             raise OpsRuntimeError(f"node {base} does not exist", code="OPS_UNKNOWN_NODE")
         target = position + int(args[0])
-        in_model = 0 <= target < len(self._places)
-        if not in_model or node_keys.submodel(self._places[target]) != node_keys.ROOT:
+        if not 0 <= target < len(self._places):
             msg = f"{name}({args[0]}) is past the model's node numbers"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")
         return self._node_entity(entity, self._places[target])

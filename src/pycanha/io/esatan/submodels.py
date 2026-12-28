@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
 
 from .errors import EsatanParseError
-from .preprocessor import is_fortran_comment_line, strip_data_comments
+from .preprocessor import comment_start, is_fortran_comment_line, strip_data_comments
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -160,6 +160,8 @@ _BLOCK_NAMES: Final[frozenset[str]] = frozenset({"VARIABLES1", "VARIABLES2", "IN
 # submodel's place in Flattened.submodels, from 1; 0 for the main model.
 _PART_MARK = "C ---- operations of model {} ----"
 _PART_RE = re.compile(r"^C ---- operations of model (\d+) ----$", re.MULTILINE)
+# How long a line of a block gets by joining it with the next; its reader takes 255 columns.
+_MAX_COLUMNS = 200
 _ROUTINE_RE = re.compile(
     r"^[ \t]*(?:(?:INTEGER|REAL|DOUBLE[ \t]*PRECISION|LOGICAL|CHARACTER(?:[ \t]*\*[ \t]*\d+)?)"
     rf"[ \t]+)?(?:SUBROUTINE|FUNCTION)[ \t]+({_NAME})",
@@ -513,6 +515,57 @@ def _matching_parenthesis(text: str, open_at: int) -> int:
     return -1
 
 
+def _whole_references(lines: list[str]) -> list[str]:
+    """The lines of an operations block, no reference going on from one to the next.
+
+    A conductor reference or a concatenated name that a continuation line ends
+    is brought whole to the line it starts in; the continuation line stays, with
+    what is left of it, so that no line changes its number.
+    """
+    lines = list(lines)
+    for i, line in enumerate(lines):
+        if is_fortran_comment_line(line):
+            continue
+        joined = line
+        for j in range(i + 1, len(lines)):
+            head, body = _continuation(lines[j])
+            code = _without_comment(joined).rstrip()
+            if body is None or not (_opens_conductor(code) or _splits_name(code, body)):
+                break
+            if len(code) + len(body) > _MAX_COLUMNS:
+                break
+            joined = f"{code} {body.strip()}"
+            lines[j] = head
+        lines[i] = joined
+    return lines
+
+
+def _continuation(line: str) -> tuple[str, str | None]:
+    """A continuation line's first six columns and its statement text; ``None`` if it is none."""
+    line = line.replace("\t", " " * 8)
+    if is_fortran_comment_line(line) or line[:5].strip() or line[5:6] in ("", " ", "0", "#"):
+        return line, None
+    return line[:6], _without_comment(line[6:])
+
+
+def _without_comment(code: str) -> str:
+    """``code`` without its ``#`` comment."""
+    at = comment_start(code)
+    return code if at == -1 else code[:at]
+
+
+def _opens_conductor(code: str) -> bool:
+    """Whether ``code`` ends inside the parentheses of a conductor reference."""
+    return any(
+        match.group("cond") is not None and _matching_parenthesis(code, match.end() - 1) < 0
+        for match in _SCAN_RE.finditer(code)
+    )
+
+
+def _splits_name(code: str, more: str) -> bool:
+    return code.endswith(":") or more.lstrip().startswith(":")
+
+
 # ------------------------------------------------------------------ the join
 
 
@@ -837,7 +890,7 @@ class _Joiner:
         """``text`` of ``scope`` with its references written for the joined model."""
         if not operations:
             return self._rewrite_code(scope, text)
-        lines = text.split("\n")
+        lines = _whole_references(text.split("\n"))
         return "\n".join(
             line
             if is_fortran_comment_line(line)
@@ -868,7 +921,9 @@ class _Joiner:
             elif match.group("entity") is not None:
                 out.append(self._entity(scope, match))
             else:
-                out.append(self._name(scope, match.group("name")))
+                subscripted = text[position:].lstrip().startswith("(")
+                local = operations and not subscripted
+                out.append(self._name(scope, match.group("name"), local=local))
 
     def _conductor_reference(
         self, scope: _Model, text: str, match: re.Match[str], operations: bool
@@ -946,14 +1001,22 @@ class _Joiner:
             return f"{match.group('ename')}{self.offsets[scope] + int(match.group('number'))}"
         return f"{match.group('ename')}{self.offsets[ref.model] + ref.number}"
 
-    def _name(self, scope: _Model, name: str) -> str:
+    def _name(self, scope: _Model, name: str, *, local: bool = False) -> str:
+        """A name of ``scope`` for the joined model.
+
+        ``local``: as a variable of an operations block, which ``scope`` need
+        not define.  One called as something of another model gets a name of
+        its own, with the same first letter, for that gives it its type.
+        """
         if scope is self.main:
             return name
         upper = name.upper()
         if upper in scope.defined or upper in scope.routines:
             return self.mangled[scope, upper]
-        if upper in scope.declared or upper in _RESERVED or upper not in self.foreign:
+        if upper in _RESERVED or upper not in self.foreign:
             return name
+        if local or upper in scope.declared:
+            return _SEPARATOR.join((name, *scope.path))
         self.error(
             "DECK_SUBMODEL_NAME",
             f"submodel {scope.label}: {name} is not defined there (a submodel sees only its own "

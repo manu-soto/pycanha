@@ -88,6 +88,11 @@ def has_names(expr: str) -> bool:
     return _NAME_RE.search(_LITERAL_RE.sub("0", expr)) is not None
 
 
+def names(expr: str) -> list[str]:
+    """The names ``expr`` reads, those of functions and arrays too."""
+    return [match.group(0) for match in _NAME_RE.finditer(_LITERAL_RE.sub("0", expr))]
+
+
 def evaluate(
     expr: str,
     names: Callable[[str], Value] | None = None,

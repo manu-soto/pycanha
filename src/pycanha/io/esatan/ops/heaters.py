@@ -28,6 +28,8 @@ node, and a model view without native heaters (an older pycanha-core).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -41,12 +43,13 @@ from .model import NodeTable
 from .storage import FArray, Ref
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
+    from .ftypes import Value
     from .library import CallContext
     from .storage import CName
 
-__all__ = ["ROUTINES", "TABLE_PREFIX"]
+__all__ = ["ROUTINES", "TABLE_PREFIX", "power_follows_temperature", "read_arrays_again"]
 
 TABLE_PREFIX = "HEATER_TABLE_"
 
@@ -133,14 +136,16 @@ def _load_table(
     *,
     stepwise: bool,
     x_offset: float,
+    again: bool = False,
 ) -> str:
     if not isinstance(arg, FArray) or len(arg.bounds) != 2 or arg.shape[0] != 2:
         msg = f"{context.name}: the load dependence needs a (2, n) real array"
         raise OpsRuntimeError(msg, code="OPS_HEATER")
     values = np.asarray([float(v) for v in arg.defined_values()], dtype=np.float64)
+    x, loads = values[0::2] + x_offset, np.ascontiguousarray(values[1::2])
     table = pcc.tmm.LookupTable1D(
-        values[0::2] + x_offset,
-        np.ascontiguousarray(values[1::2]),
+        x,
+        loads,
         pcc.tmm.InterpolationMethod.NEAREST_LOWER
         if stepwise
         else pcc.tmm.InterpolationMethod.LINEAR,
@@ -149,6 +154,10 @@ def _load_table(
     parameters = view.tmm.parameters
     table_name = _table_name(name)
     try:
+        if again:  # Its values: a solver at work lets no table go.
+            parameters.set_table_x(table_name, x)
+            parameters.set_table_values(table_name, loads)
+            return table_name
         if parameters.has_table(table_name):
             parameters.remove_table(table_name)
         parameters.add_table(table_name, table)
@@ -156,6 +165,57 @@ def _load_table(
         msg = f"{context.name}: the load table of heater {name!r} cannot be written: {exc}"
         raise OpsRuntimeError(msg, code="OPS_HEATER") from exc
     return table_name
+
+
+@dataclass
+class _Arrays:
+    """The arrays a heater was defined with, their values then, and how to define it again."""
+
+    arrays: tuple[FArray, ...]
+    define: Callable[..., None]
+    values: list[list[Value | None]] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.keep()
+
+    def keep(self) -> None:
+        self.values = [list(array.values) for array in self.arrays]
+
+    def changed(self) -> bool:
+        pairs = zip(self.arrays, self.values, strict=True)
+        return any(array.values != values for array, values in pairs)
+
+
+def read_arrays_again(view: Any) -> None:
+    """Define again the heaters of which a block changed the load or the factors array.
+
+    ESATAN's heaters read their arrays at every evaluation, and keep the
+    scalar arguments of the call; pycanha's keep both.  The state and the
+    totals of a heater stay.
+    """
+    for heater in getattr(view, "heater_arrays", {}).values():
+        if heater.changed():
+            heater.define(again=True)
+            heater.keep()
+
+
+def power_follows_temperature(tmm: Any) -> bool:
+    """Whether the power of some heater of the model is a function of a temperature.
+
+    That of an on/off heater with a load that does not depend on its node's is not.
+    """
+    heaters = getattr(tmm, "heaters", None)
+    if heaters is None:
+        return False
+    for name in heaters.names:
+        heater = heaters.thermostat(name)
+        if (
+            heater is None  # PID
+            or heater.transient_mode == pcc.tmm.TransientMode.PROPORTIONAL
+            or heater.power_dependence == pcc.tmm.PowerDependence.LOAD_TEMPERATURE
+        ):
+            return True
+    return False
 
 
 def _define(context: CallContext, args: Sequence[Ref | FArray | CName], load: str) -> None:
@@ -169,9 +229,7 @@ def _define(context: CallContext, args: Sequence[Ref | FArray | CName], load: st
         pcc.tmm.MeasureMethod, _flag(context, "MEASURE_METHOD", _int(args[4]), _MEASURE)
     )
     nodes.loads = _nodes(context, view, _text(args[5]), "heat-load")
-    nodes.factors = _factors(context, args[6], len(nodes.loads))
     nodes.load = getattr(pcc.tmm.HeaterLoad, load)
-    heater.nodes = nodes
     heater.on_temperature = _float(args[2]) + offset
     heater.off_temperature = _float(args[3]) + offset
     depend = _int(args[7])
@@ -180,16 +238,13 @@ def _define(context: CallContext, args: Sequence[Ref | FArray | CName], load: st
             "heater load of time and temperature",
             f"{context.name}: HL_DEPEND {depend}, a table of time and temperature, is not read",
         )
+    table: Callable[..., str] | None = None
     if depend != 0:
         kind, stepwise, cyclic = _flag(context, "HL_DEPEND", depend, _DEPENDENCE)
         heater.power_dependence = getattr(pcc.tmm.PowerDependence, kind)
-        heater.power_table = _load_table(
-            context,
-            view,
-            name,
-            args[9],
-            stepwise=stepwise,
-            x_offset=offset if kind == "LOAD_TEMPERATURE" else 0.0,
+        x_offset = offset if kind == "LOAD_TEMPERATURE" else 0.0
+        table = partial(
+            _load_table, context, view, name, args[9], stepwise=stepwise, x_offset=x_offset
         )
         if cyclic:
             period = _float(args[10])
@@ -209,10 +264,22 @@ def _define(context: CallContext, args: Sequence[Ref | FArray | CName], load: st
     heater.steady_fraction = _float(args[15])
     heater.steady_damping = _float(args[16])
     heater.steady_set_point = _float(args[17]) + offset
-    try:
-        view.tmm.heaters.define(name, heater)
-    except ValueError as exc:
-        raise OpsRuntimeError(f"{context.name}: {exc}", code="OPS_HEATER") from exc
+
+    def define(*, again: bool = False) -> None:
+        """Give the heater what its arrays hold now, and give it to the model."""
+        nodes.factors = _factors(context, args[6], len(nodes.loads))
+        heater.nodes = nodes
+        if table is not None:
+            heater.power_table = table(again=again)
+        try:
+            view.tmm.heaters.define(name, heater)
+        except ValueError as exc:
+            raise OpsRuntimeError(f"{context.name}: {exc}", code="OPS_HEATER") from exc
+
+    define()
+    read = (args[6], args[9] if table is not None else None)
+    arrays = tuple(arg for arg in read if isinstance(arg, FArray))
+    view.heater_arrays[name] = _Arrays(arrays, define)
 
 
 def _heater_define(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:

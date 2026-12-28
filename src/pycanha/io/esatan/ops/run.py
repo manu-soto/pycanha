@@ -79,7 +79,12 @@ The model's native heaters (``HEATER_DEFINE``, :mod:`.heaters`) are evaluated
 by the solver in its own calls, in a step those before its first two
 iterations (every one with ``METHOD = 2``); before the ``$VARIABLES1`` calls the run makes
 itself (the first of a solution, the last of a steady state) the run evaluates
-them, as ESATAN does at the top of every ``$VARIABLES1``.
+them, as ESATAN does at the top of every ``$VARIABLES1``.  The power a heater
+keeps after the second iteration is the same for both solves only if it does
+not depend on temperature; a model with a proportional or a PID heater, or one
+whose load follows its node's temperature, is therefore iterated as ESATAN
+does whatever ``iteration`` says (``OPS_HEATER_ITERATION``).  A heater reads
+its arrays again when a block has changed them.
 """
 
 from __future__ import annotations
@@ -92,6 +97,7 @@ import pycanha_core as pcc
 from . import ir
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .forward import ForwardStep
+from .heaters import power_follows_temperature, read_arrays_again
 from .interpreter import Interpreter
 from .library import Library, Routine
 from .routines import default_library
@@ -127,8 +133,8 @@ _ITERATIONS = frozenset({"esatan", "direct"})
 #: SLCRNC's time-step controls and the value that leaves a fixed step alone.
 _STEP_CONTROLS = {"ARITH": 0.0, "DTPMAX": 1.0e10, "DTROCA": 1.0e10}
 #: The control constants :func:`time_step` needs, and those it reads.
-_TIMES_NEEDED = ("TIMEND", "DTIMEI", "OUTINT")
-TIME_CONTROLS = frozenset({*_TIMES_NEEDED, "TIMEO", "DTMIN", "DTMAX"})
+_TIMES_NEEDED = ("TIMEND", "DTIMEI")
+TIME_CONTROLS = frozenset({*_TIMES_NEEDED, "OUTINT", "TIMEO", "DTMIN", "DTMAX"})
 #: Relative tolerance of the time step dividing the output interval and the run.
 _STEP_TOLERANCE = 1e-9
 #: The counters and times ESATAN starts at 0.
@@ -151,13 +157,16 @@ def refused_control(name: str, value: Value) -> OpsUnsupportedError | None:
 
 
 def time_step(control: Mapping[str, Value]) -> tuple[float, float, float, float]:
-    """SLCRNC's start, end, step and output interval; an error when it cannot run with them."""
+    """SLCRNC's start, end, step and output interval; an error when it cannot run with them.
+
+    Without ``OUTINT`` the outputs are those of the start and the end.
+    """
     for name in _TIMES_NEEDED:
         if control.get(name) is None:
             msg = f"SLCRNC needs the control constant {name}"
             raise OpsRuntimeError(msg, code="OPS_CONTROL")
     start, end = float(control.get("TIMEO", 0.0)), float(control["TIMEND"])
-    step, interval = float(control["DTIMEI"]), float(control["OUTINT"])
+    step, interval = float(control["DTIMEI"]), float(control.get("OUTINT", end - start))
     if step <= 0.0 or interval <= 0.0 or end - start <= 0.0:
         msg = f"SLCRNC from {start} to {end}, DTIMEI {step}, OUTINT {interval}"
         raise OpsRuntimeError(msg, code="OPS_CONTROL")
@@ -270,6 +279,7 @@ class OpsRun:
         for block in self.blocks.get(name, ()):
             self._set("OPBLOK", name.lstrip("$")[:10])
             self.interpreter.run(block)
+        read_arrays_again(self.view)
 
     def _solvfm(self, context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
         del context, args
@@ -279,6 +289,7 @@ class OpsRun:
         self._set("SOLVER", "SSTH")
         self._set("MODULE", "SOLVFM")
         self._set("LOOPCT", 0)
+        self._data_blocks_now()
         self._heaters_now(steady=True, start=True)
         self._block("$VARIABLES1")
         callbacks = self.model.callbacks
@@ -312,6 +323,15 @@ class OpsRun:
         self._outputs()
         self._set("SOLVER", " ")
 
+    def _data_blocks_now(self) -> None:
+        """Evaluate the data blocks' expressions, which ``$INITIAL`` may have given other constants.
+
+        The solver does it from its first call on, after the first
+        ``$VARIABLES1`` and the outputs at the start.
+        """
+        if self.interpreter.genmor is not None:
+            self.interpreter.genmor()
+
     def _heaters_now(self, *, steady: bool, start: bool) -> None:
         """Evaluate the model's native heaters before a ``$VARIABLES1`` run outside the solver.
 
@@ -324,6 +344,7 @@ class OpsRun:
         heaters = getattr(tmm, "heaters", None)
         if heaters is None or len(heaters) == 0:
             return
+        read_arrays_again(self.view)
         tmm.time = float(self.view.control.get("TIMEM", tmm.time))
         if start:
             heaters.begin_solve(tmm, steady)
@@ -359,7 +380,16 @@ class OpsRun:
         self._check_stefan("SLCRNC")
         solver = _transient_solver(self.model)
         self._iteration_settings(solver)
-        self._point_iteration = _choose_iteration(solver, esatan=self.iteration == "esatan")
+        follows = power_follows_temperature(self.view.tmm)
+        self._point_iteration = _choose_iteration(
+            solver, esatan=follows or self.iteration == "esatan"
+        )
+        if self._point_iteration and self.iteration != "esatan":
+            self.interpreter.diagnostics.info(
+                "OPS_HEATER_ITERATION",
+                "SLCRNC iterates its steps as ESATAN-TMS does: the power of a heater of the model "
+                "follows a temperature, and is that of the second iteration",
+            )
         self._damping(solver)
         _schedule_formulas(
             solver, every_iteration=grid.every_iteration or not self._point_iteration
@@ -372,6 +402,7 @@ class OpsRun:
         self._set("TIMEO", start)
         self._set("TIMEN", first_end)
         self._set("TIMEM", start)
+        self._data_blocks_now()
         self._heaters_now(steady=False, start=True)
         self._block("$VARIABLES1")
         self._set("TIMEN", start)
