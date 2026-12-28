@@ -33,10 +33,12 @@ def test_expression_formula_apply_updates_entity(
     assert formula.expression == "k + offset"
     assert formula.parameter_dependencies == ["k", "offset"]
 
-    formula.apply_formula()
+    assert formula.get_value() == pytest.approx(27.0)
+
+    tmm_model.formulas.add_formula(formula)
+    tmm_model.formulas.apply_formulas()
 
     assert tmm_model.nodes.get_qi(1) == pytest.approx(27.0)
-    assert formula.get_value() == pytest.approx(27.0)
 
 
 def test_expression_formula_derivatives(
@@ -47,7 +49,6 @@ def test_expression_formula_derivatives(
     entity = tmm_model.entities.conductive_coupling(1, 2)
     formula = pc.parameters.ExpressionFormula(entity, tmm_model.parameters, "k * offset")
 
-    formula.compile_formula()
     formula.calculate_derivatives()
 
     assert formula.get_derivative_values() == pytest.approx([2.0, 25.0])

@@ -22,8 +22,6 @@ if TYPE_CHECKING:
         NodeAttribute,
         SparseTimeSeries,
         StructureVersions,
-        TemperatureVariable,
-        TimeVariable,
         read_tmd_transient,
     )
 
@@ -64,11 +62,9 @@ __all__ = [
     "RadiativeCouplings",
     "SparseTimeSeries",
     "StructureVersions",
-    "TemperatureVariable",
     "ThermalData",
     "ThermalMathematicalModel",
     "ThermalNetwork",
-    "TimeVariable",
     "read_tmd_transient",
 ]
 
@@ -95,8 +91,6 @@ _CORE_TMM_EXPORTS = frozenset(
         "NodeAttribute",
         "SparseTimeSeries",
         "StructureVersions",
-        "TemperatureVariable",
-        "TimeVariable",
         "read_tmd_transient",
     }
 )

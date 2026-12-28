@@ -64,11 +64,27 @@ def test_the_builder_is_also_a_free_function() -> None:
     assert report.nodes_created == 8
 
 
-def test_a_tmm_that_already_holds_nodes_is_refused() -> None:
-    """There is no merge semantics, so a second build has to say so."""
-    model, _ = built(plate())
-    with pytest.raises(ValueError, match=r"(?i)node|coupling"):
-        model.build_tmm_from_gmm()
+def test_a_second_build_keeps_what_the_user_set() -> None:
+    """A rebuild writes the generated values again and leaves the user's."""
+    model, first = built(plate())
+    nodes = model.tmm.nodes
+    number = nodes.get_node_num_from_idx(0)
+    other = nodes.get_node_num_from_idx(1)
+    assert number is not None
+    assert other is not None
+    generated = nodes.get_C(other)
+    nodes.set_C(number, 123.0)
+    item = model.gmm.get_item("P")
+    item.thermal_mesh.side1_thick = item.thermal_mesh.side2_thick = 0.004
+
+    report = model.build_tmm_from_gmm()
+
+    assert report.nodes_created == first.nodes_created
+    assert report.existing.merged
+    assert report.existing.in_place
+    assert nodes.num_nodes == first.nodes_created
+    assert nodes.get_C(number) == 123.0
+    assert nodes.get_C(other) == pytest.approx(2.0 * generated)
 
 
 # -- either physics makes a node; only conduction makes a conductor ---------
@@ -131,12 +147,9 @@ def test_a_report_becomes_diagnostics_in_the_shared_vocabulary() -> None:
 def test_every_diagnostic_code_has_a_severity() -> None:
     """A code the core adds must be classified rather than silently defaulted."""
     unclassified = [
-        name
-        for name in dir(pcc.conduction.DiagnosticCode)
-        if not name.startswith("_")
-        # The enum type carries its members plus the machinery every enum has.
-        and isinstance(getattr(pcc.conduction.DiagnosticCode, name), pcc.conduction.DiagnosticCode)
-        and name not in pc.conduction._SEVERITIES
+        code.name
+        for code in pcc.conduction.DiagnosticCode
+        if pcc.conduction.diagnostic_code_name(code) not in pc.conduction._SEVERITIES
     ]
     assert not unclassified, f"conduction codes with no severity: {unclassified}"
 
