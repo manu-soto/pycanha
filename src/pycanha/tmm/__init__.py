@@ -225,14 +225,6 @@ _CORE_TMM_EXPORTS = frozenset(
 )
 
 
-# Types of pycanha-core 0.24 and what replaces them.
-_REMOVED = {
-    "TimeVariable": "a table of the parameters evaluated at time, parameters.table(name)",
-    "TemperatureVariable": "a table of the parameters, parameters.table(name)",
-    "node_key": "node_key_make(number, submodel)",
-}
-
-
 def __getattr__(name: str) -> Any:
     # Resolve public symbols lazily so package-level re-exports do not trigger
     # circular imports during initialization of the tmm and parameters modules.
@@ -256,9 +248,6 @@ def __getattr__(name: str) -> Any:
         globals()[name] = value
         return value
 
-    if name in _REMOVED:
-        msg = f"{name} was removed with pycanha-core 0.25: use {_REMOVED[name]}"
-        raise AttributeError(msg)
     if name not in module_exports:
         msg = f"module {__name__!r} has no attribute {name!r}"
         raise AttributeError(msg)

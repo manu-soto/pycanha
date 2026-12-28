@@ -74,6 +74,8 @@ def test_a_second_build_keeps_what_the_user_set() -> None:
     assert other is not None
     generated = nodes.get_C(other)
     nodes.set_C(number, 123.0)
+    item = model.gmm.get_item("P")
+    item.thermal_mesh.side1_thick = item.thermal_mesh.side2_thick = 0.004
 
     report = model.build_tmm_from_gmm()
 
@@ -82,7 +84,7 @@ def test_a_second_build_keeps_what_the_user_set() -> None:
     assert report.existing.in_place
     assert nodes.num_nodes == first.nodes_created
     assert nodes.get_C(number) == 123.0
-    assert nodes.get_C(other) == generated
+    assert nodes.get_C(other) == pytest.approx(2.0 * generated)
 
 
 # -- either physics makes a node; only conduction makes a conductor ---------

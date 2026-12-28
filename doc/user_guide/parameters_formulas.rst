@@ -24,7 +24,8 @@ Concepts
 
 A solver applies the formulas before every linear solve, so a solve always
 uses the current parameters. Call ``tmm.formulas.apply_formulas()`` to see the
-effect of a parameter change on the model without solving.
+effect of a parameter change on the model without solving, and set
+``tmm.formulas.active`` to ``False`` to solve without them.
 
 Formulas run in the order they were added, so one may read what an earlier
 one wrote. ``move_formula`` and ``move_formula_to_end`` change the order.
@@ -82,83 +83,47 @@ Sweeping a parameter
 
    solver.deinitialize()
 
-Fixed values and Python functions
----------------------------------
+Fixed values
+------------
 
-A number instead of an expression holds an entity at a constant. A Python
-function with no arguments that returns a float is called every time the
-formulas are applied, at its position among them:
+A formula may be a number. It holds the entity at that value:
 
 .. code-block:: python
 
    tmm.formulas.add_formula("QI1", 42.0)
-   tmm.formulas.add_callable_formula("QI2", lambda: heater_power())
-   tmm.formulas.apply_formulas()
 
-A formula keeps its target: remove it with ``remove_formula("QI1")`` before
-adding another one there.
+Values that change with time or temperature
+-------------------------------------------
 
-A general formula is a Python function that receives the model and returns the
-value of the entity, also during a solve:
+A table of the parameters gives a value against another one.
+``add_time_variable`` adds a table evaluated at the model time, which formulas
+read by its name, and ``add_temperature_variable`` one that formulas call at a
+temperature:
+
+.. code-block:: python
+
+   tmm.add_time_variable("load", [0.0, 600.0, 1200.0], [0.0, 5.0, 0.0])
+   tmm.formulas.add_formula("QI1", "2 * load")
+
+   tmm.add_temperature_variable("kappa", [200.0, 300.0], [150.0, 170.0])
+   tmm.formulas.add_formula("GL(1,2)", "0.01 * kappa((T1 + T2) / 2)")
+
+``tmm.parameters`` holds the tables: ``table(name)`` returns a copy of one,
+``set_table_values`` overwrites its values and ``remove_table`` removes it.
+
+Formulas in Python
+------------------
+
+``add_general_formula`` adds a formula written as a Python function. It receives
+the model and returns the value of the entity, also during a solve:
 
 .. code-block:: python
 
    def heater(tm):
        return 10.0 if tm.tmm.nodes.get_T(1) < 273.15 else 0.0
 
-   tmm.formulas.add_general_formula("QI3", update=heater, name="heater")
+   tmm.formulas.add_general_formula("QI1", update=heater, name="heater")
 
-It runs after every other formula, as in pycanha 0.24, so it reads their values
-of the same apply; with ``last=False`` it runs at its place in the insertion
-order instead, and ``move_formula`` places it anywhere. Prefer an expression
-where one is enough: a Python function is slower and has no derivatives.
-
-Formulas added from C++ (a reader of the core) are not seen by the collection:
-``tmm.formulas.keep_general_formulas_last()`` puts the general formulas back
-at the end. The same holds for formulas added to a model whose collection is
-not pycanha's.
-
-Tables
-------
-
-A table of the parameters is called from formulas as ``name(argument)``, for
-instance a conductivity against temperature. A table evaluated at ``time`` is
-also looked up at every callback and published as a parameter of its name:
-
-.. code-block:: python
-
-   import numpy as np
-   from pycanha.tmm import LookupTable1D
-
-   tmm.parameters.add_table(
-       "k_al", LookupTable1D(np.array([200.0, 300.0]), np.array([160.0, 170.0]))
-   )
-   tmm.formulas.add_formula("GL(1,2)", "0.01 * k_al((T1 + T2) / 2)")
-
-   tmm.add_time_variable("heater", [0.0, 600.0], [0.0, 25.0])  # table at time
-   tmm.formulas.add_formula("QI1", "heater")
-
-The ``time`` parameter follows ``tmm.time`` in the solver callbacks. Outside a
-solve, ``tmm.callback_solver_loop()`` after setting ``tmm.time`` publishes the
-tables at that time and applies the formulas.
-
-``tmm.parameters`` holds the tables: ``table(name)`` returns a copy of one,
-``set_table_values`` overwrites its values and ``remove_table`` removes it.
-
-Changes with pycanha-core 0.25
-------------------------------
-
-- ``ParameterFormula`` and ``ValueFormula`` are gone: write
-  ``add_formula(target, "name")`` or ``add_formula(target, value)``.
-  ``add_parameter_formula``, ``add_value_formula``, ``add_expression_formula``,
-  ``create_parameter_formula`` and ``apply_compiled_formulas`` still work and
-  warn.
-- Time and temperature variables are tables of the parameters.
-  ``has_/get_/remove_time_variable`` and the temperature ones still work and
-  warn; ``parameters.has_table``, ``table`` and ``remove_table`` replace them.
-- ``callbacks_active = False`` no longer stops the formulas:
-  ``formulas.active = False`` does.
-- The solvers relax their iterations by default (``relaxation_mode =
-  ADAPTIVE``); ``relaxation_mode = RelaxationMode.FIXED`` with ``relaxation =
-  1.0`` gives pycanha-core 0.24's iterations. The list of every change is in
-  the documentation of pycanha-core, "Moving from 0.24 to 0.25".
+It runs at its place in the order of the formulas, like the rest. Prefer an
+expression where one is enough: a Python function is slower and has no
+derivatives.

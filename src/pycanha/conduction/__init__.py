@@ -27,10 +27,10 @@ interfaces (:func:`model_parts`) and tables against temperature -- joins the
 network in the same build.  The node area ``a`` is the triangulated one and is
 not set by the build: call :func:`assign_node_areas` when it is needed.
 
-Thermal data are left untouched, and so are the radiative couplings but for the
-radiative conductors of ``ThroughThickness.EFFECTIVE``; the build refuses to run
-on a tmm that already holds nodes or conductive couplings -- there is no merge
-semantics.
+Parameters and thermal data are left untouched, and so are the radiative couplings
+but for the radiative conductors of ``ThroughThickness.EFFECTIVE``.  On a tmm that
+already holds nodes or conductive couplings the build keeps the values that the user
+or a file set.
 
 The builder types are re-exported verbatim (the bindings are a 1:1, policy-free
 exposure of the C++ core).  :func:`diagnostics` and :func:`summary` are added on
