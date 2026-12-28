@@ -22,7 +22,20 @@ import numpy as np
 if TYPE_CHECKING:
     import numpy.typing as npt
 
-__all__ = ["Revolved", "axis_of", "full_turn", "rim_of", "rim_point", "unit_rim"]
+__all__ = [
+    "HALF_SPACE_SIZE",
+    "Revolved",
+    "axis_of",
+    "full_turn",
+    "half_space_placement",
+    "rim_of",
+    "rim_point",
+    "unit_rim",
+]
+
+#: Edge of the cube that stands for a half-space when one cuts (m).  It only has
+#: to reach past every model these formats describe.
+HALF_SPACE_SIZE: Final = 1.0e3
 
 #: How near a sweep has to be to a whole turn to count as one, in radians.
 _FULL_TURN_TOL: Final = 1e-9
@@ -100,3 +113,21 @@ def full_turn(primitive: Revolved) -> bool:
     return abs(float(primitive.end_angle) - float(primitive.start_angle) - 2.0 * np.pi) < (
         _FULL_TURN_TOL
     )
+
+
+def half_space_placement(
+    point: npt.NDArray[np.float64], removed: npt.NDArray[np.float64]
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Centre and rotation of the cube that fills the half-space cut away.
+
+    The half-space is bounded by the plane through *point* and lies on the side
+    *removed* points to.  A cube of edge :data:`HALF_SPACE_SIZE` centred on the
+    origin, rotated so that its third axis is *removed* and moved to the
+    returned centre, has one face in that plane and fills that side.
+    """
+    z = removed / float(np.linalg.norm(removed))
+    helper = np.array([1.0, 0.0, 0.0]) if abs(z[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    x = np.cross(helper, z)
+    x /= float(np.linalg.norm(x))
+    rotation = np.column_stack([x, np.cross(z, x), z])
+    return point + z * (0.5 * HALF_SPACE_SIZE), rotation

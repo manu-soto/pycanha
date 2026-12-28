@@ -27,7 +27,7 @@ A two-node model, built and solved.
    # Conductive coupling of 0.5 W/K between them
    tmm.conductive_couplings.add_coupling(1, 2, 0.5)
 
-   solver = tm.solvers.sslu
+   solver = tm.solvers.steady.steady_state
    solver.initialize()
    solver.solve()
 
@@ -38,12 +38,19 @@ The result is :math:`T_1 = T_2 + q_i / K_{L_{12}} = 300 + 10 / 0.5 = 320` K.
 Solvers
 -------
 
-* :class:`~pycanha.solvers.SSLU`, steady state by LU decomposition
-* :class:`~pycanha.solvers.TSCNRLDS`, transient Crank-Nicolson with radiative
-  linearization
+A model owns one solver of each type:
 
-Both follow the same ``initialize()``, ``solve()``, ``deinitialize()``
-lifecycle.
+* ``tm.solvers.steady.steady_state``, a
+  :class:`~pycanha.solvers.steady.SteadyState`
+* ``tm.solvers.transient.crank_nicolson``, a
+  :class:`~pycanha.solvers.transient.CrankNicolson`: Crank-Nicolson with
+  radiative linearisation
+* ``tm.solvers.sensitivity.jacobian_propagation``, a
+  :class:`~pycanha.solvers.sensitivity.JacobianPropagation`: the transient and
+  the derivatives of the temperatures with respect to the parameters
+
+All three follow the same ``initialize()``, ``solve()``, ``deinitialize()``
+lifecycle and take the same settings where they apply.
 
 Where to go next
 ----------------

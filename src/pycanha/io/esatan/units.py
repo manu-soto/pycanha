@@ -75,8 +75,10 @@ def convert_designators(
     text: str,
     errors: list[str] | None = None,
     temperature_axes: dict[str, tuple[bool, bool]] | None = None,
+    *,
+    shift: float = 0.0,
 ) -> str:
-    """Replace every designated literal of a data block by its value in degC.
+    """Replace every designated literal of a data block by its value in degC plus ``shift``.
 
     ``72.5[K]`` becomes ``(-200.65)``; an array defined with ``[x, y]``
     designators gets its x and y values converted and the designators
@@ -93,15 +95,15 @@ def convert_designators(
         bare = match.group("bare")
         try:
             if bare is not None:
-                return _celsius_text(to_celsius(_number(bare), match.group("bare_unit")))
+                return _operand(to_celsius(_number(bare), match.group("bare_unit")) + shift)
             value = _number(match.group("num"))
             if match.group("sign") == "-":
                 value = -value
-            converted = to_celsius(value, match.group("unit"))
+            converted = to_celsius(value, match.group("unit")) + shift
         except ValueError as exc:
             problems.append(f"{match.group(0).strip()}: {exc}")
             return match.group(0)
-        return match.group("lead") + match.group("space") + _celsius_text(converted)
+        return match.group("lead") + match.group("space") + _operand(converted)
 
     def array(match: re.Match[str]) -> str:
         units = (match.group("x").upper(), match.group("y").upper())
@@ -120,7 +122,9 @@ def convert_designators(
             values.extend([repeat.group(2)] * int(repeat.group(1)) if repeat else [token])
         try:
             converted = [
-                token if units[i % 2] == "." else repr(to_celsius(_number(token), units[i % 2]))
+                token
+                if units[i % 2] == "."
+                else repr(to_celsius(_number(token), units[i % 2]) + shift)
                 for i, token in enumerate(values)
             ]
         except ValueError as exc:
@@ -139,6 +143,6 @@ def _number(text: str) -> float:
     return float(re.sub(r"[Dd]", "e", text))
 
 
-def _celsius_text(value: float) -> str:
+def _operand(value: float) -> str:
     # In parentheses: a negative value must stay one operand (2.0 * -200.65).
     return f"({value!r})" if value < 0 else repr(value)

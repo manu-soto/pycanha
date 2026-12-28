@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
@@ -31,7 +32,7 @@ from pycanha.io.esatan.preprocessor import (
     sanitise_d_notation,
     strip_data_comments,
 )
-from pycanha.io.esatan.statement_translator import count_statements, translate_block
+from pycanha.io.esatan.statement_translator import code_lines, count_statements, translate_block
 from pycanha.io.esatan.units import UNITS, convert_designators, has_designators, to_celsius
 
 if TYPE_CHECKING:
@@ -151,6 +152,15 @@ _FOREIGN_KEYWORDS: Final[frozenset[str]] = frozenset(
 _ANY_KEYWORD_RE = re.compile(r"^[ \t]*(\$[A-Za-z][A-Za-z0-9_]*)", re.MULTILINE)
 # Options on the $EXECUTION line (``$EXECUTION, DYSTOR = 5000``).
 _LINE_OPTIONS_RE = re.compile(r"\A[ \t]*,([^\n]*)")
+_OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
+    "$EVENTS",
+    "$SUBROUTINES",
+    "$INITIAL",
+    "$EXECUTION",
+    "$VARIABLES1",
+    "$VARIABLES2",
+    "$OUTPUTS",
+)
 
 _MODEL_RE = re.compile(r"\$MODEL\s+([A-Za-z_][A-Za-z0-9_]*)([^\n]*)")
 _ENDMODEL_RE = re.compile(r"\$ENDMODEL\b[^\n]*")
@@ -276,8 +286,6 @@ _INCIDENT_FLUXES: Final[frozenset[str]] = frozenset({"QAI", "QEI", "QSI"})
 _GEOMETRIC_ENTITIES: Final[frozenset[str]] = frozenset({"A", "ALP", "EPS", "FX", "FY", "FZ"})
 # A call of VFAC, which turns GV conductors into GR ones, outside a comment.
 _VFAC_CALL_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*\bCALL\s+VFAC\b", re.MULTILINE)
-# An assignment to TABS in an operations block (a comment line excluded).
-_OPERATIONS_TABS_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bTABS\s*=", re.MULTILINE)
 # An assignment to STEFAN in an operations block (a comment line excluded).
 _OPERATIONS_STEFAN_RE = re.compile(r"^(?![Cc*!](?:\s|$))[^#\n]*?\bSTEFAN\s*=", re.MULTILINE)
 # METHOD set to a number on a line of its own in an operations block.
@@ -302,14 +310,10 @@ _MAX_ELEMENT_NESTING: Final[int] = 8
 _STEFAN_REL_TOL: Final[float] = 1e-9
 # A name of :data:`control.DEFAULTS` read in an expression.
 _CONTROL_REF_RE = re.compile(r"\b(TABS|STEFAN)\b")
-_OPERATIONS_BLOCKS: Final[tuple[str, ...]] = (
-    "$SUBROUTINES",
-    "$INITIAL",
-    "$EXECUTION",
-    "$VARIABLES1",
-    "$VARIABLES2",
-    "$OUTPUTS",
-)
+
+#: The scale of an analysis file's temperatures: see
+#: :meth:`ESATANReader.parse_analysis_file`.
+type TemperatureUnits = Literal["auto", "C", "K"] | float
 
 
 @dataclass(frozen=True)
@@ -468,9 +472,11 @@ class ESATANReader:
         # INTEGER constants folded into a node or conductor expression.
         self._folded_constants: set[str] = set()
         # TABS of the model: a temperature is stored as the written one plus
-        # TABS (pycanha works in kelvin). A $CONTROL TABS resets it.
+        # TABS (pycanha works in kelvin). The file or the caller resets it.
         self._tabs: float = control.TABS
-        self._tabs_prescanned = False
+        # What settled TABS before the data blocks are read, when $CONTROL did
+        # not: the caller's temperature_units, or an operations block ("auto").
+        self._scale_given: TemperatureUnits | None = None
         # The D-node temperatures given by an expression: initial values,
         # computed once the nodes are read (ESATAN-TMS does not re-evaluate them).
         self._initial_temperature_exprs: list[tuple[int, str]] = []
@@ -567,8 +573,9 @@ class ESATANReader:
     def tabs(self) -> float:
         """The model's ``TABS``: a temperature is stored as the written one plus this.
 
-        273.15 (temperatures written in degC) unless ``$CONSTANTS`` resets it
-        in a ``$CONTROL`` section; 0.0 means the file is written in kelvin.
+        273.15 (temperatures written in degC) unless the file sets it, in a
+        ``$CONTROL`` section or in an operations block, or the caller does
+        (``temperature_units``); 0.0 means the file is written in kelvin.
         """
         return self._tabs
 
@@ -813,6 +820,7 @@ class ESATANReader:
         python_script_path: str | Path | None = None,
         relocate_includes: bool = False,
         apply_initial: bool = False,
+        temperature_units: TemperatureUnits = "auto",
     ) -> DiagnosticCollector:
         """Parse a complete ESATAN ``.d`` file end-to-end.
 
@@ -826,8 +834,18 @@ class ESATANReader:
         which runs once before the solution (see :meth:`apply_initial`).
 
         Temperatures are stored in kelvin, as the written value plus the
-        model's ``TABS`` (:attr:`tabs`; 273.15 unless ``$CONTROL`` resets it).
-        Readers of earlier versions stored them as written.
+        deck's ``TABS`` (:attr:`tabs`).  ``temperature_units`` gives the scale
+        of the deck's temperatures: ``"C"``, ``"K"`` or that offset.
+        ``"auto"`` takes the ``TABS`` the deck sets, in ``$CONTROL`` or in an
+        operations block, or 273.15 when it sets none; it raises when the deck
+        sets it more than once, or in an operations block to something that is
+        not a number.  With an explicit scale, a different ``TABS`` in the
+        deck is a warning.  The scale applies to node temperatures and to
+        ``Tn`` and ``TABS`` in expressions.  Literals with a unit
+        (``72.5[K]``) and the literal temperatures of a ``$MODEL`` with
+        ``TEMP = unit`` are taken in their own unit; only in a deck whose
+        ``$CONTROL`` resets ``TABS`` are they the number of degrees Celsius,
+        read in the deck's scale, as ESATAN-TMS does (a warning).
 
         An ``$INCLUDE`` that cannot be found raises.  ``relocate_includes=True``
         reads include paths written for another folder from this deck's folder
@@ -838,6 +856,7 @@ class ESATANReader:
         that lists them all.  What an earlier file left on this reader is
         forgotten first.
         """
+        units = _checked_temperature_units(temperature_units)
         path = Path(filepath)
         self._reset(str(path))
         source = expand_includes(path, relocate_includes=relocate_includes)
@@ -891,7 +910,10 @@ class ESATANReader:
         self._block_texts = {keyword: "\n".join(texts) for keyword, texts in parts.items()}
         if raw != sanitised:
             self._use_written_blocks(parts, _ENDMODEL_RE.sub("", _MODEL_RE.sub("", raw)))
-        self._parse_data_blocks(parts)
+        self._parse_data_blocks(parts, units)
+        log.info(
+            f"{path.name}: temperatures read with TABS = {self._tabs!r} (kelvin = value + TABS)"
+        )
         self._find_argument_mismatches(raw)
         self._check_designator_order(body)
         if self._acd_announced:
@@ -910,20 +932,11 @@ class ESATANReader:
         # numbers as written; the operations blocks name them so from here on.
         self._place_submodel_nodes()
 
-        # Imperative blocks: translate best-effort to Python.
-        for block in (
-            "$EVENTS",
-            "$SUBROUTINES",
-            "$INITIAL",
-            "$EXECUTION",
-            "$VARIABLES1",
-            "$VARIABLES2",
-            "$OUTPUTS",
-        ):
+        # Imperative blocks: translate best-effort to Python (no model change).
+        for block in _OPERATIONS_BLOCKS:
             if block in self._block_texts:
                 method = getattr(self, "parse_" + block.lstrip("$").lower())
                 method(self._block_texts[block])
-        self._check_operations_tabs()
 
         if emit_python_script:
             target = (
@@ -1244,19 +1257,32 @@ class ESATANReader:
             return text
         self._report_designator_tabs()
         errors: list[str] = []
-        text = convert_designators(text, errors, temperature_axes)
+        text = convert_designators(text, errors, temperature_axes, shift=self._celsius_shift())
         for error in errors:
             self._diagnostics.error("DECK_DESIGNATOR_NOT_READ", f"{error}; left as written")
         return text
 
+    def _celsius_shift(self) -> float:
+        """What makes degrees Celsius a number of the deck's scale: 0 when ``$CONTROL`` sets it.
+
+        ESATAN-TMS converts a designated literal to degrees Celsius whatever
+        the ``TABS`` of ``$CONTROL``.  Under a scale the caller gives, or one
+        an operations block sets, the literal keeps its own unit.
+        """
+        return 0.0 if self._scale_given is None else control.TABS - self._tabs
+
     def _report_designator_tabs(self) -> None:
-        """Warn, once, of a designated temperature in a model whose TABS is reset.
+        """Warn, once, of a designated temperature in a model whose $CONTROL resets TABS.
 
         ESATAN-TMS converts it to degrees Celsius all the same, and the
         model then reads that number in its own unit (300.0[K] is 26.85 K
         with TABS = 0); the reader does the same.
         """
-        if self._tabs == control.TABS or self._designator_tabs_reported:
+        if (
+            self._scale_given is not None
+            or self._tabs == control.TABS
+            or self._designator_tabs_reported
+        ):
             return
         self._designator_tabs_reported = True
         self._diagnostics.warning(
@@ -1267,7 +1293,7 @@ class ESATANReader:
 
     def _check_designator_order(self, body: str) -> None:
         """Report a TABS reset that follows a unit designator, which ESATAN-TMS refuses."""
-        if self._tabs == control.TABS:
+        if self._scale_given is not None or self._tabs == control.TABS:
             return
         text = _data_block_text(body)
         reset = _CONTROL_TABS_RE.search(text)
@@ -1279,7 +1305,7 @@ class ESATANReader:
             )
 
     def _literal_temperature(self, node_num: int, expr: str) -> float | None:
-        """A node's literal temperature in the unit of ``$MODEL ..., TEMP =``, in degC.
+        """A node's literal temperature in the unit of ``$MODEL ..., TEMP =``, in the deck's scale.
 
         ``None`` without a ``TEMP`` option, or for an expression, which the
         option does not concern.
@@ -1295,7 +1321,8 @@ class ESATANReader:
             )
             return None
         self._report_designator_tabs()
-        return to_celsius(esatan_float(clean.replace(" ", "")), self._temperature_unit)
+        celsius = to_celsius(esatan_float(clean.replace(" ", "")), self._temperature_unit)
+        return celsius + self._celsius_shift()
 
     def _read_envelope(
         self, raw: str, sanitised: str, uncommented: str, model: re.Match[str]
@@ -1345,7 +1372,7 @@ class ESATANReader:
             return text
         return _FUNCTION_DEF_RE.sub(drop, text)
 
-    def _parse_data_blocks(self, parts: dict[str, list[str]]) -> None:
+    def _parse_data_blocks(self, parts: dict[str, list[str]], units: TemperatureUnits) -> None:
         """Parse the data blocks in a fixed order, whatever order the file uses.
 
         Repeated ``$CONSTANTS`` and ``$ARRAYS`` blocks are read one by one,
@@ -1353,9 +1380,7 @@ class ESATANReader:
         """
         if "$LOCALS" in parts:
             self.parse_locals(parts["$LOCALS"][-1])
-        # TABS from whichever $CONSTANTS block sets it, before any is read.
-        for part in parts.get("$CONSTANTS", []):
-            self._read_tabs(_apply_substitutions(part, self._locals))
+        self._set_temperature_scale(units, parts.get("$CONSTANTS", []))
         for part in parts.get("$CONSTANTS", []):
             self.parse_constants(part)
         for part in parts.get("$ARRAYS", []):
@@ -1601,36 +1626,85 @@ class ESATANReader:
                 if type_name == "CONTROL" and not params.contains(name):
                     self._control[name] = value
                     if name.upper() == "TABS":
-                        self._set_tabs(float(value))
+                        value = self._take_tabs(float(value))
                 if kind == "INTEGER":
                     params.add_parameter(name, int(value))
                 else:
                     params.add_parameter(name, float(value))
 
-    def _read_tabs(self, text: str) -> None:
-        """Take a literal TABS from the ``$CONTROL`` sections of a ``$CONSTANTS`` block.
+    def _set_temperature_scale(self, units: TemperatureUnits, constants: list[str]) -> None:
+        """Settle the deck's ``TABS``; see :meth:`parse_analysis_file`.
 
-        Run over every block before any is read, so a temperature is read
-        with the model's TABS whichever block sets it.  The first definition
-        counts, as for any constant.
+        Run before any ``$CONSTANTS`` block is read, so a temperature is read
+        with the model's TABS whichever block sets it.
         """
-        for type_name, section in self._split_by_type_header(strip_data_comments(text)):
-            for match in _CONSTANT_DEF_RE.finditer(section):
-                if type_name != "CONTROL" or match.group(2).upper() != "TABS":
-                    continue
-                try:
-                    tabs = float(fortran.evaluate(match.group(3).strip()).value)
-                except fortran.FortranError:
-                    continue  # Reported when the block is read.
-                if not self._tabs_prescanned:
-                    self._tabs, self._tabs_prescanned = tabs, True
+        # The first definition of $CONTROL counts, as for any constant.
+        in_control = [tabs for text in constants for tabs in self._control_tabs(text)][:1]
+        in_operations = [
+            (block, expr)
+            for block in _OPERATIONS_BLOCKS
+            for expr in _assignments("TABS", self._block_texts.get(block, ""))
+        ]
+        if units != "auto":
+            self._scale_given = units
+            self._tabs = {"C": control.TABS, "K": 0.0}[units] if isinstance(units, str) else units
+            for block, expr in in_operations:
+                self._check_given_scale(block, expr, _number(expr))
+            return
+        if in_operations:
+            source = Path(self._diagnostics.source).name
+            retry = 'pass temperature_units ("C", "K" or the offset to kelvin) to set the scale'
+            blocks = ["$CONSTANTS"] * len(in_control) + [block for block, _ in in_operations]
+            if len(blocks) > 1:
+                msg = f"{source}: TABS is set {len(blocks)} times ({', '.join(blocks)}); {retry}"
+                raise EsatanParseError(msg)
+            block, expr = in_operations[0]
+            value = _number(expr)
+            if value is None:
+                msg = f"{source}: TABS = {expr} in {block} is not a number; {retry}"
+                raise EsatanParseError(msg)
+            self._scale_given = "auto"
+            self._set_tabs(value, block)
+        elif in_control:
+            value = _number(in_control[0])
+            if value is not None:  # Otherwise computed, or reported, when the block is read.
+                self._tabs = value
 
-    def _set_tabs(self, tabs: float) -> None:
+    def _control_tabs(self, text: str) -> list[str]:
+        """The ``TABS`` definitions in the ``$CONTROL`` sections of a ``$CONSTANTS`` block."""
+        text = strip_data_comments(_apply_substitutions(text, self._locals))
+        return [
+            match.group(3).strip()
+            for type_name, section in self._split_by_type_header(text)
+            if type_name == "CONTROL"
+            for match in _CONSTANT_DEF_RE.finditer(section)
+            if match.group(2).upper() == "TABS"
+        ]
+
+    def _take_tabs(self, tabs: float) -> float:
+        """The TABS the deck is read with, now that its ``$CONTROL`` gives ``tabs``."""
+        if self._scale_given is None:
+            self._set_tabs(tabs, "$CONTROL")
+        else:
+            self._check_given_scale("$CONTROL", repr(tabs), tabs)
+        return self._tabs
+
+    def _set_tabs(self, tabs: float, block: str) -> None:
         self._tabs = tabs
         if tabs != control.TABS:
             self._diagnostics.info(
                 "DECK_TABS",
-                f"$CONTROL TABS = {tabs!r}: temperatures are stored as the written value plus TABS",
+                f"TABS = {tabs!r} in {block}: temperatures are stored as the written value "
+                "plus TABS",
+            )
+
+    def _check_given_scale(self, block: str, expr: str, value: float | None) -> None:
+        """Warn of a TABS of the deck that is not the caller's scale."""
+        if value is None or not math.isclose(value, self._tabs, abs_tol=1e-9):
+            self._diagnostics.warning(
+                "DECK_TABS_NOT_APPLIED",
+                f"TABS = {expr} in {block} is not applied; temperature_units = "
+                f"{self._scale_given!r} reads the temperatures with TABS = {self._tabs!r}",
             )
 
     def parse_arrays(
@@ -2768,21 +2842,6 @@ class ESATANReader:
                 if not params.contains(name):
                     params.add_parameter(name, self._control_value(name))
 
-    def _check_operations_tabs(self) -> None:
-        """Warn when an operations block assigns TABS.
-
-        The stored temperatures were read with the TABS of ``$CONSTANTS``; a
-        later assignment would give the same numbers another meaning, and the
-        operations blocks are not applied.
-        """
-        for block in _OPERATIONS_BLOCKS:
-            if _OPERATIONS_TABS_RE.search(self._block_texts.get(block, "")):
-                self._diagnostics.warning(
-                    "DECK_OPERATIONS_TABS",
-                    f"{block}: TABS is assigned, which is not applied; the temperatures "
-                    f"were read with TABS = {self._tabs!r} and stored in kelvin",
-                )
-
     def _vfac_called(self) -> bool:
         """Whether an operations block of the file calls VFAC."""
         return any(
@@ -3610,6 +3669,45 @@ def _local_text(value: fortran.Value | str) -> str:
     if isinstance(value, str):
         return "'" + value.replace("'", "''") + "'"
     return str(int(value.value)) if value.kind == "I" else repr(float(value.value))
+
+
+def _checked_temperature_units(units: object) -> TemperatureUnits:
+    """``units`` if it is a valid ``temperature_units``; raises ``ValueError`` otherwise."""
+    if units == "auto":
+        return "auto"
+    if units == "C":
+        return "C"
+    if units == "K":
+        return "K"
+    if isinstance(units, int | float) and not isinstance(units, bool) and math.isfinite(units):
+        return float(units)
+    msg = f'temperature_units must be "auto", "C", "K" or a finite offset to kelvin, not {units!r}'
+    raise ValueError(msg)
+
+
+def _assignments(name: str, text: str) -> list[str]:
+    """The expression of each assignment to the constant ``name`` in an operations block.
+
+    ``200.0 + TABS`` reads it and does not count.
+    """
+    assignment = re.compile(rf"(?<![\w.]){name}\s*=(?!=)\s*([^;]+)", re.IGNORECASE)
+    return [
+        match.group(1).strip()
+        for line in code_lines(text)
+        for match in assignment.finditer(_without_strings(line))
+    ]
+
+
+def _number(expr: str) -> float | None:
+    """The value of a constant expression, or ``None``."""
+    try:
+        return esatan_float(expr)
+    except ValueError:
+        pass
+    try:
+        return safe_arithmetic(expr)
+    except SafeEvalError:
+        return None
 
 
 def _apply_substitutions(text: str, subs: dict[str, str]) -> str:

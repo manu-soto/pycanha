@@ -231,6 +231,10 @@ class _Reader:
         """The cutting tool of a difference surface, or ``None`` if unusable."""
         fields = self._fields(half_space)
         sense = fields.enum(_SENSE, "INSIDE")
+        solid = fields.required(_SOLID)
+        if solid.kind == mappings.HALF_SPACE:
+            placed = mappings.half_space(self._fields(solid), outside=sense != "INSIDE")
+            return self._placed_cutter(fields, placed, self._name(fields))
         if sense != "INSIDE":
             # The other sense keeps what the tool encloses -- an intersection,
             # which the scene tree has no operation for.
@@ -241,7 +245,6 @@ class _Reader:
                 line=half_space.line,
             )
             return None
-        solid = fields.required(_SOLID)
         builder = mappings.SOLIDS.get(solid.kind)
         if builder is None:
             reason = mappings.UNSUPPORTED_ENTITIES.get(solid.kind, "there is no such solid here")
@@ -263,6 +266,10 @@ class _Reader:
                 line=solid.line,
             )
             return None
+        return self._placed_cutter(fields, placed, name)
+
+    def _placed_cutter(self, fields: Fields, placed: mappings.Placed, name: str) -> GeometryItem:
+        """The tool of a cut as an item: its solid, placed by its own frame and slot."""
         # A tool carries its own placement, in the slot where a meshed item
         # carries one -- and it is composed *after* the frame the solid itself
         # is built on, which for a box is the one taking the unit cube onto it.

@@ -64,7 +64,7 @@ tmm.conductive_couplings.add_couplings(node_1, node_2, np.full(node_1.size, coup
 # Solve and plot
 # --------------
 
-solver = tm.solvers.sslu
+solver = tm.solvers.steady.steady_state
 solver.initialize()
 solver.solve()
 

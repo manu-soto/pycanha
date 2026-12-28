@@ -31,6 +31,7 @@ from pycanha.tmm import keys as node_keys
 
 from .analysis import EnvironmentTable
 from .mission import MissionNotReadError
+from .template import CELSIUS_TABS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -151,8 +152,10 @@ def _check(
     inactive = generation.inactive_node
     if inactive not in reader.inactive_nodes:
         differ("the inactive node", inactive, sorted(reader.inactive_nodes) or "absent")
-    if not _close(reader.tabs, generation.tabs):
-        differ("TABS", generation.tabs, reader.tabs)
+    # The template's TABS is that of its data blocks: so is the one compared here.
+    tabs = float(reader.control_constants.get("TABS", CELSIUS_TABS))
+    if not _close(tabs, generation.tabs):
+        differ("TABS", generation.tabs, tabs)
     model, announced = _model_line(path)
     if model.upper() != generation.title.upper():
         differ("the model name ($MODEL, the generation's title)", generation.title, model)

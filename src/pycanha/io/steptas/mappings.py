@@ -360,6 +360,27 @@ SOLIDS: dict[str, SolidBuilder] = {
     "MGM_SOLID_TRIANGULAR_PRISM": _solid_prism,
 }
 
+#: The one unbounded solid a cut can use: the half of space behind a plane.
+HALF_SPACE: Final = "MGM_INFINITE_SOLID_BY_PLANE"
+
+
+def half_space(fields: Fields, *, outside: bool) -> Placed:
+    """A point on the plane, then a point along its normal; the solid is behind it.
+
+    A cut in the INSIDE sense takes the solid away, the side away from the
+    normal.  OUTSIDE keeps the solid and takes the other side, which is again a
+    half-space, so either sense is a plain cut by the cube filling the side
+    removed.
+    """
+    point = fields.point(1)
+    normal = fields.point(2) - point
+    if float(np.linalg.norm(normal)) <= 0.0:
+        msg = "the plane's two points coincide, so it has no normal"
+        raise FieldError(msg)
+    centre, rotation = shapes.half_space_placement(point, normal if outside else -normal)
+    return Placed(Cube(np.zeros(3), np.full(3, shapes.HALF_SPACE_SIZE)), centre, rotation)
+
+
 #: Entities that are recognised but have no pycanha reading, with the reason.
 #:
 #: Naming them is what turns "never heard of it" into an explanation the reader
@@ -367,7 +388,6 @@ SOLIDS: dict[str, SolidBuilder] = {
 UNSUPPORTED_ENTITIES: dict[str, str] = {
     "MGM_TORUS": "there is no torus primitive",
     "MGM_SOLID_TORUS": "there is no torus primitive",
-    "MGM_INFINITE_SOLID_BY_PLANE": "an infinite planar cutter has no equivalent",
     "MGM_INFINITE_SOLID_CYLINDER": "an unbounded cutter has no equivalent",
     "MGM_ENCLOSURE": "cavities are a radiative concept, not geometry",
 }

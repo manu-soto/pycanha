@@ -917,6 +917,9 @@ def box_solid(axes: BoxAxes, notes: list[Note]) -> BoxSolid:
 
 _PIPE_REASON = "pipes generate fluid nodes and convective links, which are not modelled"
 
+#: Primitives that only ever cut: read, but never part of the model themselves.
+CUTTING_ONLY: frozenset[str] = frozenset({"SHELL_HALF_SPACE"})
+
 #: ESATAN constructs that are recognised but have no pycanha representation.
 #:
 #: Listing them is what turns "we have never heard of this" into a specific

@@ -58,6 +58,9 @@ What is read
      - a cube, used as a cutter
    * - ``MGM_SOLID_CYLINDER``, ``MGM_SOLID_CONE``, ``MGM_SOLID_SPHERE``
      - the closed primitive, used as a cutter
+   * - ``MGM_INFINITE_SOLID_BY_PLANE``
+     - a cube far larger than any model, filling the side of the plane the cut
+       removes, used as a cutter
    * - ``MGM_AXIS_PLACEMENT``, ``MGM_TRANSLATION``,
        ``MGM_ROTATION_WITH_AXES_FIXED``
      - an item's transformation, or one step of one

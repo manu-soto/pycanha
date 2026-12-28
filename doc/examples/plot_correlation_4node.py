@@ -16,7 +16,7 @@ three radiative couplings, (2, 3), (2, 4) and (3, 4).
 The goal is to recover a set of reference parameter values, starting from a
 perturbed base set, by correlating the transient response. The correlation is a
 non-linear least-squares problem. Its Jacobian dT/dp comes from the Jacobian
-Propagation method of the paper, implemented in the ``TSCNRLDS_JACOBIAN``
+Propagation method of the paper, implemented in the ``JacobianPropagation``
 solver, so no finite differences are needed.
 """
 
@@ -25,7 +25,7 @@ solver, so no finite differences are needed.
 # ------------------
 #
 # Build the 4-node model, drive every free parameter with a formula, set the
-# parameters to their reference values, run the plain ``TSCNRLDS`` solver and
+# parameters to their reference values, run the plain ``CrankNicolson`` solver and
 # keep the resulting temperatures as the reference.
 
 import contextlib
@@ -137,8 +137,8 @@ for name, entity, value in zip(PARAM_NAMES, entities, REFERENCE):
 tmm.formulas.apply_formulas()
 
 # --- Simulate the reference model (non-Jacobian transient solver) ---
-ref_solver = model.solvers.tscnrlds
-ref_solver.abstol_temp = ABSTOL
+ref_solver = model.solvers.transient.crank_nicolson
+ref_solver.tolerance = ABSTOL
 ref_solver.set_simulation_time(0.0, T_END, DT, DT)
 with silence():
     ref_solver.initialize()
@@ -207,7 +207,7 @@ plt.show()
 # Transient sensitivities
 # -----------------------
 #
-# The ``TSCNRLDS_JACOBIAN`` solver integrates the model and, at the same
+# The ``JacobianPropagation`` solver integrates the model and, at the same
 # time, propagates the derivatives ``dT/dp`` of every flagged parameter
 # (Jacobian Propagation). Here we initialize it (the model is still at the
 # *base* values) and plot the time evolution of the sensitivities of the
@@ -219,9 +219,9 @@ plt.show()
 # thermal capacity tends back to zero at steady state.
 
 # Build and initialize the Jacobian solver (model currently at the base values).
-jac_solver = model.solvers.tscnrlds_jacobian
-jac_solver.abstol_temp = ABSTOL
-jac_solver.max_iters = 50
+jac_solver = model.solvers.sensitivity.jacobian_propagation
+jac_solver.tolerance = ABSTOL
+jac_solver.max_iterations = 50
 jac_solver.set_simulation_time(0.0, T_END, DT, DT)
 with silence():
     jac_solver.initialize()
@@ -268,7 +268,7 @@ plt.show()
 # ``scipy.optimize.least_squares`` (Levenberg–Marquardt). Each residual is
 # the difference between the model and reference temperature of a diffusive
 # node at a time sample. The Jacobian comes directly from the
-# ``TSCNRLDS_JACOBIAN`` solver.
+# ``JacobianPropagation`` solver.
 #
 # Starting from the *base* values, the optimization process recovers the
 # *reference* values. Finally we plot the correlated transient and its

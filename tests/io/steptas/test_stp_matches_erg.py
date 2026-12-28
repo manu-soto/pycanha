@@ -14,7 +14,7 @@ them through entirely separate tables.  Comparing them is the strongest check
 available on either, and it is the check that found a cone parametrised wrongly
 for every truncated cone.
 
-Three differences are *expected* and are named below.  Anything else failing
+Four differences are *expected* and are named below.  Anything else failing
 means one of the two readers is wrong.
 """
 
@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from pycanha.gmm import GeometryItem, GeometryModel
+from pycanha.gmm.mesh import ops as mesh_ops
 
 DATA = Path(__file__).resolve().parents[2] / "data" / "esatan"
 CORPUS_ERG = DATA / "FEATURES.erg"
@@ -52,12 +53,20 @@ REFINED = {"DROPPED_ATTRS": (2, 2)}
 #: STEP-TAS form gives them rather than the ones this reader invents.
 SPLIT_GROUPS = ("SCS_BOX_", "PT_BOX_", "PT_PRISM_", "SCS_PRISM_")
 
+#: The planar cutting tools, which the two readings name apart.
+#:
+#: Each cuts as the solid filling one side of its plane.  The STEP-TAS form holds
+#: that solid under the tool's own name; the `.erg` reader builds it from the
+#: tool and names it after the tool with ``_half_space`` appended, because there
+#: the name alone is the plane or the flat shell, which is not what cuts.
+PLANAR_TOOLS = {"HS_BELOW", "HS_ABOVE", "HS_TURNED", "FLAT_TOOL"}
+
 #: How many surfaces the two files name alike, as a floor rather than a count.
 #:
 #: A ratchet: the corpus may add surfaces the frozen `.stp` knows nothing about,
 #: and the number only goes up.  It going *down* means a surface stopped being
 #: compared, which is the one thing this module exists to prevent.
-SHARED_SURFACES = 51
+SHARED_SURFACES = 65
 
 #: The sides whose node numbers the `.erg` states and the STEP-TAS form omits.
 #:
@@ -70,6 +79,7 @@ UNNUMBERED_IN_STEPTAS = [
     "ATTRS:surface2",
     "CONE_TOOL:surface1",
     "CYL_CUTTER:surface1",
+    "MIXED_CUTTER:surface1",
     "SPHERE_TOOL:surface1",
 ]
 
@@ -112,8 +122,9 @@ def test_the_stp_names_no_surface_the_corpus_has_lost(
     satisfy the first assertion all the way down to comparing nothing.
     """
     in_erg, in_steptas = both
-    only_steptas = {name for name in in_steptas if name not in in_erg}
+    only_steptas = {name for name in in_steptas if name not in in_erg} - PLANAR_TOOLS
     assert all(name.startswith(SPLIT_GROUPS) for name in only_steptas), sorted(only_steptas)
+    assert {f"{name}_half_space" for name in PLANAR_TOOLS} <= set(in_erg)
     assert len(shared(both)) >= SHARED_SURFACES
 
 
@@ -210,3 +221,35 @@ def test_the_surface_built_from_a_redefined_variable_follows_it(
     in_erg, in_steptas = both
     ratio = in_steptas[REBOUND].primitive.surface_area() / in_erg[REBOUND].primitive.surface_area()
     assert ratio == pytest.approx(1.0, rel=TOLERANCE)
+
+
+#: What each planar cut leaves of its 0.2 x 0.1 m wall, in m^2.
+PLANAR_CUTS = {
+    # The half-space z = 0.03, sense -1: everything below it goes.
+    "PLANE_LOW": 0.2 * 0.07,
+    # The half-space z = 0.07, default sense: everything above it goes.
+    "PLANE_HIGH": 0.2 * 0.07,
+    # Turned to the plane x = 0 and moved to x = 0.05: everything past it goes.
+    "PLANE_SIDE": 0.05 * 0.1,
+    # The plane of a flat shell at z = 0.05, sense -1: everything below it goes.
+    "PLANE_FLAT": 0.2 * 0.05,
+}
+
+
+@pytest.fixture(scope="module")
+def whole_models() -> tuple[GeometryModel, GeometryModel]:
+    in_erg = GeometryModel("in_erg")
+    in_erg.io.read_esatan_erg(CORPUS_ERG, on_diagnostic=lambda _note: None)
+    in_steptas = GeometryModel("in_steptas")
+    in_steptas.io.read_steptas(CORPUS_STP, on_diagnostic=lambda _note: None)
+    return in_erg, in_steptas
+
+
+@pytest.mark.parametrize(("name", "area"), PLANAR_CUTS.items())
+def test_a_planar_cut_takes_away_the_same_side_either_way(
+    whole_models: tuple[GeometryModel, GeometryModel], name: str, area: float
+) -> None:
+    """The side a cut removes is spelt differently in each format; both must mean it."""
+    for model in whole_models:
+        kept = float(mesh_ops.compute_areas(model.get_cut_group(name).mesh).sum())
+        assert kept == pytest.approx(area, rel=1e-9), model.name

@@ -335,9 +335,9 @@ _ROWS: tuple[Row, ...] = (
     Row(
         "TABS assigned in an operations block",
         "operations",
-        "dropped",
-        "DECK_OPERATIONS_TABS",
-        "the temperatures are read with the TABS of $CONSTANTS",
+        "supported",
+        note="the scale of the deck's temperatures; set twice, or not to a number, the file is "
+        "refused until temperature_units says which",
     ),
     Row(
         "unit designator on a literal, 72.5[K]",
@@ -346,7 +346,7 @@ _ROWS: tuple[Row, ...] = (
         note="converted to degrees Celsius, a sign before it included (-40.0[F] is -40 C)",
     ),
     Row(
-        "unit designator in a model whose TABS is reset",
+        "unit designator in a model whose $CONTROL resets TABS",
         "data blocks",
         "lossy",
         "DECK_DESIGNATOR_WITH_TABS",
@@ -662,6 +662,7 @@ OTHER_CODES: dict[str, str] = {
     "DECK_SUPERNODE_NOT_READ": "a supernode of fluid nodes, or a constituent of two supernodes",
     "DECK_POSITIONAL_AFTER_NAMED": "a value by position after an entity given by name",
     "DECK_TABS": "a TABS other than 273.15",
+    "DECK_TABS_NOT_APPLIED": "a TABS of the deck that is not the scale temperature_units gives",
     "DECK_TEMP_OPTION_EXPRESSION": "TEMP = unit beside a temperature given by an expression",
     "DECK_TEMP_UNIT": "TEMP = names no temperature unit",
 }

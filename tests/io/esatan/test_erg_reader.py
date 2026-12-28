@@ -12,6 +12,7 @@ import math
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pycanha_core as pcc
@@ -29,6 +30,10 @@ from pycanha.gmm.mesh import ops as mesh_ops
 from pycanha.io.esatan.errors import EsatanParseError
 from pycanha.io.esatan.geometry import cuts_to_esatan_mesh, esatan_mesh_to_cuts
 from pycanha.io.esatan.lang.parser import _blank_stray_comment_ends
+
+if TYPE_CHECKING:
+    from pycanha.io.diagnostics import Diagnostic, DiagnosticCollector
+    from pycanha.io.esatan.geometry.builder import ErgTemperatureUnits
 
 DISC_ERG = Path(__file__).resolve().parents[2] / "data" / "esatan" / "DISC" / "DISC.erg"
 
@@ -1170,7 +1175,10 @@ def test_diagnostics_are_summarised_by_code(tmp_path: Path) -> None:
         'GEOMETRY A;\nA = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, label1 = "one");\n'
         'GEOMETRY B;\nB = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, label1 = "two");',
     )
-    assert diagnostics.counts()["ERG_DROPPED_LABEL"] == 2
+    # One warning per file, counting the surfaces.
+    assert diagnostics.counts()["ERG_DROPPED_LABEL"] == 1
+    (label,) = [d for d in diagnostics.items if d.code == "ERG_DROPPED_LABEL"]
+    assert label.message.startswith("2 surface(s)")
     assert "ERG_DROPPED_LABEL" in diagnostics.summary()
 
 
@@ -1291,10 +1299,10 @@ def test_released_parts_can_be_used_again(tmp_path: Path) -> None:
 def test_delete_shell_and_a_missing_target(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path,
-        _plates("P1", "P2") + "GEOMETRY M;\nM = P1 + P2;\nDELETE_SHELL(shell = P1);\n"
+        _plates("P1", "P2", "P3") + "GEOMETRY M;\nM = P1 + P2 + P3;\nDELETE_SHELL(shell = P1);\n"
         "DELETE_GEOMETRY(geometry = NOWHERE);",
     )
-    assert _built_items(model) == {"P2"}
+    assert _built_items(model) == {"P2", "P3"}
     assert "ERG_DELETE_TARGET" in diagnostics.codes()
 
 
@@ -1532,40 +1540,117 @@ def _item_names(model: GeometryModel) -> set[str]:
     return {g.name for g in model.children_recursive() if isinstance(g, GeometryItem)}
 
 
-def test_a_cut_group_member_is_not_deleted_silently(tmp_path: Path) -> None:
-    model, diagnostics = build(tmp_path, _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = Q);")
-    assert _item_names(model) == {"P", "Q", "C"}
-    assert "ERG_DELETE_IN_CUT" in diagnostics.codes()
+# X cuts a quarter of C's disc (radius 0.5, centred on P's corner) out of P, and
+# Q lies clear of C: 16 - pi / 16 + 1.
+_P_CUT = 16.0 - math.pi / 16.0
 
 
-def test_a_face_of_a_cut_group_member_is_not_reported_removed(tmp_path: Path) -> None:
+def test_a_part_of_a_cut_group_is_deleted(tmp_path: Path) -> None:
+    # The cut group that loses Q is built again, and the group holding it
+    # holds the new one.
+    model, diagnostics = build(
+        tmp_path,
+        _CUT_OF_TWO + "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0);\n"
+        "R = TRANSLATE(object_name = R, y_dist = 10.0);\n"
+        "GEOMETRY M;\nM = X + R;\nDELETE_GEOMETRY(geometry = Q);",
+    )
+    assert _item_names(model) == {"P", "C", "R"}
+    assert [target.name for target in model.get_cut_group("X").targets] == ["P"]
+    assert _cut_area(model) == pytest.approx(_P_CUT, rel=1e-4)
+    assert "ERG_DELETE_REFUSED" not in diagnostics.codes()
+
+
+def test_the_cutter_of_a_cut_group_is_deleted(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = C);")
+    assert _item_names(model) == {"P", "Q"}
+    assert _cut_area(model) == pytest.approx(17.0, rel=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (
+            _plates("P1", "P2") + "GEOMETRY M;\nM = P1 + P2;\nDELETE_GEOMETRY(geometry = P1);",
+            "one of the last two parts of 'M'",
+        ),
+        (
+            _CUT_OF_TWO + "DELETE_GEOMETRY(geometry = Q);\nDELETE_GEOMETRY(geometry = C);",
+            "one of the last two parts of 'X'",
+        ),
+        (
+            _CUT_OF_TWO.replace("X = P + Q - C", "X = P - C - Q").replace(
+                "SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 200)",
+                "SHELL_SCS_SPHERE(radius = 0.5, sense = -1)",
+            )
+            + "DELETE_GEOMETRY(geometry = P);",
+            "the only part 'X' cuts",
+        ),
+    ],
+    ids=["combination", "cut", "last cut part"],
+)
+def test_a_deletion_leaves_what_a_combination_or_a_cut_needs(
+    tmp_path: Path, body: str, reason: str
+) -> None:
+    model, diagnostics = build(tmp_path, body)
+    (refused,) = [d for d in diagnostics if d.code == "ERG_DELETE_REFUSED"]
+    assert reason in refused.message
+    assert len(_item_names(model)) >= 2
+
+
+def test_a_face_of_a_cut_group_part_is_removed(tmp_path: Path) -> None:
     model, diagnostics = build(tmp_path, _CUT_OF_TWO + 'REMOVE_FACE(face = "Q:face1");')
-    assert _item_names(model) == {"P", "Q", "C"}
-    assert "ERG_FACE_REMOVED" not in diagnostics.codes()
-    assert "ERG_FACE_EDIT" in diagnostics.codes()
+    assert _item_names(model) == {"P", "C"}
+    assert _cut_area(model) == pytest.approx(_P_CUT, rel=1e-4)
+    assert "ERG_FACE_REMOVED" in diagnostics.codes()
 
 
-def test_a_cut_group_member_assigned_again_is_reported(tmp_path: Path) -> None:
-    _, diagnostics = build(
+def test_a_cut_group_part_assigned_again_is_cut_in_its_new_form(tmp_path: Path) -> None:
+    # The new Q, 2 x 2 on the origin, loses the same quarter disc as P.
+    model, diagnostics = build(
         tmp_path, _CUT_OF_TWO + "Q = SHELL_SCS_RECTANGLE(xmax = 2.0, ymax = 2.0, nbase1 = 300);"
     )
-    redefined = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
-    assert len(redefined) == 1
-    assert "keeps the earlier definition" in redefined[0].message
+    assert _cut_area(model) == pytest.approx(_P_CUT + 4.0 - math.pi / 16.0, rel=1e-4)
+    (redefined,) = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
+    assert "now holds the new definition" in redefined.message
 
 
-def test_a_renamed_cut_group_member_follows_its_new_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("cutter", "area", "kept"),
+    [
+        # A larger cylinder takes a larger quarter disc.
+        (
+            "SHELL_SCS_CYLINDER(radius = 1.0, hmin = -1.0, hmax = 1.0, sense = -1)",
+            17.0 - math.pi / 4.0,
+            False,
+        ),
+        # A plate cannot take a closed cutter's place: the cut keeps the cylinder.
+        ("SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0)", _P_CUT + 1.0, True),
+    ],
+    ids=["cylinder", "plate"],
+)
+def test_a_cutter_assigned_again(tmp_path: Path, cutter: str, area: float, kept: bool) -> None:
+    model, diagnostics = build(tmp_path, _CUT_OF_TWO + f"C = {cutter};")
+    assert _cut_area(model) == pytest.approx(area, rel=1e-4)
+    (redefined,) = [d for d in diagnostics if d.code == "ERG_MEMBER_REDEFINED"]
+    assert ("keeps the earlier definition" in redefined.message) is kept
+
+
+def test_a_renamed_cut_group_part_takes_its_new_name(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path,
         _CUT_OF_TWO
         + 'RENAME(old_name = "Q", new_name = "QQ");\n'
         + "QQ = TRANSLATE(object_name = QQ, y_dist = 5.0);",
     )
-    # The cut keeps the object, under its old name, and the move by the new
-    # name reaches it.
-    assert _item_names(model) == {"P", "Q", "C"}
-    assert np.asarray(model.get_item("Q").transform.translation) == pytest.approx([6.0, 5.0, 0.0])
-    assert "ERG_RENAME_KEEPS_NAME" in diagnostics.codes()
+    assert _item_names(model) == {"P", "QQ", "C"}
+    assert np.asarray(model.get_item("QQ").transform.translation) == pytest.approx([6.0, 5.0, 0.0])
+    assert "ERG_RENAME_KEEPS_NAME" not in diagnostics.codes()
+
+
+def test_a_renamed_cut_group_takes_its_new_name(tmp_path: Path) -> None:
+    model, _ = build(tmp_path, _CUT_OF_TWO + 'RENAME(old_name = "X", new_name = "Y");')
+    assert model.get_cut_group("X") is None
+    assert _cut_area(model, "Y") == pytest.approx(_P_CUT + 1.0, rel=1e-4)
 
 
 def test_a_renamed_cut_target_group_keeps_its_items(tmp_path: Path) -> None:
@@ -1659,6 +1744,59 @@ def test_a_flat_cutter_is_a_tool_not_a_surface(tmp_path: Path) -> None:
     assert "K" not in _built_items(model)
     (cutter,) = model.get_cut_group("X").cutters
     assert cutter.name == "K_half_space"
+
+
+# A half-space at height 0 is the plane z = 0; turned about y it is x = 0, with
+# its default sense taking away x > 0, and moved it is x = 0.6.
+_HALF_SPACE = (
+    "GEOMETRY K;\nK = SHELL_HALF_SPACE({sense});\n"
+    "K = ROTATE(object_name = K, y_ang = 90.0);\n"
+    "K = TRANSLATE(object_name = K, x_dist = 0.6);\n"
+)
+
+
+@pytest.mark.parametrize(("sense", "left"), [("", 0.6), ("sense = 1", 0.6), ("sense = -1", 0.4)])
+def test_a_half_space_cuts_away_one_side_of_its_plane(
+    tmp_path: Path, sense: str, left: float
+) -> None:
+    model, diagnostics = build(
+        tmp_path, _PLATE_1M + _HALF_SPACE.format(sense=sense) + "GEOMETRY X;\nX = P - K;"
+    )
+    assert _cut_area(model) == pytest.approx(left)
+    assert not diagnostics.codes()
+    assert "K" not in _built_items(model)
+
+
+def test_a_half_space_cuts_every_target_it_is_taken_from(tmp_path: Path) -> None:
+    # It only ever cuts, so using it twice takes nothing from the first cut.
+    model, diagnostics = build(
+        tmp_path,
+        _PLATE_1M
+        + "GEOMETRY Q;\nQ = SHELL_SCS_RECTANGLE(xmax = 1.0, ymin = 2.0, ymax = 3.0);\n"
+        + _HALF_SPACE.format(sense="")
+        + "GEOMETRY X;\nX = P - K;\nGEOMETRY Y;\nY = Q - K;\nM = X + Y;",
+    )
+    assert _cut_area(model) == pytest.approx(0.6)
+    assert _cut_area(model, "Y") == pytest.approx(0.6)
+    assert not diagnostics.codes()
+
+
+def test_a_half_space_added_to_a_group_is_left_out(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _PLATE_1M + _HALF_SPACE.format(sense="") + "GEOMETRY X;\nX = P + K;"
+    )
+    (added,) = [note for note in diagnostics if note.code == "ERG_HALF_SPACE_ADDED"]
+    assert added.severity.value == "warning"
+    assert "'K'" in added.message
+    assert _built_items(model) == {"P"}
+
+
+def test_an_unused_half_space_is_not_part_of_the_model(tmp_path: Path) -> None:
+    # Every other name nothing uses becomes part of the model; a half-space would
+    # be a 1 km cube there, so it stays out.
+    model, diagnostics = build(tmp_path, _PLATE_1M + _HALF_SPACE.format(sense=""))
+    assert _built_items(model) == {"P"}
+    assert diagnostics.codes() == {"ERG_HALF_SPACE_UNUSED"}
 
 
 # -- the model root ------------------------------------------------------------
@@ -1824,3 +1962,381 @@ def test_a_diagnostic_names_the_file_it_comes_from(tmp_path: Path) -> None:
     assert (Path(box.source).name, box.line) == ("part.gmm", 4)
     unknown = by_code["ERG_UNKNOWN_GEOMETRY_VALUE"]
     assert (Path(unknown.source).name, unknown.line) == ("model.erg", 4)
+
+
+# -- ROTATE / TRANSLATE assigned to another name: a copy ------------------------
+
+_SOURCE = (
+    "GEOMETRY A;\nA = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 100, thick = 0.002);\n"
+    "A = TRANSLATE(object_name = A, z_dist = 1.0);\n"
+)
+
+
+def _translation(model: GeometryModel, name: str) -> list[float]:
+    return [float(x) for x in np.asarray(model.get_item(name).transform.translation)]
+
+
+@pytest.mark.parametrize(
+    ("clear", "where"), [("FALSE", [2.0, 0.0, 1.0]), ("TRUE", [2.0, 0.0, 0.0])]
+)
+def test_an_assigned_translate_makes_a_moved_copy(
+    tmp_path: Path, clear: str, where: list[float]
+) -> None:
+    # The copy starts where the source is, unless clear = TRUE drops that.
+    model, diagnostics = build(
+        tmp_path,
+        _SOURCE + f"GEOMETRY B;\nB = TRANSLATE(object_name = A, x_dist = 2.0, clear = {clear});\n"
+        "GEOMETRY M;\nM = A + B;",
+    )
+    assert _built_items(model) == {"A", "B"}
+    assert _translation(model, "A") == pytest.approx([0.0, 0.0, 1.0])
+    assert _translation(model, "B") == pytest.approx(where)
+    assert "ERG_TRANSFORM_TARGET" not in diagnostics.codes()
+
+
+def test_a_copy_has_the_attributes_of_its_source_and_its_own_afterwards(tmp_path: Path) -> None:
+    model, _ = build(
+        tmp_path,
+        _SOURCE + "GEOMETRY B;\nB = ROTATE(object_name = A, z_ang = 90.0);\n"
+        "DEFINE_GEOMETRY_ATTRIBUTES(geometry = B, shell_surfaces = {1}, nbase = 200);\n"
+        "GEOMETRY M;\nM = A + B;",
+    )
+    a, b = model.get_item("A").thermal_mesh, model.get_item("B").thermal_mesh
+    assert b.side1_thick == pytest.approx(a.side1_thick)
+    assert b.side1_thick > 0.0
+    assert (a.node1_start, b.node1_start) == (100, 200)
+
+
+def test_a_copied_group_names_its_parts_after_the_copy(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1", "P2") + "GEOMETRY G;\nG = P1 + P2;\n"
+        "GEOMETRY H;\nH = TRANSLATE(object_name = G, z_dist = 3.0);\nGEOMETRY M;\nM = G + H;",
+    )
+    assert _built_items(model) == {"P1", "P2", "H_P1", "H_P2"}
+    assert "ERG_COPY_PART_NAMES" in diagnostics.codes()
+
+
+def test_a_copied_box_cuts_where_the_copy_is(tmp_path: Path) -> None:
+    # The 2 x 2 box moved by 2 along x overlaps the 4 x 4 plate over 1 x 2.
+    model, _ = build(
+        tmp_path,
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 4.0, ymax = 4.0);\n"
+        "GEOMETRY B;\nB = SHELL_BOX(point1 = [1.0, 1.0, -1.0], point2 = [3.0, 1.0, -1.0], "
+        "point3 = [1.0, 3.0, -1.0], point4 = [1.0, 1.0, 1.0], sense = -1);\n"
+        "GEOMETRY K;\nK = TRANSLATE(object_name = B, x_dist = 2.0);\n"
+        "GEOMETRY X;\nX = P - K;",
+    )
+    assert _cut_area(model) == pytest.approx(16.0 - 2.0)
+
+
+def test_attribute_steps_are_per_direction_on_every_surface(tmp_path: Path) -> None:
+    # In DEFINE_GEOMETRY_ATTRIBUTES, ndelta1 is the step along direction 1 of
+    # every selected surface, not the step of surface 1.
+    model, _ = build(
+        tmp_path,
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 2, nodes2 = 2);\n"
+        "DEFINE_GEOMETRY_ATTRIBUTES(geometry = P, shell_surfaces = {1,2}, nbase = 500, "
+        "ndelta1 = 2);",
+        name="P",
+    )
+    mesh = model.get_item("P").thermal_mesh
+    for side in (1, 2):
+        assert [mesh.node_of(i, j, side) for j in (0, 1) for i in (0, 1)] == [500, 502, 504, 506]
+
+
+def test_moving_or_copying_a_skipped_solid_is_no_error(tmp_path: Path) -> None:
+    # The solid's skip is reported once; moving it, copying it and summing the
+    # copy add notes, not errors.
+    model, diagnostics = build(
+        tmp_path,
+        _plates("P1") + "GEOMETRY S;\nS = SOLID_CYLINDER_PARAMS(radius = 1.0, hmax = 1.0);\n"
+        "S = TRANSLATE(object_name = S, z_dist = 1.0);\n"
+        "GEOMETRY T;\nT = TRANSLATE(object_name = S, z_dist = 1.0);\n"
+        "GEOMETRY M;\nM = P1 + T;",
+    )
+    assert _built_items(model) == {"P1"}
+    assert [d.code for d in diagnostics].count("ERG_SKIPPED_TRANSFORM") == 2
+    assert "ERG_SKIPPED_OPERAND" in diagnostics.codes()
+    assert not [d for d in diagnostics if d.severity == "error"]
+
+
+# -- property tables, orthotropic bulks, through-thickness ------------------
+
+# cp(T): 500 at -100, 800 at 0, 1000 at 100.
+_CP_TABLE = (
+    "REAL cp_data[3, 2] = {-100.0, 500.0, 0.0, 800.0, 100.0, 1000.0};\n"
+    'PROPERTY cp = DEFINE_PROPERTY(data = cp_data, dependence = "TEMPERATURE");\n'
+)
+
+
+def _shell(bulk: str, extra: str = "") -> str:
+    return (
+        "GEOMETRY P;\n"
+        f"P = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, bulk = {bulk}, thick = 0.001{extra});"
+    )
+
+
+def _read_bulk(tmp_path: Path, body: str, temperature_units: ErgTemperatureUnits = "C") -> tuple:
+    """Read *body* with a plate P and return P's side-1 material and the diagnostics."""
+    path = tmp_path / "model.erg"
+    path.write_text(f"BEGIN_MODEL M\n{body}\nEND_MODEL\n", encoding="utf-8")
+    model = GeometryModel("M")
+    diagnostics = model.io.read_esatan_erg(path, temperature_units=temperature_units)
+    return model.get_item("P").thermal_mesh.side1_material, diagnostics
+
+
+def _of(diagnostics: DiagnosticCollector, code: str) -> list[Diagnostic]:
+    return [d for d in diagnostics.items if d.code == code]
+
+
+def test_a_bulk_naming_a_property_follows_its_table(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(
+        tmp_path,
+        _CP_TABLE + "BULK A;\nDEFINE_BULK (bulk = A, density = 2700.0, sp_heat = cp, "
+        'type = "Isotropic", cond = cp);\n' + _shell("A"),
+    )
+    assert (material.density, material.specific_heat, material.conductivity) == (
+        2700.0,
+        800.0,
+        800.0,
+    )
+    # The numbers are the values at 0 degC; the model follows the table.
+    assert (material.specific_heat_table, material.conductivity_table) == ("cp", "cp")
+    assert not _of(diagnostics, "ERG_PROPERTY_FROZEN")
+    # The table spans negative temperatures, so a Celsius axis is plausible.
+    assert not _of(diagnostics, "ERG_PROPERTY_SCALE")
+
+
+def test_a_kelvin_table_is_read_at_273_15(tmp_path: Path) -> None:
+    # Linear between (200, 500) and (300, 1000): 500 + 73.15 * 5 = 865.75.
+    table = (
+        "REAL k_data[4] = {200.0, 500.0, 300.0, 1000.0};\n"
+        'PROPERTY k = DEFINE_PROPERTY(data = k_data, dependence = "TEMPERATURE");\n'
+    )
+    body = table + "BULK A = [2700.0, k, 1.0];\n" + _shell("A")
+    material, diagnostics = _read_bulk(tmp_path, body, temperature_units="K")
+    assert material.specific_heat == pytest.approx(865.75)
+    assert not _of(diagnostics, "ERG_PROPERTY_SCALE")
+    # Read as Celsius, x = 0 lies below the table: its first value, and a
+    # warning that the axis looks like kelvin.
+    material, diagnostics = _read_bulk(tmp_path, body)
+    assert material.specific_heat == 500.0
+    (scale,) = _of(diagnostics, "ERG_PROPERTY_SCALE")
+    assert 'temperature_units="K"' in scale.message
+
+
+def test_a_celsius_table_read_as_kelvin_is_flagged(tmp_path: Path) -> None:
+    _, diagnostics = _read_bulk(
+        tmp_path, _CP_TABLE + "BULK A = [2700.0, cp, 1.0];\n" + _shell("A"), temperature_units="K"
+    )
+    assert _of(diagnostics, "ERG_PROPERTY_SCALE")
+
+
+def test_a_step_wise_table_takes_the_step_it_is_on(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(
+        tmp_path,
+        "REAL d[3, 2] = {-100.0, 500.0, -10.0, 700.0, 50.0, 1000.0};\n"
+        'PROPERTY cp = DEFINE_PROPERTY(data = d, dependence = "TEMPERATURE", '
+        'interpolation = "step-wise");\n' + "BULK A = [2700.0, cp, 1.0];\n" + _shell("A"),
+    )
+    assert material.specific_heat == 700.0
+    # A step is not a table the model follows: the value stays, and is reported.
+    assert not material.specific_heat_table
+    (frozen,) = _of(diagnostics, "ERG_PROPERTY_FROZEN")
+    assert frozen.severity == "warning"
+    assert "A.SP_HEAT = cp (700)" in frozen.message
+
+
+def test_bulk_fields_and_triples_take_property_values(tmp_path: Path) -> None:
+    material, _ = _read_bulk(
+        tmp_path,
+        _CP_TABLE + "BULK A;\nA = [10.0, 20.0, 30.0];\nA.COND = cp;\n" + _shell("A"),
+    )
+    assert (material.density, material.specific_heat, material.conductivity) == (
+        10.0,
+        20.0,
+        800.0,
+    )
+
+
+def test_a_property_that_gives_no_value_is_an_error_not_a_silent_zero(tmp_path: Path) -> None:
+    cases = {
+        "density": _CP_TABLE + "BULK A = [cp, 900.0, 1.0];\n",
+        "time": "REAL d[4] = {0.0, 1.0, 10.0, 2.0};\n"
+        'PROPERTY cp = DEFINE_PROPERTY(data = d, dependence = "TIME");\n'
+        "BULK A = [2700.0, cp, 1.0];\n",
+        "undefined": "PROPERTY cp;\nBULK A = [2700.0, cp, 1.0];\n",
+    }
+    for case, body in cases.items():
+        _, diagnostics = _read_bulk(tmp_path, body + _shell("A"))
+        (unusable,) = _of(diagnostics, "ERG_PROPERTY_UNUSABLE")
+        assert unusable.severity == "error", case
+        assert "0 is used" in unusable.message, case
+
+
+def test_a_define_bulk_value_that_is_not_a_number_is_reported(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(
+        tmp_path,
+        'BULK A;\nDEFINE_BULK (bulk = A, density = 2700.0, sp_heat = unknown, type = "Isotropic", '
+        "cond = 1.0);\n" + _shell("A"),
+    )
+    assert material.specific_heat == 0.0
+    assert any("sp_heat" in d.message for d in _of(diagnostics, "ERG_BAD_BULK"))
+
+
+def test_an_orthotropic_bulk_keeps_cond1(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(
+        tmp_path,
+        "BULK O;\nDEFINE_BULK (bulk = O, density = 1900.0, sp_heat = 700.0, "
+        'type = "Orthotropic", cond1 = 150.0, cond2 = 140.0, cond3 = 1.0);\n' + _shell("O"),
+    )
+    assert material.conductivity == 150.0
+    (note,) = _of(diagnostics, "ERG_ORTHOTROPIC_BULK")
+    assert "cond2 = 140" in note.message
+    assert "cond3 = 1" in note.message
+
+
+def test_conductance_and_emittance_under_bulk_are_no_through_thickness(tmp_path: Path) -> None:
+    # Under BULK the source format ignores them too.
+    _, diagnostics = _read_bulk(
+        tmp_path,
+        "BULK A = [2700.0, 900.0, 1.0];\n"
+        + _shell("A", ', through_cond = "BULK", conductance = 5.0, emittance = 0.5'),
+    )
+    assert not _of(diagnostics, "ERG_THROUGH_THICKNESS")
+
+
+def test_a_rebound_variable_is_reported_only_after_it_was_used(tmp_path: Path) -> None:
+    _, diagnostics = _read_bulk(
+        tmp_path,
+        "REAL W = 1.0;\nW = 2.0;\nBULK A = [2700.0, 900.0, 1.0];\n" + _shell("A"),
+    )
+    assert not _of(diagnostics, "ERG_REBOUND_VARIABLE")
+    _, diagnostics = _read_bulk(
+        tmp_path,
+        "REAL W = 1.0;\nBULK A = [2700.0, 900.0, W];\nW = 2.0;\n" + _shell("A"),
+    )
+    assert _of(diagnostics, "ERG_REBOUND_VARIABLE")
+
+
+def test_temperature_units_must_be_c_or_k(tmp_path: Path) -> None:
+    path = tmp_path / "model.erg"
+    path.write_text("BEGIN_MODEL M\nEND_MODEL\n", encoding="utf-8")
+    units = cast("ErgTemperatureUnits", "F")
+    with pytest.raises(ValueError, match="temperature_units"):
+        GeometryModel("M").io.read_esatan_erg(path, temperature_units=units)
+
+
+# -- node numbers: per-direction steps, face selections, sub-models ---------
+
+
+def _grid(name: str, n1: int, n2: int, extra: str = "") -> str:
+    return (
+        f"GEOMETRY {name};\n{name} = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "
+        f"nodes1 = {n1}, nodes2 = {n2}{extra});\n"
+    )
+
+
+def _numbers(model: GeometryModel, name: str, side: int = 1) -> list[int]:
+    mesh = model.get_item(name).thermal_mesh
+    n1, n2 = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
+    return [mesh.node_of(i, j, side) for j in range(n2) for i in range(n1)]
+
+
+def test_per_direction_steps_that_one_step_reproduces_are_kept(tmp_path: Path) -> None:
+    # Face (i, j) is nbase + i * d1 + j * d2; one step is exact when d2 = d1 * n1,
+    # on a single row (d2 unused) or a single column (d1 unused).
+    model, diagnostics = build(
+        tmp_path,
+        _grid("A", 3, 2, ", nbase1 = 100, ndelta1_1 = 2, ndelta1_2 = 6")
+        + _grid("B", 3, 1, ", nbase1 = 200, ndelta1_1 = 5, ndelta1_2 = 99")
+        + _grid("C", 1, 3, ", nbase1 = 300, ndelta1_1 = 7, ndelta1_2 = 4")
+        + _grid("D", 2, 2, ", nbase1 = 400, ndelta1_2 = 2"),
+    )
+    assert _numbers(model, "A") == [100, 102, 104, 106, 108, 110]
+    assert _numbers(model, "B") == [200, 205, 210]
+    assert _numbers(model, "C") == [300, 304, 308]
+    assert _numbers(model, "D") == [400, 401, 402, 403]
+    assert "ERG_PER_DIRECTION_NDELTA" not in diagnostics.codes()
+
+
+def test_per_direction_steps_no_single_step_gives_are_kept(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _grid("A", 2, 3, ", nbase1 = 1000, ndelta1_1 = 1, ndelta1_2 = 10")
+    )
+    assert _numbers(model, "A") == [1000, 1001, 1010, 1011, 1020, 1021]
+    assert "ERG_PER_DIRECTION_NDELTA" not in diagnostics.codes()
+
+
+def _faces(name: str, face: int, base: int) -> str:
+    return f"DEFINE_GEOMETRY_ATTRIBUTES(geometry = {name}, faces = {{{face}}}, nbase = {base});\n"
+
+
+def test_face_selections_number_the_cells_they_name(tmp_path: Path) -> None:
+    # Faces 2k - 1 and 2k are the two sides of cell k.
+    body = _grid("R", 3, 1, ", nbase1 = 9, nbase2 = 9") + "".join(
+        _faces("R", face, 100 + 2 * ((face - 1) // 2)) for face in range(1, 7)
+    )
+    model, diagnostics = build(tmp_path, body)
+    assert _numbers(model, "R", 1) == [100, 102, 104]
+    assert _numbers(model, "R", 2) == [100, 102, 104]
+    assert "ERG_ATTRIBUTE_SELECTION" not in diagnostics.codes()
+
+
+def test_face_selections_may_number_cells_downwards(tmp_path: Path) -> None:
+    body = _grid("R", 3, 1, ", nbase1 = 9, nbase2 = 9") + "".join(
+        _faces("R", face, 104 - 2 * ((face - 1) // 2)) for face in range(1, 7)
+    )
+    model, diagnostics = build(tmp_path, body)
+    assert _numbers(model, "R", 1) == [104, 102, 100]
+    assert _numbers(model, "R", 2) == [104, 102, 100]
+    assert "ERG_ATTRIBUTE_SELECTION" not in diagnostics.codes()
+
+
+def test_face_numbers_that_break_the_step_are_reported(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path, _grid("R", 3, 1, ", nbase1 = 1, nbase2 = 11") + _faces("R", 3, 50)
+    )
+    (note,) = [d for d in diagnostics.items if d.code == "ERG_ATTRIBUTE_SELECTION"]
+    assert "surface 1" in note.message
+    # Side 1 keeps its own numbering; side 2 was not named.
+    assert _numbers(model, "R", 1) == [1, 2, 3]
+    assert _numbers(model, "R", 2) == [11, 12, 13]
+
+
+def test_face_selections_with_other_attributes_stay_unapplied(tmp_path: Path) -> None:
+    model, diagnostics = build(
+        tmp_path,
+        _grid("R", 2, 1, ", nbase1 = 1")
+        + "DEFINE_GEOMETRY_ATTRIBUTES(geometry = R, faces = {1}, nbase = 7, "
+        + 'activity = "Conductive");\n'
+        + "DEFINE_GEOMETRY_ATTRIBUTES(geometry = R, faces = {1, 3}, nbase = 7);",
+    )
+    assert [d.code for d in diagnostics.items].count("ERG_ATTRIBUTE_SELECTION") == 2
+    assert _numbers(model, "R", 1) == [1, 2]
+
+
+def test_two_sub_models_on_one_node_number_is_an_error(tmp_path: Path) -> None:
+    body = _grid("A", 1, 1, ', nbase1 = 1000, model1 = "SA"') + _grid(
+        "B", 1, 1, ', nbase1 = 1000, model1 = "SB"'
+    )
+    _, diagnostics = build(tmp_path, body)
+    (clash,) = [d for d in diagnostics.items if d.code == "ERG_SUBMODEL_NODE_CLASH"]
+    assert clash.severity == "error"
+    assert "1000 (SA, SB)" in clash.message
+    _, diagnostics = build(tmp_path, body.replace('"SB"', '"SA"'))
+    assert "ERG_SUBMODEL_NODE_CLASH" not in diagnostics.codes()
+
+
+def test_dropped_side_attributes_are_counted_once_per_file(tmp_path: Path) -> None:
+    _, diagnostics = build(
+        tmp_path,
+        _grid("A", 1, 1, ', label1 = "a", criticality1 = "HIGH", model1 = ""')
+        + _grid("B", 1, 1, ', label1 = "b", label2 = "c", model1 = ""'),
+    )
+    (label,) = [d for d in diagnostics.items if d.code == "ERG_DROPPED_LABEL"]
+    assert label.message.startswith("3 surface(s)")
+    assert [d.code for d in diagnostics.items].count("ERG_DROPPED_CRITICALITY") == 1
+    # An empty sub-model name is the top model: nothing is lost.
+    assert "ERG_DROPPED_SUBMODEL" not in diagnostics.codes()

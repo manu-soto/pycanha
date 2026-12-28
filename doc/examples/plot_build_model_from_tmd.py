@@ -88,9 +88,9 @@ for i in range(nodes.num_nodes):
     if nodes.get_node_num_from_idx(i) not in (2000, 99999):
         nodes.get_node_from_idx(i).T = 273.15
 
-solver = model.solvers.sslu
-solver.max_iters = 100
-solver.abstol_temp = 1e-4
+solver = model.solvers.steady.steady_state
+solver.max_iterations = 100
+solver.tolerance = 1e-4
 solver.initialize()
 solver.solve()
 
@@ -110,9 +110,9 @@ for i in range(nodes.num_nodes):
     if nodes.get_node_num_from_idx(i) != 99999:
         nodes.get_node_from_idx(i).T = 273.15 - 10.0
 
-solver = model.solvers.tscnrlds
-solver.max_iters = 100
-solver.abstol_temp = 1e-7
+solver = model.solvers.transient.crank_nicolson
+solver.max_iterations = 100
+solver.tolerance = 1e-7
 solver.set_simulation_time(0.0, 10000.0, 1.0, 100.0)
 solver.initialize()
 solver.solve()

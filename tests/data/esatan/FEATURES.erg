@@ -1089,9 +1089,250 @@ BANK = BANK_IMPLICIT + BANK_EXPLICIT + BANK_INACTIVE + BANK_ACTIVITIES + BANK_SI
     BANK_POSITIONS + BANK_THROUGH_THICKNESS + BANK_COLOURS;
 
 /* ------------------------------------------------------------------ */
+/* Planar cutting tools (PLANAR, 64 000).  A half-space cuts as the    */
+/* plane z = height and a flat shell as the plane it lies in; each     */
+/* takes away one side of it, chosen by its sense.  Every wall is      */
+/* 0.2 x 0.1 m, 2 x 2 cells, standing in a vertical plane.             */
+/* ------------------------------------------------------------------ */
+
+/* sense = -1: what lies below z = 0.03 goes. */
+
+GEOMETRY PLANE_LOW_WALL;
+PLANE_LOW_WALL = SHELL_RECTANGLE(
+    point1 = [0.00000000, 6.00000000, 0.00000000],
+    point2 = [0.20000000, 6.00000000, 0.00000000],
+    point4 = [0.00000000, 6.00000000, 0.10000000],
+    nodes1 = 2,
+    nodes2 = 2,
+    nbase1 = 64000,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY HS_BELOW;
+HS_BELOW = SHELL_HALF_SPACE(
+    height = 0.03000000,
+    sense = -1);
+
+GEOMETRY PLANE_LOW;
+PLANE_LOW = PLANE_LOW_WALL - HS_BELOW;
+
+/* The default sense: what lies above z = 0.07 goes. */
+
+GEOMETRY PLANE_HIGH_WALL;
+PLANE_HIGH_WALL = SHELL_RECTANGLE(
+    point1 = [0.00000000, 6.50000000, 0.00000000],
+    point2 = [0.20000000, 6.50000000, 0.00000000],
+    point4 = [0.00000000, 6.50000000, 0.10000000],
+    nodes1 = 2,
+    nodes2 = 2,
+    nbase1 = 64100,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY HS_ABOVE;
+HS_ABOVE = SHELL_HALF_SPACE(
+    height = 0.07000000);
+
+GEOMETRY PLANE_HIGH;
+PLANE_HIGH = PLANE_HIGH_WALL - HS_ABOVE;
+
+/* A half-space is placed like any shell: turned about Y its plane is
+   x = 0, then moved to x = 0.05. */
+
+GEOMETRY PLANE_SIDE_WALL;
+PLANE_SIDE_WALL = SHELL_RECTANGLE(
+    point1 = [0.00000000, 7.00000000, 0.00000000],
+    point2 = [0.20000000, 7.00000000, 0.00000000],
+    point4 = [0.00000000, 7.00000000, 0.10000000],
+    nodes1 = 2,
+    nodes2 = 2,
+    nbase1 = 64200,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY HS_TURNED;
+HS_TURNED = SHELL_HALF_SPACE();
+HS_TURNED = ROTATE(object_name = HS_TURNED, y_ang = 90.00000000);
+HS_TURNED = TRANSLATE(object_name = HS_TURNED, x_dist = 0.05000000);
+
+GEOMETRY PLANE_SIDE;
+PLANE_SIDE = PLANE_SIDE_WALL - HS_TURNED;
+
+/* A flat shell much smaller than the wall still cuts along its whole plane. */
+
+GEOMETRY PLANE_FLAT_WALL;
+PLANE_FLAT_WALL = SHELL_RECTANGLE(
+    point1 = [0.00000000, 7.50000000, 0.00000000],
+    point2 = [0.20000000, 7.50000000, 0.00000000],
+    point4 = [0.00000000, 7.50000000, 0.10000000],
+    nodes1 = 2,
+    nodes2 = 2,
+    nbase1 = 64300,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY FLAT_TOOL;
+FLAT_TOOL = SHELL_SCS_RECTANGLE(
+    xmin = 0.00000000,
+    xmax = 0.02000000,
+    ymin = 7.49000000,
+    ymax = 7.51000000,
+    height = 0.05000000,
+    sense = -1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY PLANE_FLAT;
+PLANE_FLAT = PLANE_FLAT_WALL - FLAT_TOOL;
+
+GEOMETRY PLANAR;
+PLANAR = PLANE_LOW + PLANE_HIGH + PLANE_SIDE + PLANE_FLAT;
+
+/* ------------------------------------------------------------------ */
+/* Copies, deletions and node numbers set after the fact              */
+/* (EDITS, 64 400 upwards).                                            */
+/* ------------------------------------------------------------------ */
+
+/* TRANSLATE into another name makes a moved copy and leaves the source;
+   the copy is numbered again straight after. */
+
+GEOMETRY COPY_SOURCE;
+COPY_SOURCE = SHELL_SCS_RECTANGLE(
+    xmin = 0.00000000,
+    xmax = 0.20000000,
+    ymin = 8.00000000,
+    ymax = 8.10000000,
+    nodes1 = 2,
+    nodes2 = 1,
+    nbase1 = 64400,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY COPY_MOVED;
+COPY_MOVED = TRANSLATE(object_name = COPY_SOURCE, z_dist = 0.50000000);
+
+DEFINE_GEOMETRY_ATTRIBUTES(geometry = COPY_MOVED, shell_surfaces = {1, 2}, nbase = 64500);
+
+/* A target deleted after the cut was made: the cut keeps the other one. */
+
+GEOMETRY DEL_KEEP;
+DEL_KEEP = SHELL_SCS_RECTANGLE(
+    xmin = 0.00000000,
+    xmax = 0.20000000,
+    ymin = 8.50000000,
+    ymax = 8.70000000,
+    nodes1 = 2,
+    nodes2 = 2,
+    nbase1 = 64600,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY DEL_GONE;
+DEL_GONE = SHELL_SCS_RECTANGLE(
+    xmin = 0.30000000,
+    xmax = 0.50000000,
+    ymin = 8.50000000,
+    ymax = 8.70000000,
+    nbase1 = 64650,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+GEOMETRY DEL_TOOL;
+DEL_TOOL = SHELL_SCS_CYLINDER(
+    radius = 0.03000000,
+    hmin = -0.05000000,
+    hmax = 0.05000000,
+    sense = -1,
+    opt1 = Black,
+    opt2 = Black);
+DEL_TOOL = TRANSLATE(object_name = DEL_TOOL, x_dist = 0.10000000, y_dist = 8.60000000);
+
+GEOMETRY DEL_CUT;
+DEL_CUT = DEL_KEEP + DEL_GONE - DEL_TOOL;
+
+DELETE_GEOMETRY(geometry = DEL_GONE);
+
+/* A step along direction 1 given afterwards: faces 64700, 64702, 64704,
+   64706, the step along direction 2 following as twice the first. */
+
+GEOMETRY DGA_STEPS;
+DGA_STEPS = SHELL_SCS_RECTANGLE(
+    xmin = 0.00000000,
+    xmax = 0.20000000,
+    ymin = 9.00000000,
+    ymax = 9.20000000,
+    nodes1 = 2,
+    nodes2 = 2,
+    opt1 = Black,
+    opt2 = Black);
+
+DEFINE_GEOMETRY_ATTRIBUTES(geometry = DGA_STEPS, shell_surfaces = {1, 2}, nbase = 64700,
+    ndelta1 = 2);
+
+/* One cell renumbered by face: face 3 is surface 1 of the second cell,
+   which becomes 64805 while the first stays 64800. */
+
+GEOMETRY FACE_NUMBERS;
+FACE_NUMBERS = SHELL_SCS_RECTANGLE(
+    xmin = 0.00000000,
+    xmax = 0.20000000,
+    ymin = 9.50000000,
+    ymax = 9.60000000,
+    nodes1 = 2,
+    nodes2 = 1,
+    nbase1 = 64800,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black);
+
+DEFINE_GEOMETRY_ATTRIBUTES(geometry = FACE_NUMBERS, faces = {3}, nbase = 64805);
+
+/* A conductivity given as a table against temperature in Celsius. */
+
+REAL k_table[2, 2] =
+    {-100.00000000, 150.00000000,
+    100.00000000, 170.00000000};
+
+PROPERTY K_TEMP;
+K_TEMP = DEFINE_PROPERTY(
+    data = k_table,
+    dependence = "TEMPERATURE");
+
+BULK TableAlu;
+DEFINE_BULK (
+    bulk = TableAlu,
+    density = 2700.00000000,
+    sp_heat = 900.00000000,
+    type = "Isotropic",
+    cond = K_TEMP);
+
+GEOMETRY PROP_PLATE;
+PROP_PLATE = SHELL_SCS_RECTANGLE(
+    xmin = 0.00000000,
+    xmax = 0.20000000,
+    ymin = 10.00000000,
+    ymax = 10.20000000,
+    nbase1 = 64900,
+    ndelta1 = 1,
+    opt1 = Black,
+    opt2 = Black,
+    bulk = TableAlu,
+    thick = 0.00200000);
+
+GEOMETRY EDITS;
+EDITS = COPY_SOURCE + COPY_MOVED + DEL_CUT + DGA_STEPS + FACE_NUMBERS + PROP_PLATE;
+
+/* ------------------------------------------------------------------ */
 
 FEATURES = STATIC_ASM + KINEMATIC_ASM + SOLO + MIXED + ATTRS + SPLIT_DELTA + AUTO_NUM +
     MOVED + CLEARED + DROPPED_ATTRS + INSULATED + LATE_CONE + PT_ARRAY + HOLED + FACES +
-    BANK;
+    BANK + PLANAR + EDITS;
 
 END_MODEL

@@ -111,7 +111,10 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "SHELL_TORUS": _Entry("primitive"),
     "SHELL_HALF_SPACE": _Entry(
-        "cutter", "the plane z = height; only ever a cutter, with no surface", status="supported"
+        "primitive",
+        "the plane z = height, cutting with either sense; it only cuts, so it is never "
+        "part of the model",
+        status="supported",
     ),
     "SHELL_PIPE": _Entry("component", _PIPES),
     "SHELL_PIPE_BEND": _Entry("component", _PIPES),
@@ -160,7 +163,7 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "cut with a planar cutter": _Entry(
         "structure",
-        "a flat shell or a SHELL_HALF_SPACE cuts as its plane, with either sense",
+        "a flat shell or a SHELL_HALF_SPACE cuts away one side of its plane, either sense",
         status="supported",
     ),
     "cut with a box": _Entry(
@@ -181,8 +184,11 @@ _INVENTORY: Mapping[str, _Entry] = {
         status="supported",
     ),
     "TRANSLATE": _Entry("transform", status="supported"),
-    "moved copy (A = TRANSLATE / ROTATE of B)": _Entry(
-        "transform", "the copy is not built and B is not moved; reported", status="unsupported"
+    "copy by TRANSLATE / ROTATE": _Entry(
+        "transform",
+        "Y = TRANSLATE(object_name = X, ...) makes Y a moved copy and leaves X; the parts "
+        "of a copied group are named after the copy",
+        status="supported",
     ),
     "ROTATE / TRANSLATE in a configuration": _Entry(
         "transform", "not applied to the nominal placement; reported", status="unsupported"
@@ -236,7 +242,10 @@ _INVENTORY: Mapping[str, _Entry] = {
     "label1 / label2": _Entry("attribute", status="dropped"),
     "criticality1 / criticality2": _Entry("attribute", status="dropped"),
     "model1 / model2 (sub-model)": _Entry(
-        "attribute", "the most valuable loss for correlating results", status="dropped"
+        "attribute",
+        "the most valuable loss for correlating results; two sub-models on one node "
+        "number are an error",
+        status="dropped",
     ),
     "analysis_type Finite Element": _Entry(
         "attribute", "imported as lumped parameter, a semantic change", status="dropped"
@@ -254,7 +263,9 @@ _INVENTORY: Mapping[str, _Entry] = {
         "material", "[density, specific heat, conductivity]", status="supported"
     ),
     "DEFINE_BULK": _Entry("material", status="supported"),
-    "orthotropic bulk": _Entry("material", "only the first conductivity is kept", status="lossy"),
+    "orthotropic bulk": _Entry(
+        "material", "cond1 is kept as the single conductivity", status="lossy"
+    ),
     "OPTICAL + 8-value row": _Entry(
         "material", "the two diffuse reflectivities are derived", status="supported"
     ),
@@ -311,6 +322,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "DELETE": _Entry(
         "statement", "the name is free again; a geometry leaves the model", status="supported"
     ),
+    "DELETE_GEOMETRY / DELETE_SHELL": _Entry(
+        "statement", "also takes a part out of a cut group", status="supported"
+    ),
     "DELETE of one element or environment": _Entry(
         "statement", "parsed and reported; the whole array or optical stays", status="unsupported"
     ),
@@ -324,8 +338,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     "DEFINE_GEOMETRY_ATTRIBUTES": _Entry(
         "statement",
         "shell_surfaces selections; a faces selection giving only an optical is applied to "
-        "those face sides on a core whose meshes hold one per face; other faces, "
-        "solid_surfaces and volumes selections are skipped",
+        "those face sides, and one giving node numbers to one cell while a start and a step "
+        "per direction still number the surface; other faces, solid_surfaces and volumes "
+        "selections are skipped",
         status="lossy",
     ),
     "SET_ATTRIBUTE_RECURSIVE": _Entry("statement", status="supported"),
@@ -344,9 +359,10 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "PROPERTY / DEFINE_PROPERTY": _Entry(
         "statement",
-        "a table over the temperature (degC, held in K) that a bulk triple takes as its "
-        "conductivity or specific heat is applied as the material's table, linear inside and "
-        "held at its ends outside; any other use stays a record, reported as not applied",
+        "a table over the temperature (in degC, or in K with temperature_units) that a bulk "
+        "takes as its conductivity or specific heat is applied as the material's table, linear "
+        "inside and held at its ends outside; a step-wise one gives its value at 0 degC "
+        "(ERG_PROPERTY_FROZEN); any other use stays a record, reported as not applied",
         status="supported" if _BULKS_TAKE_TABLES else "unsupported",
     ),
     "GROUP": _Entry("statement", "kept as a record of the read, not applied", status="unsupported"),
@@ -405,7 +421,17 @@ _PATTERNS: Mapping[str, str] = {
     "cut (-), sense = +1": (
         r"(?s)\b(\w+)\s*=\s*[\w.]+\s*\(\s*(?:[^()]*?,)?\s*sense\s*=\s*1\b.*?-\s*\1\b"
     ),
-    "cut with a planar cutter": r"SHELL_HALF_SPACE",
+    # A half-space, or a flat shell found as the operand of a subtraction.
+    "cut with a planar cutter": (
+        r"(?s)SHELL_HALF_SPACE\s*\(|\b(\w+)\s*=\s*SHELL_(?:SCS_)?(?:RECTANGLE|TRIANGLE"
+        r"|QUADRILATERAL|DISC)\s*\(.*?-\s*\1\b"
+    ),
+    # A transformation whose result is not the object it moves.
+    "copy by TRANSLATE / ROTATE": (
+        r"\b(\w+)\s*=\s*(?:TRANSLATE|ROTATE)\s*\(\s*object_name\s*=\s*(?!\1\b)\w+"
+    ),
+    "DELETE_GEOMETRY / DELETE_SHELL": r"\bDELETE_(?:GEOMETRY|SHELL)\s*\(",
+    "PROPERTY / DEFINE_PROPERTY": r"\bDEFINE_PROPERTY\s*\(",
     # Both operators in one assignment, which says the cut applies to the
     # combination.  Matched from the `=` to the statement's semicolon so that a
     # `+` and a `-` in two neighbouring statements cannot pass for one.

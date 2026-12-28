@@ -1,53 +1,54 @@
 Transient solving
 =================
 
-:class:`~pycanha.solvers.TSCNRLDS` integrates the model in time. It is a
-Crank-Nicolson scheme with radiative linearization and direct sparse
-factorization.
+:class:`~pycanha.solvers.transient.CrankNicolson` integrates the model in time
+with a Crank-Nicolson scheme, linearising radiation at every step.
 
 Setting up the integration
 --------------------------
 
 .. code-block:: python
 
-   solver = tm.solvers.tscnrlds
+   solver = tm.solvers.transient.crank_nicolson
    solver.set_simulation_time(
-       start_time=0.0,        # [s]
-       end_time=100_000.0,    # [s]
-       dtime=100.0,           # integration timestep [s]
-       output_stride=1000.0,  # store a result every 1000 s
+       0.0,         # start [s]
+       100_000.0,   # end [s]
+       100.0,       # time step [s]
+       1000.0,      # store a result every 1000 s
    )
    solver.initialize()
    solver.solve()
    solver.deinitialize()
 
-``output_stride`` sets how often results are stored. A large stride keeps the
-output small when the timestep is short.
+The four values are also settings of their own: ``start_time``, ``end_time``,
+``time_step`` (required) and ``output_interval``. An output interval of 0 stores
+only the start and the end; a large one keeps the output small when the time
+step is short. ``output_attributes`` chooses the node attributes stored at each
+output (the temperatures by default), and ``capacity_delta`` adds a capacity
+[J/K] to every node so that nodes without one can be integrated.
+
+``tolerance`` and ``max_iterations`` bound the iterations of each time step.
 
 Factorisation
 -------------
 
-TSCNRLDS takes the same ``engine`` and ``solver_type`` as SSLU (see
-:doc:`steady_state`), except ``LDLT``: the transient matrix is factorised with
-LU. The default factorises every changed matrix completely, so every step is
-exact.
+The transient solver takes the same ``storage``, ``backend``,
+``factorization`` and backend options as the steady state (see
+:doc:`steady_state`). The default factorises every changed matrix completely,
+so every step is exact.
 
-Because the matrix changes little from one step to the next, an iterative step
-preconditioned by the previous factorisation saves most of the work per step.
-It needs the ``ONE_LEVEL`` or ``MIN_DEGREE`` type (MKL only):
+The matrix changes little from one step to the next, so iterating on the
+factors of an earlier step saves most of the work per step:
 
 .. code-block:: python
 
-   from pycanha.solvers import DirectSolverType
-
-   solver = tm.solvers.tscnrlds
-   solver.solver_type = DirectSolverType.MIN_DEGREE
-   solver.pardiso_iparm_3 = 61     # iterate to a relative residual of 1e-6
+   solver = tm.solvers.transient.crank_nicolson
+   solver.reuse_factors = True
    solver.initialize()
 
-``pardiso_iparm_3 = 10 * L + 1`` stops the iteration at a relative residual of
-:math:`10^{-L}`, and that residual stays in every step. ``0`` (the default)
-switches the iteration off.
+With PARDISO this uses the one-level factorisation, which ``initialize()``
+selects. ``reuse_tolerance`` (default ``1e-2``) is the relative residual at
+which the iteration stops.
 
 Initial conditions
 ------------------
@@ -63,8 +64,8 @@ The solver starts from the current node temperatures. Set them before
 Reading the results
 -------------------
 
-The results are stored in a :class:`~pycanha.tmm.ThermalData` container. Take
-it from the solver:
+The results are stored in the model's thermal data, in the output model of the
+solver:
 
 .. code-block:: python
 
@@ -73,8 +74,9 @@ it from the solver:
    times = output_model.T.times      # time samples [s]
    values = output_model.T.values    # (n_steps, n_nodes) [K]
 
-Temperature columns are ordered by node index, not by node number. Map a
-node number to its column with
+Its name is ``output_name`` (the solver type in lower case by default).
+Temperature columns are ordered by node index, not by node number. Map a node
+number to its column with
 :meth:`~pycanha_core.tmm.Nodes.get_idx_from_node_num`:
 
 .. code-block:: python
@@ -90,3 +92,16 @@ node number to its column with
    plt.xlabel("Time [h]")
    plt.ylabel("Temperature [K]")
    plt.show()
+
+Sensitivities
+-------------
+
+:class:`~pycanha.solvers.sensitivity.JacobianPropagation`
+(``tm.solvers.sensitivity.jacobian_propagation``) integrates the model like
+the transient solver and, at the same time, the derivative of every
+temperature with respect to the parameters the formulas depend on. It takes the
+same settings except ``reuse_factors``. ``parameter_names`` lists the
+parameters the formulas use, and ``derivative_parameter_names`` the ones whose
+derivatives are propagated (the columns of the ``JAC`` output). The
+:doc:`/auto_examples/plot_correlation_4node` example uses it to correlate a
+model against measurements.

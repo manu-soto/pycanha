@@ -68,7 +68,7 @@ Sweeping a parameter
 
    import numpy as np
 
-   solver = tm.solvers.sslu
+   solver = tm.solvers.steady.steady_state
    solver.initialize()
 
    k_values = np.linspace(0.5, 10.0, 50)

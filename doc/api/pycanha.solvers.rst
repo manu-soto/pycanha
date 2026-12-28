@@ -3,48 +3,34 @@
 
 .. currentmodule:: pycanha.solvers
 
-Steady-state and transient solvers. Every solver follows the same
+The solvers are grouped by the question they answer, one submodule each:
+:mod:`pycanha.solvers.steady`, :mod:`pycanha.solvers.transient` and
+:mod:`pycanha.solvers.sensitivity`. A model owns one solver of each type
+(``tm.solvers.steady.steady_state``, ``tm.solvers.transient.crank_nicolson``,
+``tm.solvers.sensitivity.jacobian_propagation``). Every solver follows the same
 ``initialize()``, ``solve()``, ``deinitialize()`` lifecycle. See
 :doc:`/user_guide/steady_state` and :doc:`/user_guide/transient`.
 
-These base classes are re-exported from :mod:`pycanha_core.solvers` and are
-documented on the :doc:`pycanha_core.solvers` page:
+Everything here is re-exported from :mod:`pycanha_core.solvers` as it is, so
+the objects a model hands back are instances of these classes. The base class
+:class:`~pycanha_core.solvers.Solver`, the registry, the settings, their
+enumerations, the report and the resolution helpers are documented on the
+:doc:`pycanha_core.solvers` page.
 
-* :class:`~pycanha_core.solvers.Solver`
-* :class:`~pycanha_core.solvers.SteadyStateSolver`
-* :class:`~pycanha_core.solvers.TransientSolver`
-* :class:`~pycanha_core.solvers.TSCN`
-* :class:`~pycanha_core.solvers.TSCNRL`
+Solver types
+------------
 
-So are the solver options, chosen per solver with ``engine`` and
-``solver_type`` (see :doc:`/user_guide/steady_state`):
-:class:`~pycanha_core.solvers.SolverEngine`,
-:class:`~pycanha_core.solvers.DirectSolverType`,
-:class:`~pycanha_core.solvers.IterativeSolverType`,
-:data:`~pycanha_core.solvers.MKL_ENABLED`,
-:func:`~pycanha_core.solvers.default_solver_engine` and
-:func:`~pycanha_core.solvers.resolve_solver_type`.
-
-Steady-state solvers
---------------------
-
-.. autoclass:: SSLU
+.. autoclass:: pycanha.solvers.steady.SteadyState
    :members:
    :show-inheritance:
-   :inherited-members: pycanha_core.solvers.SSLU
    :exclude-members: __dict__, __weakref__, __module__
 
-.. autoclass:: SSLU_CGS
+.. autoclass:: pycanha.solvers.transient.CrankNicolson
    :members:
    :show-inheritance:
-   :inherited-members: pycanha_core.solvers.SSLU_CGS
    :exclude-members: __dict__, __weakref__, __module__
 
-Transient solvers
------------------
-
-.. autoclass:: TSCNRLDS
+.. autoclass:: pycanha.solvers.sensitivity.JacobianPropagation
    :members:
    :show-inheritance:
-   :inherited-members: pycanha_core.solvers.TSCNRLDS
    :exclude-members: __dict__, __weakref__, __module__

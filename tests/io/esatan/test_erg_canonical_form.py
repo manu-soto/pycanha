@@ -125,7 +125,13 @@ def test_the_same_primitives_are_written(
     # A box or a prism *used as geometry* becomes several named faces.  The one
     # used as a cutting tool stays a single solid, so it keeps its own name.
     decomposed = {"SCS_BOX", "PT_BOX", "PT_PRISM", "SCS_PRISM"}
-    expected = set(source) - decomposed
+    # A planar tool cuts as the solid on one side of its plane, and that solid is
+    # what is written, under a name of its own.
+    planar = {"HS_BELOW", "HS_ABOVE", "HS_TURNED", "FLAT_TOOL"}
+    # A deleted shell is gone; a moved copy is a shell of its own.
+    deleted, copied = {"DEL_GONE"}, {"COPY_MOVED"}
+    expected = (set(source) - decomposed - planar - deleted) | copied
+    expected |= {f"{name}_half_space" for name in planar}
     faces = {name for name in written if re.search(r"_face\d$", name)}
     assert set(written) - faces == expected
 

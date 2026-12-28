@@ -37,7 +37,7 @@ def test_node_counts(parsed_steady: pc.ThermalModel) -> None:
 
 
 def test_boundary_node_attributes(parsed_steady: pc.ThermalModel) -> None:
-    # B99999 = 'ENVIRONMENT', T = -270.000000 (degC), stored in kelvin.
+    # B99999 = 'ENVIRONMENT', T = -270.000000; the deck keeps the default TABS.
     assert parsed_steady.tmm.nodes.get_T(99999) == pytest.approx(3.15)
 
 

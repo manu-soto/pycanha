@@ -160,27 +160,40 @@ node pairs of conductors, ``GL(5, probe)``, and in entity references,
 alone (``reader.aliases``).
 
 Temperatures are stored in kelvin. An analysis file writes them in the unit of
-its model -- degrees Celsius unless ``$CONSTANTS`` resets the control constant
-``TABS`` in a ``$CONTROL`` section -- and the reader stores the written value
-plus ``TABS`` (273.15 by default, ``reader.tabs``). Earlier versions stored the
-written value. A node or conductor expression that reads a node temperature,
+its model -- degrees Celsius unless it sets the control constant ``TABS``, in a
+``$CONTROL`` section or in an operations block -- and the reader stores the
+written value plus ``TABS`` (273.15 by default, ``reader.tabs``).
+``temperature_units`` gives that scale instead:
+
+.. code-block:: python
+
+   reader.parse_analysis_file("model.d")                           # TABS of the deck
+   reader.parse_analysis_file("model.d", temperature_units="K")    # or "C", or an offset
+
+With the default ``"auto"``, a deck that sets ``TABS`` more than once, for
+instance in two ``IF`` branches of ``$EXECUTION``, raises: the reader does not
+follow the branches, so pass the scale. An explicit scale wins over the deck's
+``TABS``, with a warning when they differ.
+
+A node or conductor expression that reads a node temperature,
 ``QI5 = 0.1 * T7``, is given that temperature in the model's unit, so it keeps
 its meaning, and ``TABS`` and ``STEFAN`` are known in expressions with the
 defaults of ESATAN-TMS when the file does not set them. As in ESATAN-TMS, the
 temperature of a diffusion node given by an expression is an initial value,
-computed once, while that of a boundary node is a formula. An operations block
-that assigns ``TABS`` is reported: it is not applied.
+computed once, while that of a boundary node is a formula.
 
 Unit designators are converted as ESATAN-TMS converts them, to degrees Celsius:
 on a literal (``72.5[K]``, ``-40.0[F]``, whose sign is part of the literal), on
 the x and y values of an array (``CX(2, 4)[K, .]``), and the ``TEMP = unit``
 option of ``$MODEL`` for the literal temperatures of ``$NODES``. The lookup
 table of such an array holds its temperatures in kelvin, like the nodes; the
-other arrays are registered as written. In a model that resets ``TABS``,
-ESATAN-TMS still converts a designator to degrees Celsius and reads the number
-in the model's unit (``300.0[K]`` is 26.85 K with ``TABS = 0``); the reader does
-the same, with a warning, and reports as an error a ``TABS`` reset that follows
-a designator, which ESATAN-TMS refuses.
+other arrays are registered as written. In a model whose ``$CONTROL`` resets
+``TABS``, ESATAN-TMS still converts a designator to degrees Celsius and reads
+the number in the model's unit (``300.0[K]`` is 26.85 K with ``TABS = 0``); the
+reader does the same, with a warning, and reports as an error a ``TABS`` reset
+that follows a designator, which ESATAN-TMS refuses. Under a scale that
+``temperature_units`` or an operations block gives, a designated literal keeps
+its own unit: ``300.0[K]`` is 300 K.
 
 ``$LOCALS`` are computed in order, each from literals and the locals defined
 before it, and take their declared type (``$INTEGER``, ``$REAL``,

@@ -66,6 +66,16 @@ In the order the file presents them:
   `Radiative`/`Conductive`, `SINGLE` and `DUAL` composition, insulation,
   labels, criticalities and sub-models, a node increment per direction, both
   mesh types, the through-thickness quantities, and colours.
+- **Planar cutting tools** (`PLANAR`, 64 000) — four walls, each cut along a
+  plane: a `SHELL_HALF_SPACE` with `sense = -1`, one with the default sense,
+  one turned and moved to stand vertical, and a small flat shell that cuts
+  along the whole of its plane. Each cut crosses a row or a column of cells, so
+  the surviving area says which side went.
+- **Edits after the fact** (`EDITS`, 64 400 upwards) — a `TRANSLATE` into
+  another name, which copies; a `DELETE_GEOMETRY` of one target of a cut; node
+  numbers and a direction-1 step given by `DEFINE_GEOMETRY_ATTRIBUTES`, once for
+  a whole surface and once for a single face; and a bulk whose conductivity is
+  a `DEFINE_PROPERTY` table.
 
 The constructs the reader **refuses** are deliberately absent: each one changes
 the geometry around it — a refused cutter leaves its target uncut, a refused

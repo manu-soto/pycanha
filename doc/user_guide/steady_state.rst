@@ -4,27 +4,28 @@ Steady-state solving
 A steady-state solver finds the equilibrium temperature of every diffusive
 node. Boundary node temperatures are inputs and do not change.
 
-Solving with SSLU
------------------
+Solving
+-------
 
-:class:`~pycanha.solvers.SSLU` is the default steady-state solver. Radiation is
-linearised around the current temperatures, the linear system is factorised
-completely and solved, and the passes repeat until the temperatures converge. A
-model without radiative couplings is linear and is solved in one pass; a second
-pass confirms it, reusing the factorisation. Every solver follows the same
-lifecycle:
+Every model owns one solver of each type, grouped by the question it answers:
+``tm.solvers.steady``, ``tm.solvers.transient`` and ``tm.solvers.sensitivity``.
+The steady state is :class:`~pycanha.solvers.steady.SteadyState`. Radiation is
+linearised around the current temperatures, the linear system is factorised and
+solved, and the passes repeat until the temperatures converge. A model without
+radiative couplings is linear and is solved in one pass; a second pass confirms
+it, reusing the factorisation. Every solver follows the same lifecycle:
 
 .. code-block:: python
 
-   solver = tm.solvers.sslu
+   solver = tm.solvers.steady.steady_state
    solver.initialize()
    solver.solve()
    solver.deinitialize()
 
-``initialize()`` builds the solver from the current network, so the model must
-be complete before it is called. Adding, removing or retyping nodes after
-``initialize()`` makes ``solve()`` refuse to run and log an error: call
-``initialize()`` again.
+``initialize()`` resolves the settings for the current network and builds the
+solver, so the model must be complete before it is called. Adding, removing or
+retyping nodes or couplings after ``initialize()`` makes ``solve()`` raise
+:class:`~pycanha.solvers.ModelChangedError`: call ``initialize()`` again.
 
 Reading the results
 -------------------
@@ -36,128 +37,145 @@ Node temperatures are updated in place:
    T1 = tmm.nodes.get_T(1)
    print(f"Node 1: {T1:.2f} K")
 
-The node object gives the same value:
+The solver says what the last ``solve()`` did:
 
 .. code-block:: python
 
-   node1 = tmm.nodes.get_node_from_node_num(1)
-   print(f"Node 1: {node1.T:.2f} K")
+   print(solver.converged, solver.iterations, solver.num_factorizations)
+   print(solver.report())
 
-Tolerances
-----------
+Settings
+--------
 
-Set the tolerances before calling ``initialize()``:
+Each setting is an attribute of the solver, and only the settings that apply to
+its type are there (a steady-state solver has no ``time_step``). A setting left
+unset (``None``) takes the solver's default.
 
 .. code-block:: python
 
-   solver.abstol_temp = 1e-4    # temperature convergence [K]
-   solver.abstol_enrgy = 1e-4   # energy balance convergence [W]
-   solver.max_iters = 10        # iterations per solve step
+   solver.tolerance = 1e-4      # [K]: stop when no diffusive T moves more
+   solver.max_iterations = 50   # passes per solve()
 
-Radiative couplings make the system non-linear, so the solver iterates until
-both tolerances are met or ``max_iters`` is reached.
+``tolerance`` and ``max_iterations`` can change at any time. The others are read
+by ``initialize()`` and are frozen while the solver is initialised: changing one
+then raises ``RuntimeError``.
+
+The same values can be held in a :class:`~pycanha.solvers.Settings` and given to
+several solvers; a field that does not apply to a solver is ignored there with
+a warning:
+
+.. code-block:: python
+
+   from pycanha import solvers
+
+   shared = solvers.Settings(tolerance=1e-4, backend=solvers.Backend.EIGEN)
+   tm.solvers.steady.steady_state.set_settings(shared)
+   tm.solvers.transient.crank_nicolson.set_settings(shared)
+
+``solver.explain()`` lists every setting that applies with its effective value
+and where that value comes from, which is the quickest way to see what
+``initialize()`` will do.
 
 Choosing the factorisation
 --------------------------
 
-Two settings decide how the linear system is factorised. ``engine`` is the
-library: :attr:`~pycanha.solvers.SolverEngine.MKL` (Intel MKL PARDISO,
-multi-threaded) in builds with MKL, which is the default when
-:data:`pycanha.solvers.MKL_ENABLED` is true, or
-:attr:`~pycanha.solvers.SolverEngine.EIGEN` (single-threaded, available in
-every build). ``solver_type`` is the factorisation, a
-:class:`~pycanha.solvers.DirectSolverType`:
-
-.. code-block:: python
-
-   from pycanha.solvers import DirectSolverType, SolverEngine
-
-   solver = tm.solvers.sslu
-   solver.engine = SolverEngine.MKL
-   solver.solver_type = DirectSolverType.MIN_DEGREE
-   solver.initialize()
-
-Every type is a complete factorisation, so they all give the same temperatures
-and differ only in time and memory:
+Four settings decide how the linear system is factorised. They all give the
+same temperatures and differ in time and memory:
 
 .. list-table::
    :header-rows: 1
-   :widths: 15 10 75
+   :widths: 20 80
 
-   * - Type
-     - Engine
-     - When to use it
-   * - ``DEFAULT``
-     - both
-     - ``TWO_LEVEL`` with MKL, ``COLAMD`` with Eigen. Start here.
-   * - ``TWO_LEVEL``
-     - MKL
-     - The safe choice: nested dissection ordering and PARDISO's two-level
-       factorisation.
-   * - ``ONE_LEVEL``
-     - MKL
-     - Slightly faster on most models, but with MKL 2025.3 it can stall with 4
-       or more threads on some radiative models. Use it only with
-       ``mkl_threads`` at 2 or below on real radiative models.
-   * - ``MIN_DEGREE``
-     - MKL
-     - Faster on nearly dense models (many radiative couplings per node). Try
-       it when the solver warns that the factorisation is large and nearly
-       dense. Its analysis is slow when a few nodes are coupled to many.
-   * - ``COLAMD``
-     - Eigen
-     - The Eigen default.
-   * - ``AMD``
-     - Eigen
-     - Faster than ``COLAMD`` only when a few nodes are coupled to many.
-   * - ``LDLT``
-     - Eigen
-     - Models without radiative couplings only. Less memory than ``COLAMD``.
-
-With MKL, a model without radiative couplings is factorised with Cholesky
-instead of LU unless ``allow_cholesky`` is set to ``False``; between
-``initialize()`` and ``deinitialize()``, ``solver.uses_cholesky`` tells which
-one was chosen. A
-combination that is not available -- an MKL type with the Eigen engine,
-``LDLT`` with radiative couplings, MKL in a build without it -- makes
-``initialize()`` raise ``ValueError``.
-
-``mkl_threads`` limits the threads PARDISO uses (0 keeps MKL's setting).
-``pardiso_iparm_overrides`` sets PARDISO ``iparm`` entries directly; it is
-meant for diagnosis, and the solver types cover the tested configurations.
-
-Large radiative models: SSLU_CGS
---------------------------------
-
-:class:`~pycanha.solvers.SSLU_CGS` (MKL only) runs the same passes as SSLU but,
-after the first factorisation, first solves each new linearisation iteratively,
-preconditioned by the previous factorisation, and refactorises only when that
-fails. On radiative models, whose matrix changes a little at every pass, this
-saves most of the factorisations:
+   * - Setting
+     - Values
+   * - ``storage``
+     - :attr:`~pycanha.solvers.Storage.SPARSE` (default) or
+       :attr:`~pycanha.solvers.Storage.DENSE`. Dense needs :math:`8n^2` bytes
+       per matrix and pays off for small models whose nodes are coupled to
+       most of the others.
+   * - ``backend``
+     - :attr:`~pycanha.solvers.Backend.PARDISO` (sparse) or
+       :attr:`~pycanha.solvers.Backend.LAPACK` (dense) in builds with MKL,
+       :attr:`~pycanha.solvers.Backend.ACCELERATE` (sparse) on recent macOS,
+       :attr:`~pycanha.solvers.Backend.EIGEN` (both) in every build. Default:
+       the MKL library for the storage when ``pycanha.MKL_ENABLED`` is
+       true, otherwise Accelerate where available, otherwise Eigen.
+   * - ``factorization``
+     - :attr:`~pycanha.solvers.Factorization.AUTO` (default),
+       ``LU`` or ``CHOLESKY``. Cholesky needs a model without radiative
+       couplings; ``AUTO`` picks it for such a model when the backend has it.
+   * - ``threads``
+     - Threads of the PARDISO and LAPACK calls; 0 keeps MKL's setting.
 
 .. code-block:: python
 
-   solver = tm.solvers.sslu_cgs
+   solver = tm.solvers.steady.steady_state
+   solver.storage = solvers.Storage.DENSE
+   solver.backend = solvers.Backend.LAPACK
+   solver.initialize()
+
+A combination that is not available -- Cholesky with radiative couplings,
+PARDISO in a build without MKL -- makes ``initialize()`` raise ``ValueError``.
+
+``solver.auto_configure()`` chooses the storage, backend, factorisation and
+the options below for the current model, keeps every other setting, and returns
+the settings it chose. ``solver.estimate_memory()`` gives the memory the
+current settings need before anything is factorised.
+
+Backend options
+---------------
+
+Each backend has its own group of options, set through its view:
+
+.. code-block:: python
+
+   solver.pardiso.level = solvers.PardisoLevel.ONE_LEVEL
+   solver.pardiso.ordering = solvers.PardisoOrdering.MIN_DEGREE
+   solver.eigen.ordering = solvers.EigenOrdering.AMD
+
+PARDISO's two-level factorisation (``TWO_LEVEL``, the default) is the safe
+choice. ``ONE_LEVEL`` is slightly faster on most models, but with MKL 2025.3 it
+can stall with 4 or more threads on some radiative models; keep ``threads`` at
+2 or below when you use it on one. ``MIN_DEGREE`` ordering is faster on nearly
+dense models, where many nodes are coupled to many. ``solver.pardiso.iparm``
+sets PARDISO ``iparm`` entries directly (``{index: value}``, applied after every
+other setting); it is meant for diagnosis.
+
+Large radiative models: reusing the factors
+-------------------------------------------
+
+The matrix of a radiative model changes a little at every pass. With
+``reuse_factors = True`` (PARDISO or LAPACK) each pass is first solved by
+iterating on the factors of an earlier one, and the matrix is factorised again
+only when that fails, which saves most of the factorisations:
+
+.. code-block:: python
+
+   solver = tm.solvers.steady.steady_state
+   solver.reuse_factors = True
+   solver.reuse_tolerance = 1e-2   # relative residual of the iteration
    solver.initialize()
    solver.solve()
-   solver.deinitialize()
 
-The iteration stops at a relative residual of 1e-6 by default
-(``pardiso_iparm_3 = 61``), and that residual stays in the converged
-temperatures. Use it when that accuracy is enough; use SSLU for exact answers.
-Its ``solver_type`` is an :class:`~pycanha.solvers.IterativeSolverType`:
-``MIN_DEGREE`` (default) or ``ONE_LEVEL``, with the same stall caveat as above.
+Each pass then solves for the change in temperature, so the iteration's
+residual stays in a change that shrinks as the solve converges, not in the
+final temperatures.
+
+``fixed_couplings = True`` promises that no formula or callback changes the
+couplings or capacities during ``solve()``. The constant part of the matrix is
+then built once per ``solve()``. The promise is not checked: a change during
+the run gives wrong results.
 
 Re-using the solver
 -------------------
 
 After ``initialize()``, ``solve()`` can be called any number of times. Values
 changed between calls are picked up, so a sweep does not pay for a new
-initialization on every point:
+initialisation on every point:
 
 .. code-block:: python
 
-   solver = tm.solvers.sslu
+   solver = tm.solvers.steady.steady_state
    solver.initialize()
 
    for k in [0.5, 1.0, 2.0]:

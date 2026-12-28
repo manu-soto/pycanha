@@ -41,7 +41,7 @@ tmm.radiative_couplings.add_coupling(1, 2, 1.0e-7)
 
 start, end, dt, out_dt = 0.0, 200_000.0, 1_000.0, 5_000.0
 
-solver = tm.solvers.tscnrlds
+solver = tm.solvers.transient.crank_nicolson
 solver.set_simulation_time(start, end, dt, out_dt)
 solver.initialize()
 solver.solve()
@@ -69,7 +69,7 @@ tmm2.add_node(n2b)
 tmm2.conductive_couplings.add_coupling(1, 2, 1.0)
 tmm2.radiative_couplings.add_coupling(1, 2, 1.0e-7)
 
-solver2 = tm2.solvers.tscnrlds
+solver2 = tm2.solvers.transient.crank_nicolson
 solver2.set_simulation_time(start, end, dt, out_dt)
 solver2.initialize()
 solver2.solve()
@@ -93,8 +93,8 @@ axes[0].legend()
 axes[1].plot(times / 3600, T1 - T1b)
 axes[1].axhline(0, color="gray", linewidth=0.8, linestyle="--")
 axes[1].set_xlabel("Time [h]")
-axes[1].set_ylabel("$\Delta T$ [K]")
-axes[1].set_title("$\Delta T = T(K_{L_{12}}=0.5) - T(K_{L_{12}}=1.0)$")
+axes[1].set_ylabel(r"$\Delta T$ [K]")
+axes[1].set_title(r"$\Delta T = T(K_{L_{12}}=0.5) - T(K_{L_{12}}=1.0)$")
 
 plt.tight_layout()
 plt.show()

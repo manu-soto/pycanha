@@ -252,14 +252,15 @@ _KINDS = (
         "through_thickness",
         "through-thickness setting",
         "through-thickness settings",
-        "the conductors through the thickness are not changed by them",
+        "the shells keep the through-thickness setting they had",
         is_attribute=True,
     ),
     _Kind(
         "property_tables",
         "property table",
         "property tables",
-        "no property follows them",
+        "nothing follows their dependence",
+        is_attribute=True,
     ),
     _Kind(
         "side_labels",

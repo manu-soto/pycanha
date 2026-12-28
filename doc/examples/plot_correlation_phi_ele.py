@@ -21,7 +21,7 @@ The five radiative couplings to the spacecraft are fixed and are not
 correlated.
 
 Both load cases are correlated together, C1 hot and C2 cold. The Jacobian comes
-from forward finite differences around the SSLU solver.
+from forward finite differences around the steady-state solver.
 """
 
 # %%
@@ -30,7 +30,7 @@ from forward finite differences around the SSLU solver.
 #
 # We build the 7-node RTMM, drive every conductance group with a parameter
 # formula, set the parameters to their **reference** values (Table 7), run
-# the SSLU steady-state solver for both load cases, store the reference
+# the steady-state solver for both load cases, store the reference
 # temperatures, and plot them.
 
 import contextlib
@@ -67,7 +67,7 @@ def silence():
 
 # --- Problem constants ---
 KELVIN = 273.15
-ABSTOL = 1e-8  # SSLU Newton iteration tolerance [K]
+ABSTOL = 1e-8  # steady-state convergence tolerance [K]
 
 NODE_NUMS = [1, 2, 3, 4, 5, 6, 7]
 NODE_LABELS = ["wall_+X", "wall_+Y", "wall_-X", "wall_-Y", "top_+Z", "baseplate", "boards"]
@@ -144,18 +144,18 @@ for name, value in zip(PARAM_NAMES, REFERENCE):
 tmm.formulas.apply_formulas()
 
 
-# --- Initialize the SSLU steady-state solver ---
-sslu = model.solvers.sslu
-sslu.abstol_temp = ABSTOL
+# --- Initialize the steady-state solver ---
+solver = model.solvers.steady.steady_state
+solver.tolerance = ABSTOL
 with silence():
-    sslu.initialize()
+    solver.initialize()
 
 
 # --- Tiny helper to solve one load case (sanctioned repetitive task) ---
 def solve_case(case):
     """Configure a load case (boundary temperatures + node-7 heat load),
     reset the diffusive node temperatures to a sensible initial guess, run
-    SSLU, and return the 7-node temperature vector [K]."""
+    the solver, and return the 7-node temperature vector [K]."""
     tmm.nodes.set_T(SC_RAD_NODE, case["T_rad"])
     tmm.nodes.set_T(SC_COND_NODE, case["T_cond"])
     tmm.nodes.set_qi(7, case["q7"])
@@ -163,7 +163,7 @@ def solve_case(case):
     for n in NODE_NUMS:
         tmm.nodes.set_T(n, init_T)
     with silence():
-        sslu.solve()
+        solver.solve()
     return np.array([tmm.nodes.get_T(n) for n in NODE_NUMS])
 
 
@@ -229,7 +229,7 @@ plt.show()
 # --------------------------------------------
 #
 # We build the Jacobian ``dT/dx`` at the base values by **forward finite
-# differences** against the SSLU solver: for each parameter ``x_i``, perturb it
+# differences** against the steady-state solver: for each parameter ``x_i``, perturb it
 # by a small step ``h_i``, resolve both load cases, and divide the temperature
 # changes by ``h_i``. The resulting matrix has 14 rows (7 nodes × 2 load cases)
 # and 6 columns (one per parameter).
@@ -296,7 +296,7 @@ plt.show()
 # The residual vector is ``T_model - T_ref`` over the 7 diffusive nodes and the
 # 2 load cases, so 14 entries. It goes to ``scipy.optimize.least_squares``,
 # trust-region reflective with non-negative bounds, with a forward finite
-# difference Jacobian around the SSLU solver. Only ``x2`` to ``x6`` are
+# difference Jacobian around the steady-state solver. Only ``x2`` to ``x6`` are
 # correlated. ``x1`` stays at its base value
 # because it is unobservable from the temperature data.
 #

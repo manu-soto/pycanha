@@ -58,15 +58,24 @@ def translate_block(block_name: str, text: str) -> list[str]:
 
 def count_statements(text: str) -> int:
     """Number of statements in an operations block (comments and blank lines aside)."""
-    count = 0
+    return len(code_lines(text))
+
+
+def code_lines(text: str) -> list[str]:
+    """The code of each logical line of an operations block, without its comment.
+
+    Comment lines and blank lines are left out; ``&`` continuations are joined.
+    """
+    out: list[str] = []
     for line in _logical_lines(text):
         if is_fortran_comment_line(line):
             continue
         stripped = line.strip()
         cut = comment_start(stripped)
-        if (stripped if cut == -1 else stripped[:cut]).strip():
-            count += 1
-    return count
+        code = (stripped if cut == -1 else stripped[:cut]).strip()
+        if code:
+            out.append(code)
+    return out
 
 
 def _logical_lines(text: str) -> list[str]:

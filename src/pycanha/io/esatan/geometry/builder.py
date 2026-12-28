@@ -24,11 +24,12 @@ geometry rather than raising:
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import itertools
 import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 import pycanha_core as pcc
@@ -41,6 +42,7 @@ from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
+from ...shapes import HALF_SPACE_SIZE, half_space_placement
 from ..includes import IncludeResolver
 from ..lang import ast
 from ..lang.diagnostics import DiagnosticCollector
@@ -64,6 +66,7 @@ from .mappings import (
     ACTIVITY,
     ACTIVITY_ALIASES,
     BOXES,
+    CUTTING_ONLY,
     GEOMETRY_ALTERING_PROCEDURES,
     OPTICAL_PROPERTIES,
     OPTICAL_ROW,
@@ -113,14 +116,136 @@ if TYPE_CHECKING:
     from ..lang.evaluate import Value
     from .mappings import BoxAxes, PrismCorners
 
-__all__ = ["read_erg_into"]
+__all__ = ["ErgTemperatureUnits", "read_erg_into"]
+
+#: The temperature scale of a geometry file's property tables.
+type ErgTemperatureUnits = Literal["C", "K"]
 
 #: Declaration keywords that introduce a geometry symbol.
 _GEOMETRY_KINDS = frozenset({"GEOMETRY", "SHELL", "ASSEMBLY"})
 
 #: The fields of a BULK value, as the language names them, and their place in the
 #: ``[density, specific heat, conductivity]`` triple.
-_BULK_FIELDS = {"density": 0, "sp_heat": 1, "cond": 2}
+_BULK_FIELDS = {"density": 0, "sp_heat": 1, "cond": 2, "cond1": 2}
+
+#: The conductivities of an orthotropic bulk that have no place in the triple.
+_DROPPED_BULK_FIELDS = frozenset({"cond2", "cond3"})
+
+#: Side attributes the model has no place for, by argument prefix, and their codes.
+_SIDE_ATTRIBUTES = (
+    ("label", "ERG_DROPPED_LABEL"),
+    ("criticality", "ERG_DROPPED_CRITICALITY"),
+    ("model", "ERG_DROPPED_SUBMODEL"),
+)
+
+#: The arguments of a ``faces = {...}`` selection that set node numbers; the
+#: others have no per-face place in a mesh.
+_FACE_NUMBER_ARGUMENTS = frozenset({"geometry", "faces", "nbase", "ndelta", "error_code"})
+
+
+@dataclasses.dataclass
+class _FaceNumbers:
+    """Node numbers that ``faces = {...}`` selections gave one item.
+
+    ``base`` is each side's numbering before the first selection (None for a
+    cell with no number); ``given`` the numbers set since, by (side, cell).
+    """
+
+    base: dict[int, list[int | None]]
+    given: dict[tuple[int, int], int] = dataclasses.field(default_factory=dict)
+    statements: list[FaceAttributes] = dataclasses.field(default_factory=list)
+    #: The sides whose numbers no start and steps reproduce.
+    irregular: set[int] = dataclasses.field(default_factory=set)
+
+
+@dataclasses.dataclass
+class _PropertyTables:
+    """The ``DEFINE_PROPERTY`` tables read, and the bulk values taken from them."""
+
+    #: Every table, by name.
+    by_name: dict[str, _Property] = dataclasses.field(default_factory=dict)
+    #: The tables each bulk follows, by its name and by place in its triple.
+    followed: dict[str, dict[int, str]] = dataclasses.field(default_factory=dict)
+    #: "bulk.FIELD = table (value)" for every bulk value fixed at 0 °C instead.
+    frozen: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class _CutterShapes:
+    """What a name needs in order to cut, beyond the geometry registered for it."""
+
+    #: The solid a box stands for when it cuts (it is read as six faces).
+    box_axes: dict[str, BoxAxes] = dataclasses.field(default_factory=dict)
+    #: The solid a triangular prism stands for when it cuts (read as walls).
+    prism_corners: dict[str, PrismCorners] = dataclasses.field(default_factory=dict)
+    #: SHELL_HALF_SPACE names: cutting tools only, never part of the model.
+    half_spaces: set[str] = dataclasses.field(default_factory=set)
+
+
+@dataclasses.dataclass
+class _SideRecords:
+    """What the side attributes leave for the reports at the end of a read."""
+
+    #: Attributes with nowhere to go, by (code, file): the first line and
+    #: every "'name' surface n = value", reported once per file.
+    dropped: dict[tuple[str, str | None], tuple[int, list[str]]] = dataclasses.field(
+        default_factory=dict
+    )
+    #: The sub-model each side of an item names, by item name and side.
+    submodels: dict[str, dict[int, str]] = dataclasses.field(default_factory=dict)
+    #: Node numbers set by ``faces = {...}`` selections, by item.
+    face_numbers: dict[str, _FaceNumbers] = dataclasses.field(default_factory=dict)
+
+
+#: 0 °C in each temperature scale a property table may use.
+_ZERO_CELSIUS = {"C": 0.0, "K": 273.15}
+
+
+@dataclasses.dataclass(frozen=True)
+class _Property:
+    """A ``DEFINE_PROPERTY``: its dependence, interpolation and rows ``(x, value)``.
+
+    ``rows`` is empty when the data is not a table of pairs.
+    """
+
+    dependence: str
+    interpolation: str
+    rows: tuple[tuple[float, float], ...]
+
+    def problem(self) -> str | None:
+        """Why a bulk cannot take a value from this property, or None."""
+        if self.dependence.upper() != "TEMPERATURE":
+            return f"of dependence '{self.dependence}', where a bulk takes temperature tables only"
+        if not self.rows:
+            return "whose data is not a table of temperature and value pairs"
+        if any(b[0] < a[0] for a, b in itertools.pairwise(self.rows)):
+            return "whose temperatures are not in increasing order"
+        return None
+
+    @property
+    def step_wise(self) -> bool:
+        return self.interpolation.lower().replace("_", "-") == "step-wise"
+
+    def can_be_followed(self) -> bool:
+        """Whether a bulk can follow it: linear, over temperatures that only increase."""
+        return (
+            self.problem() is None
+            and not self.step_wise
+            and len(self.rows) > 1
+            and all(b[0] > a[0] for a, b in itertools.pairwise(self.rows))
+        )
+
+    def at(self, x: float) -> float:
+        """The value at temperature *x*; the end values hold outside the table."""
+        xs = [row[0] for row in self.rows]
+        ys = [row[1] for row in self.rows]
+        if self.step_wise:
+            return ys[max(bisect.bisect_right(xs, x) - 1, 0)]
+        return float(np.interp(x, xs, ys))
+
+    def covers(self, x: float) -> bool:
+        return self.rows[0][0] <= x <= self.rows[-1][0]
+
 
 #: Declaration keywords whose value is a plain number, string or point.
 _VALUE_KINDS = frozenset({"REAL", "INTEGER", "LOGICAL", "STRING", "POINT", "COORDINATE"})
@@ -137,8 +262,8 @@ _LUMPED_SOLIDS = frozenset({"SOLID_RECTANGLE_POINTS", "SOLID_CYLINDER_POINTS"})
 #: The through-thickness kinds the conduction build applies (ThermalMesh.through_thickness).
 _THROUGH_KINDS = frozenset({"BULK", "NONE", "EFFECTIVE"})
 
-#: A model's temperatures are in degrees Celsius; tables are held in kelvin.
-_CELSIUS_TO_KELVIN = 273.15
+#: The tables a bulk material can follow, by the place of their field in the triple.
+_BULK_TABLES = {1: "specific_heat_table", 2: "conductivity_table"}
 
 #: A cutter's sense, on a core whose cut groups hold one per cutter (None on
 #: one without: there only a box or a prism can keep what it encloses).
@@ -187,9 +312,8 @@ _SIDELESS_ATTRIBUTES = {
 #: The primitives that are flat, and so cut as the plane they lie in.
 _FLAT_PRIMITIVES = (pcc.gmm.Rectangle, pcc.gmm.Triangle, pcc.gmm.Quadrilateral, pcc.gmm.Disc)
 
-#: Edge of the box that stands for a half-space when a flat shell cuts (m).  It
-#: only has to reach past every model this reads.
-_HALF_SPACE_SIZE = 1.0e3
+#: Anything the scene tree holds.
+type _Geometry = GeometryItem | GeometryGroup | GeometryGroupCutted
 
 #: Largest cosine between two box edges read as a right angle.
 _RIGHT_ANGLE_TOL = 1.0e-9
@@ -206,13 +330,10 @@ def _environment_key(environment: str | None) -> str | None:
     return environment.strip().lower() or None
 
 
-def _frame_with_z(direction: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    """A rotation whose third axis is *direction* (normalised)."""
-    z = direction / float(np.linalg.norm(direction))
-    helper = np.array([1.0, 0.0, 0.0]) if abs(z[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-    x = np.cross(helper, z)
-    x /= float(np.linalg.norm(x))
-    return np.column_stack([x, np.cross(z, x), z])
+def _selected_environment(environment: str | None) -> str | None:
+    """The environment whose rows are used, or None for the default rows."""
+    key = _environment_key(environment)
+    return None if key == _DEFAULT_ENVIRONMENT else key
 
 
 def _rotation_matrix(x_ang: float, y_ang: float, z_ang: float) -> npt.NDArray[np.float64]:
@@ -262,17 +383,14 @@ class _LanguageState:
     """What the builder tracks about the language itself rather than the geometry."""
 
     shell_inputs: set[str] = dataclasses.field(default_factory=set)
-    """The variables a shell was built from and does not follow (see ``_Builder._store_value``)."""
+    """The variables a shell or a material was built from and does not follow
+    (see ``_Builder._store_value``)."""
     bindings: dict[str, list[_Binding]] = dataclasses.field(default_factory=dict)
     """The shells that follow each variable (see ``_Builder._follow``)."""
     vectors: dict[str, int] = dataclasses.field(default_factory=dict)
     """Geometry vectors (``GEOMETRY c[3];``) and their sizes."""
     node_aliases: dict[str, str] = dataclasses.field(default_factory=dict)
     """Geometry names given a node without geometry (``G = N;``), and that node's name."""
-    tables: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = dataclasses.field(
-        default_factory=dict
-    )
-    """DEFINE_PROPERTY tables over the temperature, by name, as (T [K], value)."""
 
 
 class _Builder:
@@ -284,13 +402,17 @@ class _Builder:
         diagnostics: DiagnosticCollector,
         *,
         prop_env: str | None = None,
+        temperature_units: ErgTemperatureUnits = "C",
     ) -> None:
         self.model = model
         self.diagnostics = diagnostics
         #: The property environment whose optical rows are used, lower-cased;
         #: None for the default rows.
-        selected = _environment_key(prop_env)
-        self.prop_env = None if selected == _DEFAULT_ENVIRONMENT else selected
+        self.prop_env = _selected_environment(prop_env)
+        #: The temperature scale of the property tables, "C" or "K".
+        self.temperature_units = temperature_units
+        self.properties = _PropertyTables()
+        self._sides = _SideRecords()
         self.geometries: dict[str, GeometryItem | GeometryGroup | GeometryGroupCutted] = {}
         self.bulks: dict[str, pcc.gmm.BulkMaterial | None] = {}
         #: Every bulk's ``[density, specific heat, conductivity]`` as last set,
@@ -316,8 +438,7 @@ class _Builder:
         #: subscript runs fastest), which is how an initialiser fills them.
         self.multi_dim: dict[str, tuple[int, ...]] = {}
         self.senses: dict[str, int] = {}
-        self.box_axes: dict[str, BoxAxes] = {}
-        self.prism_corners: dict[str, PrismCorners] = {}
+        self.tools = _CutterShapes()
         self.consumed: set[str] = set()
         self.unhandled: list[ast.Statement] = []
         self._order: list[str] = []
@@ -327,9 +448,7 @@ class _Builder:
         """Prisms still read as geometry, as (line, wall count, is meshed, file)."""
         self._skipped: dict[str, str] = {}
         """Names deliberately not built, and the construct that each one was."""
-        #: SHELL_HALF_SPACE names (planes that only ever cut), and the names
-        #: whose cut was made of half spaces placed where they stood then.
-        self._half_spaces: set[str] = set()
+        #: The names whose cut was made of half spaces placed where they stood then.
         self._plane_cutters: set[str] = set()
         self._removed: list[GeometryItem] = []
         """Geometries taken out by REMOVE_FACE (whole face pairs).  The objects
@@ -394,9 +513,47 @@ class _Builder:
                 line=line,
                 source=source,
             )
+        self._report_face_numbers()
+        self._report_side_attributes()
+        self._report_submodel_clashes()
         self._report_environments()
+        self._report_properties()
         self.deferred.apply(self.diagnostics)
         self._report_unhandled()
+
+    def _report_properties(self) -> None:
+        """Say which bulk values were fixed at 0 °C, and check the scale of the tables."""
+        if self.properties.frozen:
+            zero = _ZERO_CELSIUS[self.temperature_units]
+            self.diagnostics.warning(
+                "ERG_PROPERTY_FROZEN",
+                f"{len(self.properties.frozen)} bulk value(s) are the value at 0 °C "
+                f"(x = {zero:g} in its {self.temperature_units} scale) of a property table that "
+                "is step-wise or repeats a temperature; the temperature dependence is not "
+                f"kept: {', '.join(self.properties.frozen[:5])}"
+                + (" ..." if len(self.properties.frozen) > 5 else ""),
+            )
+        elif not any(self.properties.followed.values()):
+            return
+        tables = {
+            name: table
+            for name, table in self.properties.by_name.items()
+            if table.dependence.upper() == "TEMPERATURE" and table.rows
+        }
+        below_zero = sorted(name for name, table in tables.items() if table.rows[0][0] < 0.0)
+        if self.temperature_units == "C" and tables and not below_zero:
+            self.diagnostics.warning(
+                "ERG_PROPERTY_SCALE",
+                f"none of the {len(tables)} temperature table(s) goes below 0, as one in "
+                "Celsius usually does; if they are in kelvin, read with "
+                'temperature_units="K"',
+            )
+        elif self.temperature_units == "K" and below_zero:
+            self.diagnostics.warning(
+                "ERG_PROPERTY_SCALE",
+                f"{len(below_zero)} temperature table(s) go below 0, which kelvin cannot: "
+                f"{', '.join(below_zero[:5])}" + (" ..." if len(below_zero) > 5 else ""),
+            )
 
     def _report_environments(self) -> None:
         """Say which optical rows went unused, and whether the selection matched any."""
@@ -444,14 +601,15 @@ class _Builder:
         is an error in the core, and the file that produced it is perfectly
         legal, so the second name is skipped rather than allowed to raise.
         """
+        # A half-space only cuts, so one that nothing used is not geometry.
         roots = [
             name
             for name in self._order
             if name not in self.consumed
             and name not in self._released
-            and name not in self._half_spaces
+            and name not in self.tools.half_spaces
         ]
-        unused = sorted(name for name in self._half_spaces if name not in self.consumed)
+        unused = sorted(name for name in self.tools.half_spaces if name not in self.consumed)
         if unused:
             self.diagnostics.warning(
                 "ERG_HALF_SPACE_UNUSED",
@@ -914,8 +1072,8 @@ class _Builder:
             unfollowed = [expr for key, expr in call.args.items() if key not in followed]
             self._language.shell_inputs.update(_names_read(*unfollowed, *call.positional))
             self._build_shell(function, name, call, line)
-        elif function == "SHELL_HALF_SPACE":
-            self._half_space(name, call, line)
+        elif function in CUTTING_ONLY:
+            self._build_half_space(name, call, line)
         elif function in UNSUPPORTED_PRIMITIVES:
             self._skipped[name] = call.name
             self.diagnostics.unsupported(
@@ -924,7 +1082,7 @@ class _Builder:
                 line=line,
             )
         elif function in _TRANSFORMS:
-            self._apply_transform(function, call, line, name)
+            self._apply_transform(function, call, line, result=name)
         elif function == "SINGLE_COMBINATION":
             self._single_combination(name, call, line)
         elif function == "ASSEMBLE":
@@ -935,7 +1093,7 @@ class _Builder:
         elif function in UNSUPPORTED_CONSTRUCTS or function.startswith("SOLID_"):
             self._solid_or_refusal(name, call, line)
         elif function == "DEFINE_PROPERTY":
-            self._property_table(name, call, line)
+            self._define_property(name, call, line)
         elif function in DEFERRED_CALLS:
             self.deferred.add_call(
                 name, call.name, self._record_arguments(call), source=call.source, line=line
@@ -1291,7 +1449,7 @@ class _Builder:
         if not self.model.edge_interfaces:
             return
         conduction = pcc.conduction
-        partial = conduction.DiagnosticCode.PartialEdgeInterface
+        partial = conduction.DiagnosticCode.PARTIAL_EDGE_INTERFACE
         for part in conduction.model_parts(self.model):
             for diagnostic in part.report.diagnostics:
                 if diagnostic.code == partial:
@@ -1333,11 +1491,10 @@ class _Builder:
             if self._is_removed(item):
                 return True
             holder = self._holder_of(item)
-            if isinstance(holder, GeometryGroupCutted):
-                # A cut group's targets are fixed when it is built.
+            if isinstance(holder, GeometryGroupCutted) and _is_last_target(holder, item):
+                # The cut would be left with nothing to cut.
                 return False
-            if holder is not None:
-                holder.remove_child(item)
+            self._replace_part(item, None)
             self._removed.append(item)
             self.diagnostics.info(
                 "ERG_FACE_REMOVED",
@@ -1349,6 +1506,42 @@ class _Builder:
 
     def _is_removed(self, geometry: object) -> bool:
         return any(geometry is removed for removed in self._removed)
+
+    def _replace_part(self, old: _Geometry, new: _Geometry | None) -> None:
+        """Put *new* where *old* is in the hierarchy, or take *old* out when None.
+
+        A group swaps the child.  A cut group fixes its targets and cutters when
+        it is built, so it is built again with the part replaced, and the new
+        cut group takes the old one's place in turn: in its own holder and
+        under every name that held it.  Nothing is in the model yet, so no
+        part is registered twice.
+        """
+        holder = self._holder_of(old)
+        if isinstance(holder, GeometryGroupCutted):
+            targets = [new if part is old else part for part in holder.targets]
+            cutters = [
+                (new if part is old else part, sense)
+                for part, sense in zip(holder.cutters, holder.cut_senses, strict=True)
+            ]
+            tools = [
+                (part, sense) for part, sense in cutters if isinstance(part, pcc.gmm.GeometryItem)
+            ]
+            rebuilt = GeometryGroupCutted(
+                holder.name,
+                [part for part in targets if part is not None],
+                [part for part, _ in tools],
+                holder.transform,
+                cut_senses=[sense for _, sense in tools],
+            )
+            self._replace_part(holder, rebuilt)
+            for name, known in self.geometries.items():
+                if known is holder:
+                    self.geometries[name] = rebuilt
+            self._retired.append(holder)
+        elif holder is not None:
+            holder.remove_child(old)
+            if new is not None:
+                holder.add(new)
 
     def _holder_of(self, geometry: object) -> GeometryGroup | GeometryGroupCutted | None:
         """The group or cut group that holds *geometry* directly, if any.
@@ -1362,13 +1555,9 @@ class _Builder:
                 if id(node) in seen:
                     continue
                 seen.add(id(node))
-                if isinstance(node, GeometryGroupCutted):
-                    parts = [*node.targets, *node.cutters]
-                elif isinstance(node, GeometryGroup):
-                    parts = list(node.children)
-                else:
-                    continue
-                if any(part is geometry for part in parts):
+                if isinstance(node, GeometryGroup | GeometryGroupCutted) and any(
+                    part is geometry for part in _parts_of(node)
+                ):
                     return node
         return None
 
@@ -1394,11 +1583,12 @@ class _Builder:
         recursive = bool(args.raw("recursive")) if "recursive" in args else True
         name = expr.name
         holder = self._holder_of(self.geometries[name])
-        if isinstance(holder, GeometryGroupCutted):
-            # A cut group's targets and cutters are fixed when it is built.
-            self.diagnostics.unsupported(
-                "ERG_DELETE_IN_CUT",
-                f"{call.name} was not applied: '{name}' is part of the cut group '{holder.name}'",
+        refusal = _deletion_refusal(holder, self.geometries[name])
+        if refusal is not None:
+            self.diagnostics.warning(
+                "ERG_DELETE_REFUSED",
+                f"{call.name} was not applied: '{name}' is {refusal}, which a deletion "
+                "has to leave in place",
                 line=call.line,
             )
             return
@@ -1407,18 +1597,21 @@ class _Builder:
             self._order.remove(name)
         self.consumed.discard(name)
         self._released.discard(name)
-        self._half_spaces.discard(name)
+        self.tools.half_spaces.discard(name)
         self._plane_cutters.discard(name)
         self._deleted.append(geometry)
-        if holder is not None:
-            holder.remove_child(geometry)
-        if not recursive and isinstance(geometry, GeometryGroup):
-            for child in list(geometry.children):
-                geometry.remove_child(child)
-                for known_name, known in self.geometries.items():
-                    if known is child:
-                        self.consumed.discard(known_name)
-                        self._released.add(known_name)
+        self._replace_part(geometry, None)
+        if recursive or isinstance(geometry, GeometryItem):
+            return
+        parts = _parts_of(geometry)
+        if isinstance(geometry, GeometryGroup):
+            for part in parts:
+                geometry.remove_child(part)
+        # A cut group keeps its parts, but it is out of the hierarchy for good.
+        for known_name, known in self.geometries.items():
+            if any(known is part for part in parts):
+                self.consumed.discard(known_name)
+                self._released.add(known_name)
 
     def _delete(self, name: str, line: int) -> None:
         """``DELETE name;``: the symbol is gone, and its name free to declare again.
@@ -1441,6 +1634,8 @@ class _Builder:
             self.unassigned,
             self.bulks,
             self.bulk_values,
+            self.properties.by_name,
+            self.properties.followed,
             self.opticals,
             self._optical_rows,
         )
@@ -1489,6 +1684,8 @@ class _Builder:
         _move_key(self._optical_rows, old, new)
         _move_key(self.bulks, old, new)
         _move_key(self.bulk_values, old, new)
+        _move_key(self.properties.by_name, old, new)
+        _move_key(self.properties.followed, old, new)
         _move_key(self.arrays, old, new)
         _move_key(self.unassigned, old, new)
         _move_key(self.declared, old, new)
@@ -1496,56 +1693,51 @@ class _Builder:
             self._rename_geometry(old, new)
 
     def _rename_geometry(self, old: str, new: str) -> None:
-        geometry = self.geometries[old]
-        parent = self._holder_of(geometry)
-        del self.geometries[old]
-        renamed: GeometryItem | GeometryGroup | GeometryGroupCutted
-        if isinstance(parent, GeometryGroupCutted):
-            # Part of a cut group, which holds this object and cannot take
-            # another: the symbol is renamed, the geometry keeps its name.
-            renamed = geometry
-            self.diagnostics.info(
-                "ERG_RENAME_KEEPS_NAME",
-                f"'{old}' is now '{new}', but keeps its name '{old}' in the model: it "
-                f"is part of the cut group '{parent.name}'",
-            )
-        elif isinstance(geometry, GeometryItem):
+        geometry = self.geometries.pop(old)
+        name = self._core_name(new)
+        renamed: _Geometry
+        if isinstance(geometry, GeometryItem):
             renamed = GeometryItem(
-                self._core_name(new), geometry.primitive, geometry.thermal_mesh, geometry.transform
+                name, geometry.primitive, geometry.thermal_mesh, geometry.transform
             )
+            renamed.mesh_options_override = geometry.mesh_options_override
+            for bindings in self._language.bindings.values():
+                for binding in bindings:
+                    if binding.item is geometry:
+                        binding.item = renamed
         elif isinstance(geometry, GeometryGroup):
             children = list(geometry.children)
             for child in children:
                 geometry.remove_child(child)
-            renamed = GeometryGroup(self._core_name(new), children, geometry.transform)
+            renamed = GeometryGroup(name, children, geometry.transform)
         else:
-            # A cut group keeps its core name: its targets cannot be handed to a
-            # new one here.  The symbol is still renamed.
-            renamed = geometry
-        if isinstance(parent, GeometryGroup) and renamed is not geometry:
-            parent.remove_child(geometry)
-            parent.add(renamed)
+            renamed = GeometryGroupCutted(
+                name,
+                list(geometry.targets),
+                list(geometry.cutters),
+                geometry.transform,
+                cut_senses=list(geometry.cut_senses),
+            )
+        self._replace_part(geometry, renamed)
         self._retired.append(geometry)
         self.geometries[new] = renamed
         self._order[self._order.index(old)] = new
-        for names in (self.consumed, self._released):
+        for names in (self.consumed, self._released, self.tools.half_spaces, self._plane_cutters):
             if old in names:
                 names.discard(old)
                 names.add(new)
         _move_key(self._faces, old, new)
         _move_key(self.senses, old, new)
-        _move_key(self.box_axes, old, new)
-        _move_key(self.prism_corners, old, new)
+        _move_key(self.tools.box_axes, old, new)
+        _move_key(self.tools.prism_corners, old, new)
         _move_key(self._boxes, old, new)
         _move_key(self._prisms, old, new)
         _move_key(self._skipped, old, new)
-        if old in self._half_spaces:
-            self._half_spaces.discard(old)
-            self._half_spaces.add(new)
 
     # -- values and materials ----------------------------------------------
 
     def _evaluate(self, expr: ast.Expr, line: int, *, quiet: bool = False) -> Value | None:
+        """*expr*'s value, or None (reported unless *quiet*)."""
         if not quiet:
             self._report_unassigned_reads(expr, line)
         unset = sorted(
@@ -1798,9 +1990,10 @@ class _Builder:
             # surface given `semi_ang = S` follows S wherever it goes.  A shell
             # given the name as a shape parameter or a thickness follows here
             # too (_follow); one that read it inside an expression, in another
-            # attribute, or as a box or prism does not, and that is reported
-            # with the value that was used instead.  An INTEGER (a node number,
-            # a loop counter) is not followed by the source format either.
+            # attribute, or as a box or prism does not, nor does a material,
+            # and that is reported with the value that was used instead.  An
+            # INTEGER (a node number, a loop counter) is not followed by the
+            # source format either.
             self.diagnostics.warning(
                 "ERG_REBOUND_VARIABLE",
                 f"'{name}' is redefined as {value}; geometry already built from it keeps the "
@@ -1816,30 +2009,18 @@ class _Builder:
         if isinstance(expr, ast.Ref) and len(expr.path) == 1 and expr.name in self.bulk_values:
             # `X = AL;` copies another bulk's values; X is its own bulk from
             # here on, so a later `X.COND = ...` does not change AL.
+            self.properties.followed[name] = dict(self.properties.followed.get(expr.name, {}))
             self._set_bulk(name, list(self.bulk_values[expr.name]))
-            source, copy = self.bulks.get(expr.name), self.bulks.get(name)
-            for attribute in ("specific_heat_table", "conductivity_table"):
-                if source is not None and copy is not None and hasattr(source, attribute):
-                    setattr(copy, attribute, getattr(source, attribute))
             return
-        tabled = self._tabled_fields(expr)
-        if tabled and isinstance(expr, ast.Vector):
-            # A field given by a table holds the table's first value as its
-            # number, which is what readers of the number see; the build reads
-            # the table.
-            expr = dataclasses.replace(
-                expr,
-                items=tuple(
-                    ast.Num(
-                        self._language.tables[tabled[place]][1][0],
-                        line=item.line,
-                        source=item.source,
-                    )
-                    if place in tabled
-                    else item
-                    for place, item in enumerate(expr.items)
-                ),
+        self._language.shell_inputs.update(_names_read(expr))
+        if isinstance(expr, ast.Vector | ast.Array) and len(expr.items) == len(_BULK_FIELDS) - 1:
+            # A field may name a property table: [2700.0, cp, 167.0].
+            fields = ("DENSITY", "SP_HEAT", "COND")
+            items = tuple(
+                self._from_property(name, field, item, line)
+                for field, item in zip(fields, expr.items, strict=True)
             )
+            expr = dataclasses.replace(expr, items=items)
         value = self._evaluate(expr, line)
         if value is None:
             return
@@ -1849,72 +2030,29 @@ class _Builder:
             self._set_bulk(name, values)
         except (EvaluationError, TypeError, ValueError) as exc:
             self.diagnostics.warning("ERG_BAD_BULK", f"bulk '{name}': {exc}", line=line)
-            return
-        self._take_tables(name, tabled, line)
 
-    def _tabled_fields(self, expr: ast.Expr) -> dict[int, str]:
-        """The fields of a bulk triple given by a table read here: place -> table name."""
-        if not isinstance(expr, ast.Vector) or len(expr.items) != 3:
-            return {}
-        return {
-            place: item.name
-            for place, item in enumerate(expr.items)
-            if place in (1, 2)
-            and isinstance(item, ast.Ref)
-            and len(item.path) == 1
-            and item.name in self._language.tables
-        }
+    def _follow_tables(self, name: str, material: pcc.gmm.BulkMaterial) -> None:
+        """Make bulk *name* follow its tables, and the model hold them.
 
-    def _take_tables(self, name: str, tabled: dict[int, str], line: int) -> None:
-        """Make bulk *name* take its tabled fields, and the model hold the tables."""
-        material = self.bulks.get(name)
-        for place, table in tabled.items():
-            attribute = "specific_heat_table" if place == 1 else "conductivity_table"
-            if material is None or not hasattr(material, attribute):
-                self.diagnostics.unsupported(
-                    "ERG_PROPERTY_TABLE",
-                    f"bulk '{name}' takes its {attribute.removesuffix('_table').replace('_', ' ')} "
-                    f"from table '{table}', which this model cannot hold; it keeps the table's "
-                    "first value",
-                    line=line,
-                )
-                continue
-            setattr(material, attribute, table)
-            # Linear inside, held at its end values outside, as ESATAN-TMS takes it.
-            temperatures, values = self._language.tables[table]
+        A field with no table follows its number alone.  The model's tables are
+        over the temperature in kelvin, linear inside and held at their end
+        values outside, as ESATAN-TMS takes them.
+        """
+        tables = self.properties.followed.get(name, {})
+        for place, attribute in _BULK_TABLES.items():
+            setattr(material, attribute, tables.get(place, ""))
+        to_kelvin = _ZERO_CELSIUS["K"] - _ZERO_CELSIUS[self.temperature_units]
+        for table in tables.values():
+            rows = np.array(self.properties.by_name[table].rows, dtype=np.float64)
             self.model.set_temperature_table(
                 table,
                 pcc.tmm.LookupTable1D(
-                    np.asarray(temperatures, dtype=np.float64),
-                    np.asarray(values, dtype=np.float64),
+                    rows[:, 0] + to_kelvin,
+                    rows[:, 1],
                     pcc.tmm.InterpolationMethod.LINEAR,
                     pcc.tmm.ExtrapolationMethod.CONSTANT,
                 ),
             )
-
-    def _property_table(self, name: str, call: ast.Call, line: int) -> None:
-        """``DEFINE_PROPERTY(data, dependence = "TEMPERATURE")``: a table a bulk can take.
-
-        The data are (temperature, value) pairs, row by row, the temperatures
-        in the model's unit (degrees Celsius), held here in kelvin.  A table
-        read so is held for the bulks that take it (a use this reader cannot
-        apply is reported where it is); any other definition stays a record.
-        """
-        args = self._arguments(call)
-        data = args.raw("data")
-        flat = _numbers(data) if isinstance(data, tuple) else []
-        temperatures, values = tuple(flat[0::2]), tuple(flat[1::2])
-        if (
-            args.text("dependence", "TEMPERATURE").upper() != "TEMPERATURE"
-            or len(flat) < 4
-            or len(flat) % 2
-            or any(later <= earlier for earlier, later in itertools.pairwise(temperatures))
-        ):
-            self.deferred.add_call(
-                name, call.name, self._record_arguments(call), source=call.source, line=line
-            )
-            return
-        self._language.tables[name] = (tuple(t + _CELSIUS_TO_KELVIN for t in temperatures), values)
 
     def _set_bulk(self, name: str, values: Sequence[float]) -> None:
         """Record a bulk's triple and update its material, in place when it exists.
@@ -1928,18 +2066,23 @@ class _Builder:
             # Not usable until every field is set (`BULK X; X.DENSITY = ...`).
             self.bulks.setdefault(name, None)
             return
-        density, specific_heat, conductivity = values
-        existing = self.bulks.get(name)
-        if existing is None:
-            self.bulks[name] = bulk_from_triple(name, values)
-            return
-        existing.density = density
-        existing.specific_heat = specific_heat
-        existing.conductivity = conductivity
+        material = self.bulks.get(name)
+        if material is None:
+            material = self.bulks[name] = bulk_from_triple(name, values)
+        else:
+            material.density, material.specific_heat, material.conductivity = values
+        self._follow_tables(name, material)
 
     def _bulk_field(self, name: str, field: str, expr: ast.Expr, line: int) -> None:
         """``X.COND = <expr>;``: one field of a bulk."""
         place = _BULK_FIELDS.get(field.lower())
+        if field.lower() in _DROPPED_BULK_FIELDS:
+            self.diagnostics.warning(
+                "ERG_ORTHOTROPIC_BULK",
+                f"bulk '{name}': {field} is dropped; only cond1 is kept as its conductivity",
+                line=line,
+            )
+            return
         if place is None:
             self.diagnostics.warning(
                 "ERG_BAD_BULK",
@@ -1947,7 +2090,8 @@ class _Builder:
                 line=line,
             )
             return
-        value = self._evaluate(expr, line)
+        self._language.shell_inputs.update(_names_read(expr))
+        value = self._evaluate(self._from_property(name, field.upper(), expr, line), line)
         if value is None:
             return
         if isinstance(value, tuple):
@@ -1967,11 +2111,6 @@ class _Builder:
         values = list(self.bulk_values.get(name, [UNSET_VALUE] * 3))
         values[place] = number
         self._set_bulk(name, values)
-        # A number given to a field the bulk took from a table replaces the table.
-        material = self.bulks.get(name)
-        attribute = {1: "specific_heat_table", 2: "conductivity_table"}.get(place)
-        if material is not None and attribute is not None and hasattr(material, attribute):
-            setattr(material, attribute, "")
 
     def _store_optical(self, name: str, expr: ast.Expr, environment: str | None, line: int) -> None:
         value = self._evaluate(expr, line)
@@ -2056,28 +2195,122 @@ class _Builder:
         name = self._symbol_argument(call, "bulk")
         if name is None:
             return
+        self._language.shell_inputs.update(_names_read(*call.args.values()))
         args = self._arguments(call)
         kind = args.text("type", "Isotropic")
+        cond = "cond"
         if kind.lower() != "isotropic":
+            # An orthotropic bulk carries a conductivity per direction; the
+            # first is kept as the shell's single one.
+            cond = "cond1" if "cond1" in call.args else "cond"
+            dropped = ", ".join(
+                f"{key} = {_written(call.args[key])}"
+                for key in ("cond2", "cond3")
+                if key in call.args
+            )
             self.diagnostics.warning(
                 "ERG_ORTHOTROPIC_BULK",
-                f"bulk '{name}' is {kind}; only a single conductivity is kept",
+                f"bulk '{name}' is {kind}; {cond} is kept as its conductivity"
+                + (f", {dropped} dropped" if dropped else ""),
                 line=call.line,
             )
-        # An orthotropic bulk carries three conductivities; the first is kept
-        # and the diagnostic above says so.
-        conductivity = args.raw("cond")
-        components = _numbers(conductivity) if isinstance(conductivity, tuple) else []
         try:
             values = [
-                args.real("density", 0.0),
-                args.real("sp_heat", 0.0),
-                components[0] if components else args.real("cond", 0.0),
+                self._bulk_argument(name, call, key, field)
+                for key, field in (("density", "DENSITY"), ("sp_heat", "SP_HEAT"), (cond, "COND"))
             ]
             bulk_from_triple(name, values)  # validates the triple
             self._set_bulk(name, values)
         except (EvaluationError, TypeError, ValueError) as exc:
             self.diagnostics.warning("ERG_BAD_BULK", f"bulk '{name}': {exc}", line=call.line)
+
+    def _bulk_argument(self, bulk: str, call: ast.Call, key: str, field: str) -> float:
+        """One value of a DEFINE_BULK: a number, or the property table it follows.
+
+        A value that is neither is reported and taken as 0, never silently.
+        """
+        expr = call.args.get(key)
+        if expr is None:
+            self.diagnostics.warning(
+                "ERG_BAD_BULK", f"bulk '{bulk}' has no {key}; 0 is used", line=call.line
+            )
+            return 0.0
+        expr = self._from_property(bulk, field, expr, call.line)
+        value = self._evaluate(expr, call.line, quiet=isinstance(expr, ast.Ref))
+        if isinstance(value, tuple):
+            # cond = [k1, k2, k3]: the first direction's.
+            value = next(iter(_numbers(value)), None)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return float(value)
+        self.diagnostics.warning(
+            "ERG_BAD_BULK",
+            f"bulk '{bulk}': {key} = {_written(expr)} is not a number or a property table; "
+            "0 is used",
+            line=call.line,
+        )
+        return 0.0
+
+    def _define_property(self, name: str, call: ast.Call, line: int) -> None:
+        """Keep a ``DEFINE_PROPERTY`` table, for the bulks that name it.
+
+        A temperature table a bulk can follow is held by the model once one
+        does; any other definition also stays a record.
+        """
+        args = self._arguments(call)
+        numbers = _flat_numbers(args.raw("data"))
+        rows: tuple[tuple[float, float], ...] = ()
+        if numbers and len(numbers) % 2 == 0:
+            rows = tuple(zip(numbers[0::2], numbers[1::2], strict=True))
+        table = _Property(
+            dependence=args.text("dependence", "TEMPERATURE"),
+            interpolation=args.text("interpolation", "linear"),
+            rows=rows,
+        )
+        self.properties.by_name[name] = table
+        if not table.can_be_followed():
+            self.deferred.add_call(
+                name, call.name, self._record_arguments(call), source=call.source, line=line
+            )
+
+    def _from_property(self, bulk: str, field: str, expr: ast.Expr, line: int) -> ast.Expr:
+        """*expr*, or -- when it names a property -- that property's value at 0 °C.
+
+        A bulk's specific heat and conductivity may be a temperature table.  The
+        bulk follows it (:meth:`_follow_tables`), and holds its value at 0 °C as
+        the number of that field.  A table that cannot be followed -- step-wise,
+        or repeating a temperature -- leaves the number alone, reported once per
+        read; a property that gives no value is an error.
+        """
+        place = _BULK_FIELDS[field.lower()]
+        followed = self.properties.followed.setdefault(bulk, {})
+        followed.pop(place, None)
+        if not isinstance(expr, ast.Ref) or len(expr.path) != 1:
+            return expr
+        prop = expr.name
+        if prop not in self.properties.by_name and self.declared.get(prop) != "PROPERTY":
+            return expr
+        table = self.properties.by_name.get(prop)
+        if field == "DENSITY":
+            problem: str | None = "for a density, which the source format refuses"
+        elif table is None:
+            problem = "that is declared but has no DEFINE_PROPERTY before this bulk"
+        else:
+            problem = table.problem()
+        if table is None or problem is not None:
+            self.diagnostics.error(
+                "ERG_PROPERTY_UNUSABLE",
+                f"bulk '{bulk}': {field} = {prop}, a property {problem}; 0 is used",
+                line=line,
+            )
+            return ast.Num(0.0, line=expr.line, end_line=expr.end_line, source=expr.source)
+        zero = _ZERO_CELSIUS[self.temperature_units]
+        value = table.at(zero)
+        if table.can_be_followed():
+            followed[place] = prop
+        else:
+            outside = "" if table.covers(zero) else ", end of the table"
+            self.properties.frozen.append(f"{bulk}.{field} = {prop} ({value:g}{outside})")
+        return ast.Num(value, line=expr.line, end_line=expr.end_line, source=expr.source)
 
     def _symbol_argument(self, call: ast.Call, name: str) -> str | None:
         """The bare symbol an argument names, e.g. ``optical = Low_e``."""
@@ -2255,7 +2488,7 @@ class _Builder:
                 line=line,
             )
             return
-        self.box_axes[name] = axes
+        self.tools.box_axes[name] = axes
         meshed = self._register_faces(name, faces, call, args, line)
         self._boxes[name] = (line, meshed, self.diagnostics.current_source)
         self.senses[name] = args.integer("sense", 1)
@@ -2281,32 +2514,40 @@ class _Builder:
                 line=line,
             )
             return
-        self.prism_corners[name] = corners
+        self.tools.prism_corners[name] = corners
         meshed = self._register_faces(name, faces, call, args, line)
         self._prisms[name] = (line, len(faces), meshed, self.diagnostics.current_source)
         self.senses[name] = args.integer("sense", 1)
 
-    def _half_space(self, name: str, call: ast.Call, line: int) -> None:
-        """``SHELL_HALF_SPACE``: the plane z = height of its own frame, only ever a cutter.
+    def _build_half_space(self, name: str, call: ast.Call, line: int) -> None:
+        """A half-space: the plane z = ``height``, which only ever cuts.
 
-        It is held as a flat square in that plane facing +Z, so it moves with
-        ROTATE / TRANSLATE and cuts as a flat shell does: ``sense = 1`` takes
-        away what lies on its +Z side, ``sense = -1`` the other side.  It has
-        no surface of its own and never joins the model as geometry.
+        It is held as a flat shell in that plane with surface 1 facing +Z, so
+        that a TRANSLATE or ROTATE moves the plane and a cut by it takes the
+        flat-cutter path: ``sense = 1`` (the default) takes away what lies on
+        the +Z side, ``sense = -1`` what lies on the -Z side.  The shell's extent
+        does not matter, since a flat cutter cuts as its whole plane, and it is
+        never attached to the model itself.
         """
         args = self._arguments(call)
         try:
             height = args.real("height", 0.0)
-            self.senses[name] = args.integer("sense", 1)
+            sense = args.integer("sense", 1)
         except EvaluationError as exc:
             self.diagnostics.error(
                 "ERG_BAD_PRIMITIVE", f"could not build '{name}' from {call.name}: {exc}", line=line
             )
             return
-        corners = (np.array([0.0, 0.0, height]), np.array([1.0, 0.0, height]))
-        plane = pcc.gmm.Rectangle(*corners, np.array([0.0, 1.0, height]))
+        half = 0.5 * HALF_SPACE_SIZE
+        corner = np.array([-half, -half, height])
+        plane = pcc.gmm.Rectangle(
+            corner,
+            corner + np.array([HALF_SPACE_SIZE, 0.0, 0.0]),
+            corner + np.array([0.0, HALF_SPACE_SIZE, 0.0]),
+        )
+        self.senses[name] = sense
         self._register(name, GeometryItem(self._core_name(name), plane, ThermalMesh()))
-        self._half_spaces.add(name)
+        self.tools.half_spaces.add(name)
 
     def _register_faces(
         self,
@@ -2380,7 +2621,7 @@ class _Builder:
             self._rebind_member(name, self.geometries[name], geometry)
         self.geometries[name] = geometry
         # A new value is not the half space, the cutter or the node the name was before.
-        self._half_spaces.discard(name)
+        self.tools.half_spaces.discard(name)
         self._plane_cutters.discard(name)
         self._language.node_aliases.pop(name, None)
 
@@ -2401,22 +2642,35 @@ class _Builder:
         if old is new or any(node is old for node in _subtree(new)):
             return
         known = self._holder_of(old)
-        if isinstance(known, GeometryGroupCutted):
-            # A cut group's targets and cutters are fixed when it is built.
+        if known is None:
+            return
+        if (
+            isinstance(known, GeometryGroupCutted)
+            and any(part is old for part in known.cutters)
+            and not self._is_cutter(name, new)
+        ):
             self.diagnostics.unsupported(
                 "ERG_MEMBER_REDEFINED",
                 f"'{name}' is assigned again after it joined the cut group "
-                f"'{known.name}', which keeps the earlier definition",
+                f"'{known.name}' as a cutter, and the new definition is not a closed "
+                "primitive with sense = -1; the cut keeps the earlier definition",
             )
-        elif known is not None:
-            known.remove_child(old)
-            known.add(new)
+        else:
+            self._replace_part(old, new)
             self._rebound.append(old)
             self.diagnostics.info(
                 "ERG_MEMBER_REDEFINED",
                 f"'{name}' is assigned again after it joined '{known.name}'; "
                 f"'{known.name}' now holds the new definition, as in the source model",
             )
+
+    def _is_cutter(self, name: str, geometry: _Geometry) -> bool:
+        """Whether *geometry*, defined as *name*, can take a cutter's place as it is."""
+        return (
+            isinstance(geometry, GeometryItem)
+            and pcc.gmm.is_closed_solid(geometry.primitive)
+            and self.senses.get(name, 1) == -1
+        )
 
     # -- attributes --------------------------------------------------------
 
@@ -2443,6 +2697,10 @@ class _Builder:
         self._apply_materials(mesh, call, args, sides, line)
         self._apply_thickness(mesh, args, sides, line)
         self._apply_nodes(name, mesh, args, sides, line, directions)
+        for side in sides:
+            submodel = args.raw(f"model{side}")
+            if isinstance(submodel, str) and submodel:
+                self._sides.submodels.setdefault(item.name, {})[side] = submodel
         self._report_dropped(name, args, sides, line)
         self._defer_attributes(name, call, args, sides, line)
         self._through_thickness(item, args, line)
@@ -2762,20 +3020,39 @@ class _Builder:
                 "shell keeps its earlier through-thickness setting",
                 line=line,
             )
-        for prefix, code, what in (
-            ("label", "ERG_DROPPED_LABEL", "node label"),
-            ("criticality", "ERG_DROPPED_CRITICALITY", "radiative criticality"),
-            ("model", "ERG_DROPPED_SUBMODEL", "sub-model name"),
-            ("insulation", "ERG_DROPPED_INSULATION", "insulation layer"),
-        ):
+        # Labels, criticalities and sub-models are on nearly every surface of
+        # a large model; they are reported once per file with a count.
+        source = self.diagnostics.current_source
+        for prefix, code in _SIDE_ATTRIBUTES:
             for side in sides:
-                if f"{prefix}{side}" in args:
-                    self.diagnostics.warning(
-                        code,
-                        f"'{name}' surface {side}: {what} "
-                        f"({args.raw(f'{prefix}{side}')!r}) is dropped",
-                        line=line,
-                    )
+                # An empty one (model1 = "", the top model) loses nothing.
+                if args.raw(f"{prefix}{side}") not in (None, ""):
+                    entries = self._sides.dropped.setdefault((code, source), (line, []))[1]
+                    entries.append(f"'{name}' surface {side} = {args.raw(f'{prefix}{side}')!r}")
+        for side in sides:
+            if f"insulation{side}" in args:
+                self.diagnostics.warning(
+                    "ERG_DROPPED_INSULATION",
+                    f"'{name}' surface {side}: insulation layer "
+                    f"({args.raw(f'insulation{side}')!r}) is dropped",
+                    line=line,
+                )
+
+    def _report_side_attributes(self) -> None:
+        """One warning per file and kind of dropped side attribute, with a count."""
+        what = {
+            "ERG_DROPPED_LABEL": "node label",
+            "ERG_DROPPED_CRITICALITY": "radiative criticality",
+            "ERG_DROPPED_SUBMODEL": "sub-model name",
+        }
+        for (code, source), (line, entries) in self._sides.dropped.items():
+            self.diagnostics.warning(
+                code,
+                f"{len(entries)} surface(s) in this file drop their {what[code]}: "
+                f"{', '.join(entries[:3])}" + (" ..." if len(entries) > 3 else ""),
+                line=line,
+                source=source,
+            )
 
     # -- composition -------------------------------------------------------
 
@@ -2799,19 +3076,12 @@ class _Builder:
         # skipped -- must not take its siblings down with it: the surviving
         # operands are still combined, and only the missing one is reported.
         triples = [
-            (sign, term, self._geometry_operand(term, name, line))
+            (sign, term, self._operand(sign, term, name, line))
             for sign, term in zip(signs, terms, strict=True)
         ]
         kept = []
         for sign, term, child in triples:
-            if sign == "+" and isinstance(term, ast.Ref) and term.name in self._half_spaces:
-                self.diagnostics.error(
-                    "ERG_HALF_SPACE_OPERAND",
-                    f"'{term.name}' is a half space, which can only cut; it was left out of "
-                    f"the sum '{name}'",
-                    line=line,
-                )
-            elif child is not None:
+            if child is not None:
                 kept.append((sign, term, child))
             elif isinstance(term, ast.Ref) and self._node_name(term.name) is not None:
                 # Where the node stands among the sum's shapes: its place in
@@ -2940,7 +3210,7 @@ class _Builder:
                 known is not None and any(known is member for member in held)
             ):
                 continue
-            child = self._geometry_operand(term, name, line)
+            child = self._operand(sign, term, name, line)
             if child is None:
                 continue
             if isinstance(term, ast.Ref):
@@ -2950,6 +3220,20 @@ class _Builder:
             else:
                 cutters.append((term, child))
         return added, cutters
+
+    def _operand(
+        self, sign: str, term: ast.Expr, owner: str, line: int
+    ) -> GeometryItem | GeometryGroup | GeometryGroupCutted | None:
+        """One operand of a composition; a half-space counts only after a ``-``."""
+        if sign == "+" and isinstance(term, ast.Ref) and term.name in self.tools.half_spaces:
+            self.diagnostics.warning(
+                "ERG_HALF_SPACE_ADDED",
+                f"'{owner}' adds '{term.name}', a SHELL_HALF_SPACE, which only cuts; "
+                "it is left out",
+                line=line,
+            )
+            return None
+        return self._geometry_operand(term, owner, line)
 
     def _geometry_operand(
         self, expr: ast.Expr, owner: str, line: int
@@ -2998,9 +3282,10 @@ class _Builder:
         if self._is_removed(geometry):
             # Its only face pair was removed: nothing of it takes part.
             return None
-        if expr.name in self.consumed:
+        if expr.name in self.consumed and expr.name not in self.tools.half_spaces:
             # A shell may take part in the hierarchy only once; reusing one
-            # would put the same object under two parents.
+            # would put the same object under two parents.  A half-space never
+            # enters it: each cut builds a solid of its own from it.
             self.diagnostics.error(
                 "ERG_REUSED_GEOMETRY",
                 f"'{expr.name}' is already part of the hierarchy and cannot also be used "
@@ -3168,12 +3453,10 @@ class _Builder:
         A closed solid -- a box far larger than any model, with one face in the
         plane -- given in the cutter's own frame and placed by its *transform*.
         """
-        placement = _transformation(
-            point + removed * (0.5 * _HALF_SPACE_SIZE), _frame_with_z(removed)
-        )
+        placement = _transformation(*half_space_placement(point, removed))
         return GeometryItem(
             self._fresh_name(f"{base}_half_space"),
-            pcc.gmm.Cube(np.zeros(3), np.full(3, _HALF_SPACE_SIZE)),
+            pcc.gmm.Cube(np.zeros(3), np.full(3, HALF_SPACE_SIZE)),
             ThermalMesh(),
             placement.compose(transform),
         )
@@ -3190,7 +3473,7 @@ class _Builder:
         """
         if self.senses.get(name, 1) == -1:
             return []
-        axes = self.box_axes.get(name)
+        axes = self.tools.box_axes.get(name)
         if axes is not None:
             units = [edge / float(np.linalg.norm(edge)) for edge in axes.edges]
             skew = max(abs(float(np.dot(units[i], units[j]))) for i, j in ((0, 1), (0, 2), (1, 2)))
@@ -3200,7 +3483,7 @@ class _Builder:
             for edge, outward in zip(axes.edges, units, strict=True):
                 planes += [(axes.origin, -outward), (axes.origin + edge, outward)]
             return planes
-        corners = self.prism_corners.get(name)
+        corners = self.tools.prism_corners.get(name)
         if corners is None:
             return []
         first, second, third, top = corners
@@ -3238,7 +3521,7 @@ class _Builder:
 
     def _box_solid_form(self, name: str, line: int) -> GeometryItem | None:
         """The closed-solid reading of a box, if *name* is one."""
-        axes = self.box_axes.get(name)
+        axes = self.tools.box_axes.get(name)
         if axes is None:
             return None
         notes: list[Note] = []
@@ -3275,7 +3558,7 @@ class _Builder:
         The prism's two triangular ends exist only in this reading, where they
         close the volume being subtracted and are never meshed or radiated.
         """
-        corners = self.prism_corners.get(name)
+        corners = self.tools.prism_corners.get(name)
         if corners is None:
             return None
         try:
@@ -3351,16 +3634,28 @@ class _Builder:
     # -- transformations ---------------------------------------------------
 
     def _apply_transform(
-        self, function: str, call: ast.Call, line: int, name: str | None = None
+        self, function: str, call: ast.Call, line: int, *, result: str | None = None
     ) -> None:
-        """ROTATE / TRANSLATE an object in place; *name* is the symbol assigned, if any."""
+        """``ROTATE`` / ``TRANSLATE`` of ``object_name``, called alone or assigned to *result*.
+
+        Assigned to another name (``Y = TRANSLATE(object_name = X, ...)``) the call
+        returns a moved copy and X stays where it is; assigned to the same
+        name, or called alone, it moves the object itself.
+        """
         target = call.args.get("object_name")
-        if isinstance(target, ast.Ref) and target.name in self._skipped:
-            # The object was refused where it was defined, and said so there.
+        if (
+            isinstance(target, ast.Ref)
+            and target.name in self._skipped
+            and target.name not in self.geometries
+        ):
+            # Skipped on purpose, and reported once already; a copy of it is
+            # skipped too.
+            skipped = self._skipped[target.name]
+            if result is not None:
+                self._skipped[result] = skipped
             self.diagnostics.info(
-                "ERG_SKIPPED_OPERAND",
-                f"{function} of '{target.name}', a {self._skipped[target.name]} that was "
-                "skipped, is not applied",
+                "ERG_SKIPPED_TRANSFORM",
+                f"{function} of '{target.name}', a {skipped} that was skipped, was not applied",
                 line=line,
             )
             return
@@ -3371,16 +3666,7 @@ class _Builder:
                 line=line,
             )
             return
-        if name is not None and name != target.name:
-            # `A = TRANSLATE(object_name = B)` makes A a moved copy and leaves B
-            # where it is; a copy of a geometry is not built here.
-            self.diagnostics.unsupported(
-                "ERG_TRANSFORM_COPY",
-                f"'{name}' would be a moved copy of '{target.name}', which is not built; "
-                f"'{target.name}' stays where it is",
-                line=line,
-            )
-            return
+        copied = result is not None and result != target.name
         if "configuration" in call.args:
             # A transformation that belongs to one configuration leaves the
             # nominal placement alone, and configurations are not read.
@@ -3390,7 +3676,7 @@ class _Builder:
                 line=line,
             )
             return
-        if target.name in self._plane_cutters:
+        if target.name in self._plane_cutters and not copied:
             # Its cut was made of half spaces placed where the cutter stood
             # then, and those do not follow it.
             self.diagnostics.unsupported(
@@ -3424,11 +3710,90 @@ class _Builder:
                     ]
                 )
             )
-        geometry = self.geometries[target.name]
+        geometry = (
+            self._copy(target.name, result, line)
+            if result is not None and copied
+            else self.geometries[target.name]
+        )
         clear = bool(args.raw("clear"))
         # `clear` discards the whole accumulated placement -- the translation as
         # well as the rotation -- rather than only the part this call sets.
         geometry.transform = change if clear else geometry.transform.compose(change)
+
+    def _copy(self, source: str, name: str, line: int) -> _Geometry:
+        """Make *name* a copy of *source*, which is left as it was.
+
+        The copy has everything the source has -- shape, placement, mesh,
+        materials and node numbers -- so a model that does not number it again
+        has the same node numbers on both.  The parts of a copied group have no
+        name in the file, so each one is named after the copy.
+        """
+        original = self.geometries[source]
+        parts: dict[int, GeometryItem] = {}
+        copy = self._copied(original, self._core_name(name), parts)
+        self._register(name, copy)
+        if source in self.tools.half_spaces:
+            self.tools.half_spaces.add(name)
+        _copy_key(self.senses, source, name)
+        _copy_key(self.tools.box_axes, source, name)
+        _copy_key(self.tools.prism_corners, source, name)
+        _copy_key(self._boxes, source, name)
+        _copy_key(self._prisms, source, name)
+        faces = self._faces.get(source)
+        if faces is not None and all(id(face) in parts for face in faces):
+            self._faces[name] = [parts[id(face)] for face in faces]
+        for variable, bindings in self._language.bindings.items():
+            # The copy does not follow the variables the original follows, so a
+            # new value given to one of them is reported.
+            if any(id(binding.item) in parts for binding in bindings):
+                self._language.shell_inputs.add(variable)
+        if not isinstance(original, GeometryItem):
+            self.diagnostics.info(
+                "ERG_COPY_PART_NAMES",
+                f"'{name}' is a copy of '{source}'; its parts are named "
+                f"'{copy.name}_<part>' in the model",
+                line=line,
+            )
+        return copy
+
+    def _copied(
+        self, geometry: pcc.gmm.Geometry, name: str, parts: dict[int, GeometryItem]
+    ) -> _Geometry:
+        """A copy of the subtree *geometry*, named *name*; *parts* maps each item to its copy."""
+        if isinstance(geometry, pcc.gmm.GeometryItem):
+            return self._copied_item(geometry, name, parts)
+        if isinstance(geometry, pcc.gmm.GeometryGroupCutted):
+            return GeometryGroupCutted(
+                name,
+                [
+                    self._copied(part, self._part_name(name, part), parts)
+                    for part in geometry.targets
+                ],
+                [
+                    self._copied_item(part, self._part_name(name, part), parts)
+                    for part in geometry.cutters
+                ],
+                geometry.transform,
+                cut_senses=list(geometry.cut_senses),
+            )
+        return GeometryGroup(
+            name,
+            [self._copied(part, self._part_name(name, part), parts) for part in geometry.children],
+            geometry.transform,
+        )
+
+    @staticmethod
+    def _copied_item(
+        item: pcc.gmm.GeometryItem, name: str, parts: dict[int, GeometryItem]
+    ) -> GeometryItem:
+        # The mesh is held by value, so building the item copies it.
+        copy = GeometryItem(name, item.primitive, item.thermal_mesh, item.transform)
+        copy.mesh_options_override = item.mesh_options_override
+        parts[id(item)] = copy
+        return copy
+
+    def _part_name(self, copy: str, part: pcc.gmm.Geometry) -> str:
+        return self._fresh_name(f"{copy}_{part.name}")
 
     # -- attribute overrides -----------------------------------------------
 
@@ -3535,7 +3900,9 @@ class _Builder:
         sides = self._selected_sides(call)
         if call.name.upper() == "DEFINE_GEOMETRY_ATTRIBUTES":
             selection = [key for key in ("faces", "solid_surfaces", "volumes") if key in call.args]
-            if selection == ["faces"] and self._face_optical(expr.name, call):
+            if selection == ["faces"] and (
+                self._face_optical(expr.name, call) or self._number_faces(expr.name, call)
+            ):
                 return
             if selection:
                 # Per-face and per-solid selections have no counterpart on a
@@ -3594,6 +3961,117 @@ class _Builder:
             set_face_optical((k + 1) // 2 - 1, 1 if k % 2 else 2, optical)
         return True
 
+    def _number_faces(self, name: str, call: ast.Call) -> bool:
+        """``faces = {...}, nbase = n`` on one cell: number it, if the side still runs in step.
+
+        Faces ``2k - 1`` and ``2k`` are the two sides of a primitive's k-th
+        cell, cells running direction 1 fastest.  The model numbers a side by a
+        start and an increment, so the number is applied while the side, with
+        it, still forms one; a side that does not is reported at the end of the
+        read.  Returns False -- the selection stays unapplied and is reported as
+        before -- for anything but node numbers on the faces of one cell of a
+        single primitive.
+        """
+        item = self.geometries.get(name)
+        faces = call.args.get("faces")
+        if (
+            not isinstance(item, GeometryItem)
+            or "nbase" not in call.args
+            or set(call.args) - _FACE_NUMBER_ARGUMENTS
+            or not isinstance(faces, ast.Array)
+        ):
+            return False
+        mesh = item.thermal_mesh
+        count = mesh.num_face_pairs
+        numbers = [int(face.value) for face in faces.items if isinstance(face, ast.Num)]
+        if (
+            not numbers
+            or len(numbers) != len(faces.items)
+            or any(not 1 <= face <= 2 * count for face in numbers)
+            or len({(face - 1) // 2 for face in numbers}) != 1
+        ):
+            return False
+        try:
+            base = self._arguments(call).integer("nbase")
+        except (EvaluationError, TypeError, ValueError):
+            return False
+        record = self._sides.face_numbers.get(name)
+        if record is None:
+            record = _FaceNumbers(base={side: _side_numbers(mesh, side) for side in _BOTH_SIDES})
+            self._sides.face_numbers[name] = record
+        cell = (numbers[0] - 1) // 2
+        touched = sorted({1 + (face - 1) % 2 for face in numbers})
+        for side in touched:
+            record.given[side, cell] = base
+        record.statements.append(
+            FaceAttributes(
+                name=name,
+                function=call.name,
+                arguments=self._record_arguments(call),
+                source=call.source,
+                line=call.line,
+                selection="faces",
+            )
+        )
+        for side in touched:
+            numbering = [
+                record.given.get((side, position), number)
+                for position, number in enumerate(record.base[side])
+            ]
+            fitted = _start_and_steps(numbering, len(mesh.dir1_mesh) - 1)
+            if fitted is None:
+                record.irregular.add(side)
+                continue
+            record.irregular.discard(side)
+            setattr(mesh, f"node{side}_start", fitted[0])
+            setattr(mesh, f"node{side}_step", fitted[1])
+            setattr(mesh, f"node{side}_dir2_step", fitted[2])
+        return True
+
+    def _report_face_numbers(self) -> None:
+        """The items whose ``faces = {...}`` numbers no start and steps reproduce."""
+        for name, record in self._sides.face_numbers.items():
+            if not record.irregular:
+                continue
+            first = record.statements[0]
+            sides = " and ".join(str(side) for side in sorted(record.irregular))
+            self.diagnostics.unsupported(
+                "ERG_ATTRIBUTE_SELECTION",
+                f"'{name}': the node numbers its {len(record.statements)} faces selection(s) "
+                f"give surface {sides} do not run as one start and a step per direction, which "
+                "is all a surface's numbering can be; the surface keeps its last numbering that "
+                "did",
+                line=first.line,
+                source=first.source,
+            )
+            self.deferred.face_attributes.extend(record.statements)
+
+    def _report_submodel_clashes(self) -> None:
+        """Node numbers that two sub-models use: one node once the names are dropped."""
+        items = {
+            item.name: item for geometry in self.geometries.values() for item in _items_of(geometry)
+        }
+        owners: dict[int, set[str]] = {}
+        for name, sides in self._sides.submodels.items():
+            item = items.get(name)
+            if item is None:
+                continue
+            for side, submodel in sides.items():
+                for number in _side_numbers(item.thermal_mesh, side):
+                    if number is not None:
+                        owners.setdefault(number, set()).add(submodel)
+        shared = sorted(number for number, names in owners.items() if len(names) > 1)
+        if shared:
+            self.diagnostics.error(
+                "ERG_SUBMODEL_NODE_CLASH",
+                f"{len(shared)} node number(s) are used by more than one sub-model; the "
+                "sub-model names are dropped, so each becomes a single node: "
+                + ", ".join(
+                    f"{number} ({', '.join(sorted(owners[number]))})" for number in shared[:5]
+                )
+                + (" ..." if len(shared) > 5 else ""),
+            )
+
     def _selected_sides(self, call: ast.Call) -> Sequence[int]:
         raw = call.args.get("shell_surfaces")
         if not isinstance(raw, ast.Array):
@@ -3626,6 +4104,10 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
     ``mesh_positions1`` where a primitive writes ``meshtype1`` /
     ``meshpositions1``; respelling it once here lets the one attribute path
     serve both.
+    primitive writes ``opt1`` / ``opt2``; respelling it once here lets the one
+    attribute path serve both.  Its ``ndelta1`` / ``ndelta2`` are the steps
+    along each direction of every selected surface, which a primitive spells
+    ``ndelta1_1``, ``ndelta2_1`` and so on -- not the steps of surfaces 1 and 2.
     """
     args = {
         key.replace("mesh_type", "meshtype").replace("mesh_positions", "meshpositions"): expr
@@ -3637,6 +4119,12 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
             continue
         for side in sides:
             args.setdefault(f"{prefix}{side}", expr)
+    for direction in (1, 2):
+        expr = args.pop(f"ndelta{direction}", None)
+        if expr is None:
+            continue
+        for side in sides:
+            args.setdefault(f"ndelta{side}_{direction}", expr)
     return dataclasses.replace(call, args=args)
 
 
@@ -3670,6 +4158,42 @@ def _move_key[V](table: dict[str, V], old: str, new: str) -> None:
     """Re-key *table*'s entry for *old* under *new*, if it has one."""
     if old in table:
         table[new] = table.pop(old)
+
+
+def _copy_key[V](table: dict[str, V], source: str, name: str) -> None:
+    """Give *name* the entry *table* has for *source*, if it has one."""
+    if source in table:
+        table[name] = table[source]
+
+
+def _parts_of(geometry: GeometryGroup | GeometryGroupCutted) -> list[pcc.gmm.Geometry]:
+    """The parts a group or a cut group holds directly: children, or targets and cutters."""
+    if isinstance(geometry, GeometryGroupCutted):
+        return [*geometry.targets, *geometry.cutters]
+    return list(geometry.children)
+
+
+def _is_last_target(holder: GeometryGroupCutted, geometry: object) -> bool:
+    """Whether *geometry* is the only thing *holder* cuts."""
+    targets = holder.targets
+    return len(targets) == 1 and targets[0] is geometry
+
+
+def _deletion_refusal(
+    holder: GeometryGroup | GeometryGroupCutted | None, geometry: object
+) -> str | None:
+    """Why *geometry* may not be deleted from *holder*, or None when it may.
+
+    A deletion has to leave a consistent hierarchy: a combination or a cut
+    keeps at least two parts, and a cut keeps at least one part to cut.
+    """
+    if holder is None:
+        return None
+    if len(_parts_of(holder)) < 3:
+        return f"one of the last two parts of '{holder.name}'"
+    if isinstance(holder, GeometryGroupCutted) and _is_last_target(holder, geometry):
+        return f"the only part '{holder.name}' cuts"
+    return None
 
 
 def _items_of(
@@ -3720,10 +4244,8 @@ def _unnumbered_sides(mesh: pcc.gmm.ThermalMesh) -> list[int]:
 
 def _stated_numbers(mesh: pcc.gmm.ThermalMesh) -> Iterable[int]:
     """The node numbers a mesh's numbered sides give its faces."""
-    cells = [(i, j) for j in range(len(mesh.dir2_mesh) - 1) for i in range(len(mesh.dir1_mesh) - 1)]
     for side in _BOTH_SIDES:
-        if getattr(mesh, f"node{side}_start") >= 0:
-            yield from (int(mesh.node_of(i, j, side)) for i, j in cells)
+        yield from (number for number in _side_numbers(mesh, side) if number is not None)
 
 
 def _subtree(geometry: object) -> Iterable[object]:
@@ -3743,6 +4265,72 @@ def _numbers(value: object) -> list[float]:
     if not isinstance(value, tuple):
         return []
     return [float(item) for item in value if isinstance(item, int | float)]
+
+
+def _side_numbers(mesh: pcc.gmm.ThermalMesh, side: int) -> list[int | None]:
+    """The node number of every cell of one side, None throughout when it has none."""
+    if getattr(mesh, f"node{side}_start") < 0:
+        return [None] * mesh.num_face_pairs
+    columns, rows = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
+    return [int(mesh.node_of(i, j, side)) for j in range(rows) for i in range(columns)]
+
+
+def _start_and_steps(
+    numbers: Sequence[int | None], columns: int
+) -> tuple[int, int, int | None] | None:
+    """The start and the steps along each direction that give *numbers*, or None if none does.
+
+    *numbers* run direction 1 fastest, *columns* of them to a row.  The second
+    step is None when one increment gives them all, row after row.  A step may
+    be negative: a surface may number its cells downwards.
+    """
+    if not numbers or any(number is None for number in numbers):
+        return None
+    values = [number for number in numbers if number is not None]
+    start = values[0]
+    step = values[1] - start if len(values) > 1 else 1
+    if all(value == start + position * step for position, value in enumerate(values)):
+        return start, step, None
+    if not 1 < columns < len(values):
+        return None
+    row_step = values[columns] - start
+    if any(
+        value != start + position % columns * step + position // columns * row_step
+        for position, value in enumerate(values)
+    ):
+        return None
+    return start, step, row_step
+
+
+def _flat_numbers(value: object) -> list[float]:
+    """Every number of a (possibly nested) vector literal, in order; [] if any item is not one."""
+    if not isinstance(value, tuple):
+        return []
+    numbers: list[float] = []
+    for item in value:
+        if isinstance(item, tuple):
+            inner = _flat_numbers(item)
+            if not inner:
+                return []
+            numbers.extend(inner)
+        elif isinstance(item, int | float) and not isinstance(item, bool):
+            numbers.append(float(item))
+        else:
+            return []
+    return numbers
+
+
+def _written(expr: ast.Expr) -> str:
+    """A short rendering of *expr* for a diagnostic."""
+    if isinstance(expr, ast.Num):
+        return f"{expr.value:g}"
+    if isinstance(expr, ast.Str):
+        return f'"{expr.value}"'
+    if isinstance(expr, ast.Ref):
+        return ".".join(expr.path)
+    if isinstance(expr, ast.Vector | ast.Array):
+        return "[" + ", ".join(_written(item) for item in expr.items) + "]"
+    return "an expression"
 
 
 def _names_read(*exprs: ast.Expr) -> set[str]:
@@ -3892,6 +4480,7 @@ def read_erg_into(
     relocate_includes: bool = False,
     number_automatically: bool = True,
     parse_workers: int | None = None,
+    temperature_units: ErgTemperatureUnits = "C",
 ) -> DiagnosticCollector:
     """Read ESATAN geometry from *path* into an existing model.
 
@@ -3906,10 +4495,17 @@ def read_erg_into(
     include paths written for another folder are moved to this one: see
     :mod:`pycanha.io.esatan.includes`.
 
+    *temperature_units* is the scale (``"C"`` or ``"K"``) of the temperature
+    axis of the file's property tables.  A bulk that names a table takes its
+    value at 0 °C, which is x = 0 or x = 273.15 depending on it.
+
     Returns the diagnostics produced, which is how a caller finds out what the
     source expressed that the model does not.  ``parse_workers`` above 1 parses
     a large file on that many processes (the same result).
     """
+    if temperature_units not in get_args(ErgTemperatureUnits.__value__):
+        msg = f'temperature_units must be "C" or "K", not {temperature_units!r}'
+        raise ValueError(msg)
     collector = DiagnosticCollector(
         source=str(path),
         strict=strict,
@@ -3932,7 +4528,7 @@ def read_erg_into(
             "ERG_MODEL_NAME",
             f"the file declares model '{parsed.name}'; it was read into '{model.name}'",
         )
-    builder = _Builder(model, collector, prop_env=prop_env)
+    builder = _Builder(model, collector, prop_env=prop_env, temperature_units=temperature_units)
     builder.run(parsed, number_automatically=number_automatically)
     collector._deferred = builder.deferred
     collector.report()

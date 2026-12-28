@@ -44,7 +44,7 @@ tmm.formulas.add_formula("GL(1,2)", "k")
 # Sweep the parameter
 # -------------------
 
-solver = tm.solvers.sslu
+solver = tm.solvers.steady.steady_state
 solver.initialize()
 
 k_values = np.linspace(0.5, 10.0, 200)

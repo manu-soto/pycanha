@@ -33,6 +33,7 @@ from pycanha.gmm import (
     GeometryItem,
     GeometryModel,
 )
+from pycanha.gmm.mesh import ops as mesh_ops
 
 if TYPE_CHECKING:
     from pycanha.io.diagnostics import DiagnosticCollector
@@ -558,18 +559,29 @@ def test_a_skipped_name_is_not_reported_twice_when_it_is_referred_to(tmp_path: P
     assert "ERG_UNKNOWN_GEOMETRY" not in diagnostics.codes()
 
 
-def test_a_half_space_cuts_as_its_plane(tmp_path: Path) -> None:
-    """``sense = -1`` takes away what lies below z = height: a spherical cap is left.
-
-    The half space itself has no surface and is not in the model.
-    """
-    model, diagnostics = build(tmp_path, HALF_SPACE_CUT, "KEEPER + HALVED")
-    assert not {"ERG_UNSUPPORTED_PRIMITIVE", "ERG_SKIPPED_OPERAND"} & diagnostics.codes()
-    assert "PLANE_CUTTER" not in names(model)
+@pytest.mark.parametrize(
+    ("sense", "kept_height"),
+    [
+        # sense = -1 takes away what lies below z = 0.05: a cap 0.15 high is left.
+        ("sense = -1", 0.15),
+        # The default takes away what lies above it: a cap 0.25 high is left.
+        ("sense = 1", 0.25),
+    ],
+)
+def test_a_half_space_cuts_away_one_side_of_its_plane(
+    tmp_path: Path, sense: str, kept_height: float
+) -> None:
+    model, diagnostics = build(
+        tmp_path, HALF_SPACE_CUT.replace("sense = -1", sense), "KEEPER + HALVED"
+    )
+    assert not diagnostics.codes()
     cut = model.get_cut_group("HALVED")
-    # The cap above z = 0.05 of a sphere of radius 0.2: 2 pi r h, h = 0.15.
-    area = float(np.sum(pcc.gmm.compute_areas(cut.mesh)))
-    assert area == pytest.approx(2 * math.pi * 0.2 * 0.15, rel=2e-3)
+    # A spherical cap of height h on a sphere of radius R has area 2 pi R h.
+    area = float(mesh_ops.compute_areas(cut.mesh).sum())
+    assert area == pytest.approx(2 * math.pi * 0.2 * kept_height, rel=1e-3)
+    # The half-space is held by the cut only; it is never a surface of the model.
+    assert [cutter.name for cutter in cut.cutters] == ["PLANE_CUTTER_half_space"]
+    assert "PLANE_CUTTER" not in names(model)
 
 
 @pytest.mark.parametrize(
@@ -625,11 +637,11 @@ def test_a_name_that_was_a_half_space_can_hold_a_shell(tmp_path: Path, between: 
     assert "ERG_HALF_SPACE_UNUSED" not in diagnostics.codes()
 
 
-def test_a_half_space_in_a_sum_is_refused_and_makes_no_surface(tmp_path: Path) -> None:
+def test_a_half_space_in_a_sum_is_left_out_and_makes_no_surface(tmp_path: Path) -> None:
     model, diagnostics = build(
         tmp_path, "GEOMETRY H;\nH = SHELL_HALF_SPACE(height = 1.0);\n", "KEEPER + H"
     )
-    assert "ERG_HALF_SPACE_OPERAND" in diagnostics.codes()
+    assert "ERG_HALF_SPACE_ADDED" in diagnostics.codes()
     assert "H" not in names(model)
 
 

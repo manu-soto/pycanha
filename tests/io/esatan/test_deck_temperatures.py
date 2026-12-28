@@ -133,13 +133,15 @@ class TestStoredInKelvin:
             "(T6 - 273.15) * 2 + XT7 + T8X + TB + (T9 - 273.15)**2"
         )
 
-    def test_an_operations_block_assigning_tabs_is_reported(self, tmp_path: Path) -> None:
-        _, _, diagnostics = _read(
+    def test_an_operations_block_assigning_tabs_sets_the_scale(self, tmp_path: Path) -> None:
+        # ESATAN-TMS solves with the TABS of the moment: 20.0 is 20 K there.
+        tm, _, diagnostics = _read(
             tmp_path,
             "$NODES\nD1 = 'a', T = 20.0;\n$EXECUTION\nC     TABS = 1.0 is a comment\n"
             "      TABS = 0.0\n      CALL SOLVFM\n",
         )
-        assert diagnostics.counts()["DECK_OPERATIONS_TABS"] == 1
+        assert tm.tmm.nodes.get_T(1) == pytest.approx(20.0)
+        assert diagnostics.counts()["DECK_TABS"] == 1
 
 
 class TestControlConstantsInExpressions:

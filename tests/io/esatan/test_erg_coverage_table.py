@@ -57,7 +57,12 @@ def test_nothing_is_left_undecided(table: list[coverage.Row]) -> None:
 
 
 def test_every_buildable_primitive_is_in_the_readers_tables(table: list[coverage.Row]) -> None:
-    known = set(mappings.PRIMITIVES) | set(mappings.BOXES) | set(mappings.PRISMS)
+    known = (
+        set(mappings.PRIMITIVES)
+        | set(mappings.BOXES)
+        | set(mappings.PRISMS)
+        | set(mappings.CUTTING_ONLY)
+    )
     claimed = {row.construct for row in primitives(table) if row.pycanha_status in _BUILDABLE}
     missing = claimed - known
     assert not missing, f"the table claims these are built, and they are not: {missing}"

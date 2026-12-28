@@ -83,11 +83,13 @@ def test_side_one_faces_carry_the_side_one_node_numbers(path: Path) -> None:
 
     Read off the world mesh and compared against the item's own ``side1_*`` /
     ``side2_*`` fields -- the two ends of the path that the disc defect broke in
-    the middle of.
+    the middle of.  A pair a cut took away entirely has no triangle left and
+    carries no node, so it says nothing about the sides.
     """
     model = read(path)
     mesh = model.mesh
     node_numbers = np.asarray(mesh.node_numbers).astype(np.int64)
+    meshed = set(np.asarray(mesh.face_ids).astype(np.int64).tolist())
     by_id = item_map(model)
 
     checked = 0
@@ -97,7 +99,7 @@ def test_side_one_faces_carry_the_side_one_node_numbers(path: Path) -> None:
             continue
         thermal_mesh = item.thermal_mesh
         first = int(first_face_id)
-        if first + 1 >= node_numbers.size:
+        if first + 1 >= node_numbers.size or first not in meshed:
             continue
         for side, face in ((1, first), (2, first + 1)):
             start = int(getattr(thermal_mesh, f"node{side}_start"))

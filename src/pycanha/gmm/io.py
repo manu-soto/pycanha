@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     import pycanha_core as pcc
 
     from pycanha.io.diagnostics import Diagnostic, DiagnosticCollector
+    from pycanha.io.esatan.geometry.builder import ErgTemperatureUnits
 
 __all__ = ["GeometryIo"]
 
@@ -50,6 +51,7 @@ class GeometryIo:
         relocate_includes: bool = False,
         number_automatically: bool = True,
         parse_workers: int | None = None,
+        temperature_units: ErgTemperatureUnits = "C",
     ) -> DiagnosticCollector:
         """Load ESATAN geometry into this model, in place.
 
@@ -71,6 +73,13 @@ class GeometryIo:
         folder above it) instead, choosing one old -> new folder pair for the
         whole read and reporting it as ``ERG_INCLUDE_RELOCATED``.
 
+        A bulk's specific heat or conductivity may name a temperature table
+        (``DEFINE_PROPERTY``).  The model holds one number, so the table's
+        value at 0 °C is used and reported as ``ERG_PROPERTY_FROZEN``;
+        ``temperature_units`` (``"C"``, the default, or ``"K"``) says which
+        scale the tables' temperature axis is in.  Any other value raises
+        ``ValueError``.
+
         The format carries modelling concepts this one does not, so anything
         that cannot be represented is skipped and reported rather than guessed
         at.  The returned collector holds every such report, each with a stable
@@ -89,6 +98,7 @@ class GeometryIo:
             relocate_includes=relocate_includes,
             number_automatically=number_automatically,
             parse_workers=parse_workers,
+            temperature_units=temperature_units,
         )
 
     def write_esatan_erg(
