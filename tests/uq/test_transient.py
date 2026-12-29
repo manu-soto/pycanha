@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import pycanha as pc
+import pycanha.tmm as pm
 from pycanha import uq
 
 from .models import END, ONE_THREAD, TB, C, G, Q, add_submodel_twin, rc, rc_temperature
@@ -148,3 +149,92 @@ def test_the_same_number_in_a_submodel_is_another_output() -> None:
     np.testing.assert_allclose(both.plus[:, own], alone.plus[:, 0], rtol=1e-5, atol=1e-8)
     # The load is twice as large and the network linear, so every change is too.
     np.testing.assert_allclose(both.plus[:, twin], 2.0 * alone.plus[:, 0], rtol=1e-4, atol=1e-8)
+
+
+def thermostat_model(*, native: bool) -> pc.ThermalModel:
+    """A node held between 293 and 300 K by a thermostat, with a parameter nothing reads."""
+    model = pc.ThermalModel("uq_thermostat")
+    tmm = model.tmm
+    plate = pm.Node(5)
+    plate.T, plate.capacity = 296.0, 100.0
+    sink = pm.Node(9)
+    sink.type, sink.T = pm.NodeType.BOUNDARY, 280.0
+    tmm.add_node(plate)
+    tmm.add_node(sink)
+    tmm.add_conductive_coupling(5, 9, 1.0)
+    model.parameters.add_parameter("unused", 3.0)
+    if native:
+        heater = pm.ThermostatHeater()
+        heater.nodes.sensors = heater.nodes.loads = [5]
+        heater.on_temperature, heater.off_temperature, heater.power = 293.0, 300.0, 50.0
+        tmm.heaters.define("heater", heater)
+        return model
+
+    def thermostat(ctx: pc.solvers.CallbackContext) -> None:
+        temperature = ctx.tmm.nodes.get_T(5)
+        if temperature < 293.0:
+            ctx.tmm.nodes.set_qi(5, 50.0)
+        elif temperature > 300.0:
+            ctx.tmm.nodes.set_qi(5, 0.0)
+
+    model.callbacks.after_timestep = thermostat
+    model.callbacks.active = True
+    return model
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_every_run_starts_with_the_same_thermostat(native: bool) -> None:
+    model = thermostat_model(native=native)
+    run = uq.TransientStudy(
+        model,
+        [uq.UncertainParameter("unused", 1.0)],
+        start_time=0.0,
+        end_time=30.0,
+        time_step=1.0,
+        output_interval=1.0,
+        settings=ONE_THREAD,
+    )
+    # A parameter nothing reads changes nothing, by any route.
+    for sensitivity in (
+        run.sensitivity("direct"),
+        run.sensitivity(derivatives="finite-difference"),
+    ):
+        np.testing.assert_array_equal(sensitivity.plus, 0.0)
+        np.testing.assert_array_equal(sensitivity.minus, 0.0)
+    draws = run.monte_carlo(4, evaluator="direct", seed=1)
+    np.testing.assert_array_equal(draws.samples, np.tile(draws.nominal, (4, 1)))
+    assert model.tmm.nodes.get_qi(5) == 0.0
+    if native:
+        assert not model.tmm.heaters.status("heater").evaluated
+
+
+def test_the_model_is_left_at_its_time_with_its_loads_and_couplings() -> None:
+    model = pc.ThermalModel("uq_state")
+    tmm = model.tmm
+    plate, sink = pm.Node(1), pm.Node(9)
+    plate.T, plate.capacity = TB, C
+    sink.type, sink.T = pm.NodeType.BOUNDARY, TB
+    tmm.add_node(plate)
+    tmm.add_node(sink)
+    tmm.add_conductive_coupling(1, 9, 1.0)
+    model.parameters.add_parameter("k", 1.0)
+    tmm.formulas.add_formula("GL(1,9)", "k * (1 + 0.01 * (T1 - 250))")
+    tmm.add_time_variable("load", [0.0, END], [5.0, 25.0])
+    tmm.formulas.add_formula("QI1", "load")
+    tmm.formulas.apply_formulas()
+
+    def state() -> tuple[float, ...]:
+        return (
+            tmm.time,
+            tmm.nodes.get_T(1),
+            tmm.nodes.get_qi(1),
+            tmm.conductive_couplings.get_coupling_value(1, 9),
+        )
+
+    found = state()
+    steady = uq.SteadyStudy(model, [uq.UncertainParameter("k", 0.1)], settings=ONE_THREAD)
+    nominal = steady.sensitivity().nominal
+    assert state() == found
+    uq.TransientStudy(model, [uq.UncertainParameter("k", 0.1)], **RUN).sensitivity()  # type: ignore[arg-type]
+    assert state() == found
+    np.testing.assert_array_equal(steady.sensitivity().nominal, nominal)

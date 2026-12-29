@@ -17,9 +17,12 @@ no parameter formula reads, or read by a formula that also reads entities) is
 derived by central differences of the solved model instead;
 ``derivative_sources`` of a result says which route each parameter took.
 
-Every analysis leaves the model as it found it: parameter values, node
-temperatures and the parameters selected for derivatives are restored, and the
-solvers it creates are its own (the model's own solvers keep their settings).
+Every solve of an analysis starts from the same state, and every analysis
+leaves the model as it found it: parameter values, node temperatures and loads,
+couplings, model time, what the heaters remember and the parameters selected
+for derivatives are restored, and the solvers it creates are its own (the
+model's own solvers keep their settings). What a callback keeps outside the
+model, in a variable of its own, it has to reset itself.
 """
 
 from __future__ import annotations
@@ -105,6 +108,8 @@ class _Study(ABC):
         self._outputs = self._resolve_outputs(outputs)
         self._output_names = tuple(self._node_name(k) for k in self._outputs)
         self._tag = f"uq_study_{next(_STUDY_COUNTER)}"
+        # The model's state when the running analysis started.
+        self._found: Any = None
 
     # -- what a study is made of -------------------------------------------------
 
@@ -180,15 +185,17 @@ class _Study(ABC):
             store.set_parameter(p.name, float(v))
         self._model.tmm.formulas.apply_formulas()
 
-    def _temperatures(self) -> tuple[Any, NDArray[np.float64]]:
-        # Every node in internal order, for the keys and for the values.
-        keys = np.asarray(node_keys.keys(self._model), dtype=np.int64)
-        values = self._model.tmm.nodes.get_values(_node_attribute_t())
-        return keys, np.asarray(values, dtype=np.float64)
+    def _state(self) -> Any:
+        """A copy of everything a solve changes in the model."""
+        from ..tmm import ModelState  # noqa: PLC0415
 
-    def _set_temperatures(self, state: tuple[Any, NDArray[np.float64]]) -> None:
-        keys, temps = state
-        node_keys.set_values(self._model, _node_attribute_t(), keys, temps)
+        return ModelState(self._model.tmm)
+
+    def _start_from(self, state: Any, values: NDArray[np.float64]) -> None:
+        # Not from where the last run ended: a thermostat keeps its switch, and a
+        # callback leaves its loads, until the next evaluation changes them.
+        state.restore(self._model.tmm)
+        self._apply(values)
 
     def _registry(self) -> Any:
         return self._model.tmm.formulas.parameters_with_derivatives
@@ -204,13 +211,14 @@ class _Study(ABC):
     def _session(self) -> Iterator[NDArray[np.float64]]:
         """Run an analysis and put the model back as it was."""
         nominal = self._nominal_values()
-        start = self._temperatures()
+        self._found = self._state()
         selected = list(self._registry().parameter_names)
         try:
             yield nominal
         finally:
             self._apply(nominal)
-            self._set_temperatures(start)
+            self._found.restore(self._model.tmm)
+            self._found = None
             self._select_derivatives(selected)
 
     # -- one evaluation of the outputs -------------------------------------------
@@ -500,7 +508,7 @@ class SteadyStudy(_Study):
     ) -> None:
         super().__init__(model, parameters, outputs, settings)
         self._solver: Any = None
-        self._solution: tuple[Any, NDArray[np.float64]] | None = None
+        self._solution: Any = None
         self._base: NDArray[np.float64] | None = None
 
     @property
@@ -518,13 +526,13 @@ class SteadyStudy(_Study):
             solver.set_settings(self._settings)
         solver.initialize()
         self._solver = solver
-        self._apply(nominal)
+        self._start_from(self._found, nominal)
         solver.solve()
         if not solver.converged:
             self._close()
             msg = "the nominal steady state did not converge"
             raise RuntimeError(msg)
-        self._solution = self._temperatures()
+        self._solution = self._state()
         self._base = self._read()
 
     def _close(self) -> None:
@@ -539,9 +547,7 @@ class SteadyStudy(_Study):
         return self._base.copy()
 
     def _solve_at(self, values: NDArray[np.float64]) -> bool:
-        assert self._solution is not None  # noqa: S101 - set by _open
-        self._set_temperatures(self._solution)
-        self._apply(values)
+        self._start_from(self._solution, values)
         self._solver.solve()
         return bool(self._solver.converged)
 
@@ -669,7 +675,6 @@ class TransientStudy(_Study):
             raise ValueError(msg)
         self._window = window
         self._solver: Any = None
-        self._start: tuple[Any, NDArray[np.float64]] | None = None
         self._base: NDArray[np.float64] | None = None
         self._history: NDArray[np.float64] | None = None
         self._mask: NDArray[np.bool_] | None = None
@@ -724,13 +729,11 @@ class TransientStudy(_Study):
         from ..solvers.transient import CrankNicolson  # noqa: PLC0415
 
         self._mask = None
-        self._start = self._temperatures()
         solver = CrankNicolson(self._model.tmm)
         self._configure(solver, f"{self._tag}_transient")
         solver.initialize()
         self._solver = solver
-        self._apply(nominal)
-        history = self._run()
+        history = self._history_at(nominal)
         if history is None:
             self._close()
             msg = "the nominal transient did not solve"
@@ -738,9 +741,8 @@ class TransientStudy(_Study):
         self._history = history
         self._base = self._extremes(history)
 
-    def _run(self) -> NDArray[np.float64] | None:
-        assert self._start is not None  # noqa: S101 - set by _open
-        self._set_temperatures(self._start)
+    def _history_at(self, values: NDArray[np.float64]) -> NDArray[np.float64] | None:
+        self._start_from(self._found, values)
         try:
             self._solver.solve()
         except RuntimeError:
@@ -767,10 +769,6 @@ class TransientStudy(_Study):
     def _direct(self, values: NDArray[np.float64]) -> NDArray[np.float64] | None:
         history = self._history_at(values)
         return None if history is None else self._extremes(history)
-
-    def _history_at(self, values: NDArray[np.float64]) -> NDArray[np.float64] | None:
-        self._apply(values)
-        return self._run()
 
     def _linear(
         self,
@@ -829,7 +827,6 @@ class TransientStudy(_Study):
         """Fill ``jac`` from a JacobianPropagation run; the parameters it took."""
         from ..solvers.sensitivity import JacobianPropagation  # noqa: PLC0415
 
-        assert self._start is not None  # noqa: S101 - set by _open
         solver = JacobianPropagation(self._model.tmm)
         self._configure(solver, f"{self._tag}_jacobian", propagation=True)
 
@@ -851,8 +848,7 @@ class TransientStudy(_Study):
             if not accepted:
                 return []
             self._select_derivatives(accepted)
-            self._apply(nominal)
-            self._set_temperatures(self._start)
+            self._start_from(self._found, nominal)
             solver.initialize()
             solver.solve()
             output = solver.output_model

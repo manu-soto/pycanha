@@ -70,7 +70,11 @@ of the run.
 A node of a submodel goes by its name, ``outputs=[101, "panel:101"]``, also in
 the results (``mc.index("T", "panel:101")``).
 
-Every analysis leaves the model as it found it, and solves with solvers of its
+Every solve of an analysis starts from the state the model had, the switches of
+its thermostats and its loads included, and every analysis leaves the model as
+it found it. Only what a callback keeps in variables of its own is carried from
+one solve to the next: keep it in the model (a node load, a parameter) instead.
+An analysis solves with solvers of its
 own; pass ``settings=pc.solvers.Settings(...)`` to set them (one thread is the
 fastest for a small model solved many times).
 
