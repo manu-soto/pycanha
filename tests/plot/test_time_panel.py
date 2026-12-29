@@ -154,6 +154,31 @@ def test_the_coloring_is_the_values_of_the_selected_node(window: ViewerWindow) -
             assert np.isnan(coloring.values[cell])
 
 
+def test_the_property_table_says_what_is_drawn(window: ViewerWindow) -> None:
+    """The table of a selected face follows the case and the instant."""
+    face = list(window.scene.face_nodes).index(100)
+    cell = list(window.scene.face_ids).index(face)
+    window.state.selection = Selection(face_id=face, node_number=100, cell=cell)
+
+    def shown() -> str:
+        return dict(window.info_panel.rows())["Temperature (hot case)"]
+
+    def in_the_table() -> dict[str, str]:
+        table = window.info_panel.table
+        cells = [[table.item(row, column) for column in (0, 1)] for row in range(table.rowCount())]
+        return {key.text(): value.text() for key, value in cells if key and value}
+
+    select_case(window, "hot case")
+    for step in (0, 1, 2, 0):
+        window.time_panel.slider.setValue(step)
+        assert window.coloring().values[cell] == 300.0 + step
+        assert in_the_table()["Temperature (hot case)"] == shown()
+        assert shown().startswith(str(300 + step))
+
+    select_case(window, LIVE_CASE)
+    assert "Temperature (current)" in in_the_table()
+
+
 def test_the_scale_is_spread_over_what_is_drawn(
     window: ViewerWindow, solved: pc.ThermalModel
 ) -> None:

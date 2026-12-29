@@ -131,6 +131,8 @@ class InfoPanel(QWidget):
 
     def _on_state_change(self, change: Change) -> None:
         # The granularity is part of what the table says, so a change of it is
-        # a repaint as much as a change of selection is.
-        if change in (Change.SELECTION, Change.PICKER, Change.RESULTS):
+        # a repaint as much as a change of selection is. Another result is not
+        # heard here: this panel is told before the window has read the new
+        # values, so the window repaints the table once it has.
+        if change in (Change.SELECTION, Change.PICKER):
             self.refresh()

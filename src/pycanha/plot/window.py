@@ -976,6 +976,7 @@ class ViewerWindow(QMainWindow):
             self._draw_highlight()
         elif change is Change.RESULTS:
             self.refresh_result()
+            self.info_panel.refresh()
             if self.state.color_by == RESULT_KEY:
                 self.rebuild_geometry()
                 self._draw_highlight()
