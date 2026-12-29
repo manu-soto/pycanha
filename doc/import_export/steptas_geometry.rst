@@ -148,11 +148,6 @@ Report codes on reading
    A paraboloid is truncated below. A pycanha paraboloid always reaches its
    vertex.
 
-``TAS_CUTTER_SENSE``
-   A cutter keeps what it encloses instead of removing it. That is an
-   intersection and has no equivalent. The cut is skipped and the primitive it
-   would have cut survives whole.
-
 ``TAS_CUTTER_NOT_SOLID``, ``TAS_CUTTER_UNSUPPORTED``
    The cutter does not enclose a volume, or is a solid this reader does not
    read.

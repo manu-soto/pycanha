@@ -230,12 +230,15 @@ class _Writer:
         geometry: Geometry,
         inherited: Placement,
         *,
-        cutting: bool = False,
+        cut_sense: pcc.gmm.CutSense | None = None,
     ) -> str | None:
-        """Write *geometry* and everything under it; return the name it got."""
+        """Write *geometry* and everything under it; return the name it got.
+
+        *cut_sense* is what a cutter keeps, and None for anything else.
+        """
         transform = inherited.compose(geometry.transform)
         if isinstance(geometry, pcc.gmm.GeometryItem):
-            return self._item(geometry, transform, cutting=cutting)
+            return self._item(geometry, transform, cut_sense=cut_sense)
         if isinstance(geometry, pcc.gmm.GeometryGroupCutted):
             return self._cut(geometry, transform)
         if isinstance(geometry, pcc.gmm.GeometryGroup):
@@ -265,7 +268,10 @@ class _Writer:
 
     def _cut(self, cut: pcc.gmm.GeometryGroupCutted, transform: Placement) -> str | None:
         targets = [self._geometry(target, transform) for target in cut.targets]
-        cutters = [self._geometry(cutter, transform, cutting=True) for cutter in cut.cutters]
+        cutters = [
+            self._geometry(cutter, transform, cut_sense=sense)
+            for cutter, sense in zip(cut.cutters, cut.cut_senses, strict=True)
+        ]
         kept_targets = [target for target in targets if target]
         kept_cutters = [cutter for cutter in cutters if cutter]
         if not kept_targets:
@@ -282,7 +288,11 @@ class _Writer:
     # -- primitives --------------------------------------------------------
 
     def _item(
-        self, item: pcc.gmm.GeometryItem, transform: Placement, *, cutting: bool = False
+        self,
+        item: pcc.gmm.GeometryItem,
+        transform: Placement,
+        *,
+        cut_sense: pcc.gmm.CutSense | None = None,
     ) -> str | None:
         arguments = _primitive_arguments(item.primitive, transform, self.diagnostics)
         if arguments is None:
@@ -290,10 +300,10 @@ class _Writer:
         function, points = arguments
         name = self._name_of(item)
         self._written.setdefault(item.name, (name, transform))
-        # The format's default is `sense = 1`, which keeps what the cutter
-        # encloses.  This model only ever means the other one, so a cutter
-        # written without it would read back as the cut this reader refuses.
-        rest: Arguments = [("sense", "-1" if cutting else "1")]
+        # `sense = 1` keeps what a cutter encloses, and is the format's default;
+        # `sense = -1` cuts a hole.
+        hole = cut_sense == pcc.gmm.CutSense.KEEP_OUTSIDE
+        rest: Arguments = [("sense", "-1" if hole else "1")]
         rest.extend(self._attributes(item))
         # Points lead, in the order the shape defines them; everything else goes
         # into the order the format writes it, so a file can be compared against
@@ -646,8 +656,8 @@ def _prism(
 
     A ``TriangularPrism`` only ever exists as a cutting tool -- as geometry a
     prism is three wall rectangles and no end caps, and those are separate items
-    by the time anything reaches here -- so this is always written with
-    ``sense = -1`` and read back as the closed solid it was.
+    by the time anything reaches here -- so this is always written as a cutter
+    and read back as the closed solid it was.
 
     The three base corners go out in the primitive's own order, which already
     holds the format's requirement that the edge to the fourth point leave the

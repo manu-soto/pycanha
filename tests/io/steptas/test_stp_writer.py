@@ -22,8 +22,9 @@ import pytest
 
 from pycanha.gmm import GeometryItem, GeometryModel
 from pycanha.gmm.materials import BulkMaterial, Color, OpticalMaterial
+from pycanha.gmm.mesh import ops as mesh_ops
 from pycanha.gmm.primitives import Cube, Disc, Rectangle
-from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted
+from pycanha.gmm.scene import CutSense, GeometryGroup, GeometryGroupCutted
 from pycanha.gmm.thermalmesh import ActiveSide, ThermalMesh
 from pycanha.io.part21 import Reference, read_part21
 from pycanha.io.steptas.dictionary import reference_dictionary
@@ -498,6 +499,30 @@ def test_a_cutting_tool_says_what_it_leaves_behind(tmp_path: Path) -> None:
     model = GeometryModel("CUT")
     model.add(GeometryGroupCutted("HOLED", [target], [tool]))
     assert "TAS_WRITE_CUTTER_ATTRIBUTES" in codes(model, tmp_path / "tool.stp")
+
+
+def test_a_cut_that_keeps_the_inside_survives(tmp_path: Path) -> None:
+    """It was written as a hole, and a file holding one was read as the shape uncut."""
+    model = GeometryModel("FRAMED")
+    plate = GeometryItem("PLATE", Rectangle([-2, -2, 0], [2, -2, 0], [-2, 2, 0]), ThermalMesh())
+    window = GeometryItem("WINDOW", Cube([0, 0, 0], [1.0, 1.0, 1.0]), ThermalMesh())
+    hole = GeometryItem("HOLE", Cube([0, 0, 0], [0.5, 0.5, 0.5]), ThermalMesh())
+    senses = [CutSense.KEEP_INSIDE, CutSense.KEEP_OUTSIDE]
+    model.add(GeometryGroupCutted("CUT", [plate], [window, hole], cut_senses=senses))
+    target = tmp_path / "window.stp"
+    model.io.write_steptas(target, on_diagnostic=quiet)
+    back = GeometryModel("back")
+    back.io.read_steptas(target, on_diagnostic=quiet)
+    read = {
+        cutter.name: sense
+        for group in back.children_recursive()
+        if isinstance(group, GeometryGroupCutted)
+        for cutter, sense in zip(group.cutters, group.cut_senses, strict=True)
+    }
+    assert read == {"WINDOW": CutSense.KEEP_INSIDE, "HOLE": CutSense.KEEP_OUTSIDE}
+    for cut in (model, back):
+        area = float(mesh_ops.compute_areas(cut.mesh).sum())
+        assert area == pytest.approx(1.0 - 0.25)
 
 
 def test_a_name_the_writer_needs_and_cannot_have_is_suffixed(tmp_path: Path) -> None:

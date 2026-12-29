@@ -246,17 +246,19 @@ class _Writer:
         name = self._name_of(cut)
         base = kept[0] if len(kept) == 1 else self._compound(self._unique(f"{name}_base"), kept)
         tools = [
-            tool
-            for cutter in cut.cutters
+            (*tool, sense)
+            for cutter, sense in zip(cut.cutters, cut.cut_senses, strict=True)
             if (tool := self._cutter(cutter, placement, name)) is not None
         ]
-        for position, (cutter_name, shape) in enumerate(tools, start=1):
+        for position, (cutter_name, shape, sense) in enumerate(tools, start=1):
             last = position == len(tools)
             difference = self.instances.reserve()
             solid = self._shape(shape, difference)
+            # The side of the solid that the difference takes away.
+            removed = "INSIDE" if sense == pcc.gmm.CutSense.KEEP_OUTSIDE else "OUTSIDE"
             half_space = self.instances.add(
                 "MGM_HALF_SPACE_SOLID",
-                (cutter_name, "", "", None, Reference(solid), Enumeration("INSIDE")),
+                (cutter_name, "", "", None, Reference(solid), Enumeration(removed)),
             )
             label = name if last else self._unique(f"{name}_{position}")
             self.instances.add(

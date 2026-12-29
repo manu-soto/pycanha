@@ -22,7 +22,7 @@ import numpy as np
 # Imported from the defining modules rather than from `pycanha.gmm`: a model
 # reaches this package through its own `io` accessor, so going through the
 # package __init__ would close an import cycle.
-from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
+from pycanha.gmm.scene import CutSense, GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.thermalmesh import ThermalMesh, active_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
@@ -220,31 +220,23 @@ class _Reader:
         if target is None:
             return None
         name = self._name(fields)
-        cutter = self._cutter(fields.required(_CUT_TOOL), name)
-        if cutter is None:
+        tool = self._cutter(fields.required(_CUT_TOOL), name)
+        if tool is None:
             return GeometryGroup(name, [target])
-        group = GeometryGroupCutted(name, [target], [cutter])
+        cutter, sense = tool
+        group = GeometryGroupCutted(name, [target], [cutter], cut_senses=[sense])
         self._place(group, fields)
         return group
 
-    def _cutter(self, half_space: Entity, target: str) -> GeometryItem | None:
-        """The cutting tool of a difference surface, or ``None`` if unusable."""
+    def _cutter(self, half_space: Entity, target: str) -> tuple[GeometryItem, CutSense] | None:
+        """The cutting tool of a difference surface and what it keeps, or ``None`` if unusable."""
         fields = self._fields(half_space)
         sense = fields.enum(_SENSE, "INSIDE")
         solid = fields.required(_SOLID)
         if solid.kind == mappings.HALF_SPACE:
             placed = mappings.half_space(self._fields(solid), outside=sense != "INSIDE")
-            return self._placed_cutter(fields, placed, self._name(fields))
-        if sense != "INSIDE":
-            # The other sense keeps what the tool encloses -- an intersection,
-            # which the scene tree has no operation for.
-            self.diagnostics.error(
-                "TAS_CUTTER_SENSE",
-                f"the tool cutting '{target}' keeps what it encloses ({sense}), which is not "
-                "representable; the cut was skipped and the shape survives uncut",
-                line=half_space.line,
-            )
-            return None
+            cutter = self._placed_cutter(fields, placed, self._name(fields))
+            return cutter, CutSense.KEEP_OUTSIDE
         builder = mappings.SOLIDS.get(solid.kind)
         if builder is None:
             reason = mappings.UNSUPPORTED_ENTITIES.get(solid.kind, "there is no such solid here")
@@ -266,7 +258,10 @@ class _Reader:
                 line=solid.line,
             )
             return None
-        return self._placed_cutter(fields, placed, name)
+        # With the inside of the solid taken away the cut is a hole; with its
+        # outside taken away, what is left is what the solid encloses.
+        kept = CutSense.KEEP_OUTSIDE if sense == "INSIDE" else CutSense.KEEP_INSIDE
+        return self._placed_cutter(fields, placed, name), kept
 
     def _placed_cutter(self, fields: Fields, placed: mappings.Placed, name: str) -> GeometryItem:
         """The tool of a cut as an item: its solid, placed by its own frame and slot."""
