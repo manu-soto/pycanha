@@ -100,6 +100,64 @@ def _rotated(
     return rotated
 
 
+#: What a mesh carries that does not depend on which way its faces run.
+_MESH_ATTRIBUTES = (
+    "conductive_active_side",
+    "radiative_active_side",
+    *(
+        f"side{side}_{what}"
+        for side in _SIDES
+        for what in ("color", "material", "optical", "thick")
+    ),
+    "through_conductance",
+    "through_emittance",
+    "through_thickness",
+)
+
+
+def _wide_end_last(item: pcc.gmm.GeometryItem) -> pcc.gmm.GeometryItem:
+    """*item*, or for a cone that narrows the same surface given from its other end.
+
+    The format gives a cone from its apex to its base, so its axis always runs
+    towards the wide end.  Seen along the reversed axis the sweep starts where
+    it ended, and both directions of the mesh run the other way: the same faces
+    in the opposite order, each with its own node and its own material.
+    """
+    cone = item.primitive
+    if not isinstance(cone, pcc.gmm.Cone) or cone.radius1 <= cone.radius2:
+        return item
+    narrow: npt.NDArray[np.float64] = np.asarray(cone.p2, dtype=float)
+    turned = pcc.gmm.Cone(
+        narrow,
+        np.asarray(cone.p1, dtype=float),
+        narrow + _rotated(unit_rim(cone), axis_of(cone), float(cone.end_angle)),
+        cone.radius2,
+        cone.radius1,
+        0.0,
+        cone.end_angle - cone.start_angle,
+    )
+    mesh = item.thermal_mesh
+    faces = pcc.gmm.ThermalMesh(
+        [1.0 - cut for cut in reversed(list(mesh.dir1_mesh))],
+        [1.0 - cut for cut in reversed(list(mesh.dir2_mesh))],
+    )
+    for name in _MESH_ATTRIBUTES:
+        setattr(faces, name, getattr(mesh, name))
+    last = (len(mesh.dir1_mesh) - 2, len(mesh.dir2_mesh) - 2)
+    for side in _SIDES:
+        if getattr(mesh, f"node{side}_start") >= 0:
+            setattr(faces, f"node{side}_start", mesh.node_of(*last, side))
+        setattr(faces, f"node{side}_step", -getattr(mesh, f"node{side}_step"))
+        across = getattr(mesh, f"node{side}_dir2_step")
+        setattr(faces, f"node{side}_dir2_step", None if across is None else -across)
+        if mesh.num_face_opticals:
+            for pair in range(mesh.num_face_pairs):
+                optical = mesh.get_face_optical(mesh.num_face_pairs - 1 - pair, side)
+                if optical is not None and optical != getattr(mesh, f"side{side}_optical"):
+                    faces.set_face_optical(pair, side, optical)
+    return pcc.gmm.GeometryItem(item.name, turned, faces)
+
+
 def _through_thickness(mesh: pcc.gmm.ThermalMesh) -> Arguments:
     """How the two sides are joined, where that is not the format's ``"BULK"``.
 
@@ -294,7 +352,8 @@ class _Writer:
         *,
         cut_sense: pcc.gmm.CutSense | None = None,
     ) -> str | None:
-        arguments = _primitive_arguments(item.primitive, transform, self.diagnostics)
+        drawn = _wide_end_last(item)
+        arguments = _primitive_arguments(drawn.primitive, transform, self.diagnostics)
         if arguments is None:
             return None
         function, points = arguments
@@ -304,7 +363,7 @@ class _Writer:
         # `sense = -1` cuts a hole.
         hole = cut_sense == pcc.gmm.CutSense.KEEP_OUTSIDE
         rest: Arguments = [("sense", "-1" if hole else "1")]
-        rest.extend(self._attributes(item))
+        rest.extend(self._attributes(drawn))
         # Points lead, in the order the shape defines them; everything else goes
         # into the order the format writes it, so a file can be compared against
         # a canonical file without the difference being one of arrangement.
@@ -312,7 +371,7 @@ class _Writer:
         self.primitives.append(f"GEOMETRY {name};")
         self.primitives.extend(indent_arguments(f"{name} = {function}", attributes))
         self.primitives.append("")
-        self._face_opticals(name, item.thermal_mesh)
+        self._face_opticals(name, drawn.thermal_mesh)
         return name
 
     def _face_opticals(self, name: str, mesh: pcc.gmm.ThermalMesh) -> None:
@@ -834,7 +893,7 @@ def _cone_arguments(
     transform: pcc.gmm.CoordinateTransformation,
     diagnostics: DiagnosticCollector,
 ) -> tuple[str, list[tuple[str, str]]] | None:
-    """A cone, given apex first -- which a frustum has to have extrapolated.
+    """A cone that widens, given apex first -- which a frustum has to have extrapolated.
 
     pycanha stores the two end radii; ESATAN wants the apex the sides converge
     on, plus ``point5`` for where the frustum actually starts.  The apex is
