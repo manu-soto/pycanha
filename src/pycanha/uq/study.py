@@ -14,8 +14,10 @@ The first-order route uses the derivatives pycanha-core computes:
 ``SteadyState.jacobian()`` for a steady state, the ``JacobianPropagation``
 transient for a transient. A parameter the core gives no derivative for (one
 no parameter formula reads, or read by a formula that also reads entities) is
-derived by central differences of the solved model instead;
-``derivative_sources`` of a result says which route each parameter took.
+derived by central differences of the solved model instead, and so are all of
+them in a model with a formula or a callback written in Python: the core cannot
+tell which parameters that code reads. ``derivative_sources`` of a result says
+which route each parameter took.
 
 Every solve of an analysis starts from the same state, and every analysis
 leaves the model as it found it: parameter values, node temperatures and loads,
@@ -35,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from pycanha.parameters import CallableFormula
 from pycanha.tmm import keys as node_keys
 
 from .parameters import Range, UncertainParameter, items_of
@@ -50,6 +53,8 @@ if TYPE_CHECKING:
 __all__ = ["SteadyStudy", "TransientStudy"]
 
 Derivatives = Literal["auto", "core", "finite-difference"]
+
+_CALLBACKS = ("solver_loop", "time_change", "after_timestep")
 _STUDY_COUNTER = itertools.count()
 
 
@@ -336,8 +341,8 @@ class _Study(ABC):
         any model, as the classical analysis of the handbook is written.
 
         ``derivatives`` chooses where the derivatives come from: ``"auto"`` (the
-        core where it gives them, central differences of the solved model for
-        the rest), ``"core"`` (the core alone: an error if it cannot) or
+        core where it gives them whole, central differences of the solved model
+        for the rest), ``"core"`` (the core alone: an error if it cannot) or
         ``"finite-difference"``. ``fd_step`` is the step of the central
         differences as a fraction of the half-width of each range.
         """
@@ -473,6 +478,33 @@ class _Study(ABC):
             raise ValueError(msg)
         return np.array([fd_step * r.half_width() for r in ranges])
 
+    def _core_derives(self, derivatives: Derivatives) -> bool:
+        """Whether the core can be asked for derivatives, which are whole when it gives them.
+
+        To the core, what Python code writes is a constant. That code may read
+        any parameter, and the core's derivative would leave that part out.
+        """
+        if derivatives == "finite-difference":
+            return False
+        callbacks = self._model.callbacks
+        code = next(
+            (
+                f"the formula of {formula.entity.string_representation()}"
+                for formula in self._model.tmm.formulas
+                if isinstance(formula, CallableFormula)
+            ),
+            "",
+        )
+        if not code and callbacks.active:
+            code = next((f"the callback {c}" for c in _CALLBACKS if getattr(callbacks, c)), "")
+        if code and derivatives == "core":
+            msg = (
+                f"{code} is written in Python, and pycanha-core gives no derivative of what it "
+                "does with the parameters: use derivatives='auto' or 'finite-difference'"
+            )
+            raise RuntimeError(msg)
+        return not code
+
     def _accepted(self, names: Sequence[str], probe: Callable[[Sequence[str]], bool]) -> list[str]:
         """The parameters the core derives, from ``probe`` (True when it accepts a set)."""
         if not names:
@@ -566,7 +598,7 @@ class SteadyStudy(_Study):
         jac = np.zeros((len(self._outputs), len(names)))
         sources: dict[str, str] = {}
         core: list[str] = []
-        if derivatives != "finite-difference":
+        if self._core_derives(derivatives):
             core = self._core_jacobian(nominal, names, derivatives, jac)
             sources.update(dict.fromkeys(core, "core"))
         steps = self._fd_steps(ranges, fd_step)
@@ -788,7 +820,7 @@ class TransientStudy(_Study):
         history = self._history
         jac = np.zeros((*history.shape, len(names)))
         sources: dict[str, str] = {}
-        if derivatives != "finite-difference":
+        if self._core_derives(derivatives):
             core = self._propagated(nominal, names, derivatives, jac)
             sources.update(dict.fromkeys(core, "core"))
         steps = self._fd_steps(ranges, fd_step)
