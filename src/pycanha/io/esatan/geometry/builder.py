@@ -1442,9 +1442,10 @@ class _Builder:
     def _report_partial_edges(self) -> None:
         """Name the edge interfaces with cell pairs the build leaves unjoined.
 
-        A pair sharing part of an edge is joined by its cells' far fields to
-        that part where both are flat; on a curved cell it is not, and the
-        core's parts of the model's interfaces say which.
+        A pair sharing part of an edge, for its mesh or for a cut, is joined by
+        its cells' far fields to that part, curved cells too.  Where one of
+        them has no such field it is not, and the core's parts of the model's
+        interfaces say which.
         """
         if not self.model.edge_interfaces:
             return
