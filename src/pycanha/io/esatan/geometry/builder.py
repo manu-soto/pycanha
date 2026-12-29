@@ -264,11 +264,22 @@ class _Given:
 
 
 @dataclasses.dataclass
+class _Numbered:
+    """A shell, or the faces of a solid, that a statement gave its first number."""
+
+    name: str
+    faces: list[GeometryItem]
+
+
+@dataclasses.dataclass
 class _SideRecords:
     """What the side attributes leave for later edits and for the reports of a read."""
 
     #: The attributes each item was given, by its name in the model.
     given: dict[str, _Given] = dataclasses.field(default_factory=dict)
+    #: The shells that statements gave each first number and surface, which share
+    #: one sequence, by the id of their first face.
+    sequences: dict[tuple[int, int], dict[int, _Numbered]] = dataclasses.field(default_factory=dict)
 
     #: Attributes with nowhere to go, by (code, file): the first line and
     #: every "'name' surface n = value", reported once per file.
@@ -279,8 +290,8 @@ class _SideRecords:
     submodels: dict[str, dict[int, str]] = dataclasses.field(default_factory=dict)
     #: Node numbers set by ``faces = {...}`` selections, by its name in the model.
     face_numbers: dict[str, _FaceNumbers] = dataclasses.field(default_factory=dict)
-    #: The faces of the solid that each face is one of, by the face's id().
-    solids: dict[int, list[GeometryItem]] = dataclasses.field(default_factory=dict)
+    #: The solid that each face is one of, by the face's id().
+    solids: dict[int, _Numbered] = dataclasses.field(default_factory=dict)
 
 
 #: 0 °C in each temperature scale a property table may use.
@@ -1810,12 +1821,20 @@ class _Builder:
         self._replace_part(geometry, renamed)
         self._retired.append(geometry)
         self.geometries[new] = renamed
+        first = self._faces.get(old, [geometry])[0]
+        for shells in self._sides.sequences.values():
+            numbered = shells.pop(id(first), None)
+            if numbered is not None:
+                faces = numbered.faces if first is not geometry else [renamed]
+                shells[id(faces[0])] = _Numbered(new, faces)
         self._order[self._order.index(old)] = new
         for names in (self.consumed, self._released, self.tools.half_spaces, self._plane_cutters):
             if old in names:
                 names.discard(old)
                 names.add(new)
         _move_key(self._faces, old, new)
+        if new in self._faces:
+            self._keep_solid(new, self._faces[new])
         _move_key(self.senses, old, new)
         _move_key(self.tools.box_axes, old, new)
         _move_key(self.tools.prism_corners, old, new)
@@ -2675,7 +2694,8 @@ class _Builder:
     def _keep_solid(self, name: str, faces: list[GeometryItem]) -> None:
         """Keep the *faces* of the solid *name*, which its attributes are set on together."""
         self._faces[name] = faces
-        self._sides.solids.update((id(face), faces) for face in faces)
+        solid = _Numbered(name, faces)
+        self._sides.solids.update((id(face), solid) for face in faces)
 
     def _core_name(self, name: str) -> str:
         """The name the model gives the object of symbol *name*.
@@ -4033,7 +4053,24 @@ class _Builder:
                 )
                 return
             call = _per_side(call, sides)
-        self._override_objects([self.geometries[expr.name]], call, sides, call.line)
+        target = self.geometries[expr.name]
+        given = self._arguments(call)
+        first = {
+            side: given.integer(f"nbase{side}", 0) for side in sides if f"nbase{side}" in given
+        }
+        if call.name.upper() == "SET_ATTRIBUTE_RECURSIVE":
+            # The recursive form leaves the numbers as they are when it is given
+            # none; the other asks for automatic ones, as a definition does.
+            unset = {f"nbase{side}" for side, number in first.items() if number == 0}
+            call = dataclasses.replace(
+                call, args={key: value for key, value in call.args.items() if key not in unset}
+            )
+            first = {side: number for side, number in first.items() if number != 0}
+        shells = self._override_objects([target], call, sides, call.line)
+        for cutter in _cutters_of(target):
+            shells.pop(id(cutter), None)
+        for side, number in first.items():
+            self._number_in_sequence(shells, number, side)
 
     def _face_optical(self, name: str, call: ast.Call) -> bool:
         """``faces = {k, ...}, optical = O`` on one shell: those face sides take O.
@@ -4200,17 +4237,39 @@ class _Builder:
         call: ast.Call,
         sides: Sequence[int],
         line: int,
-    ) -> None:
-        """Set the attributes of *call* on every shell and solid under *targets*."""
+    ) -> dict[int, _Numbered]:
+        """Set the attributes of *call* on every shell and solid under *targets*, which it gives."""
         args = self._arguments(call)
-        done: set[int] = set()
+        shells: dict[int, _Numbered] = {}
         for target in targets:
             for item in _items_of(target):
-                if id(item) in done:
-                    continue
-                faces = self._sides.solids.get(id(item), [item])
-                done.update(id(face) for face in faces)
-                self._edit_attributes(faces, call, args, sides, line)
+                shell = self._sides.solids.get(id(item)) or _Numbered(item.name, [item])
+                shells.setdefault(id(shell.faces[0]), shell)
+        for shell in shells.values():
+            self._edit_attributes(shell.faces, call, args, sides, line)
+        return shells
+
+    def _number_in_sequence(self, shells: Mapping[int, _Numbered], number: int, side: int) -> None:
+        """Number the surfaces *side* of *shells*, all given *number* by one statement.
+
+        The first number a statement gives is that of a sequence, which every
+        shell it is given to continues, those of earlier statements too: ESATAN
+        numbers them all again, in the order of their names.  0 is that of none.
+        """
+        for (_, other), members in self._sides.sequences.items():
+            if other == side:
+                for shell in shells:
+                    members.pop(shell, None)
+        if number == 0:
+            return
+        members = self._sides.sequences.setdefault((number, side), {})
+        members.update(shells)
+        for shell in sorted(members.values(), key=lambda member: member.name):
+            for face in shell.faces:
+                # What a later edit of the shell starts from.
+                self._sides.given[face.name].values[f"nbase{side}"] = number
+                setattr(face.thermal_mesh, f"node{side}_start", number)
+            number += _number_on(shell.faces, [side])
 
     def _edit_attributes(
         self,
@@ -4251,13 +4310,30 @@ class _Builder:
         self._sides.given[item.name] = given
 
 
-def _number_on(faces: Sequence[GeometryItem], sides: Iterable[int]) -> None:
+def _cutters_of(
+    geometry: GeometryItem | GeometryGroup | GeometryGroupCutted,
+) -> Iterable[GeometryItem]:
+    """Every item in a subtree that only cuts, and so has no nodes."""
+    if isinstance(geometry, GeometryItem):
+        return
+    children: list[object] = list(geometry.children)
+    if isinstance(geometry, GeometryGroupCutted):
+        yield from geometry.cutters
+        children = list(geometry.targets)
+    for child in children:
+        if isinstance(child, GeometryItem | GeometryGroup | GeometryGroupCutted):
+            yield from _cutters_of(child)
+
+
+def _number_on(faces: Sequence[GeometryItem], sides: Iterable[int]) -> int:
     """Start each face of a solid, all given its first number, after the face before it.
 
     The faces of one solid share a node sequence in ESATAN: each starts after
     the rows of the previous one (its direction-2 cells times its direction-2
     step), in the order box_faces / prism_faces give them, which is ESATAN's.
+    Gives what the last side's numbers take up.
     """
+    offset = 0
     for side in sides:
         offset = 0
         for face in faces:
@@ -4266,6 +4342,7 @@ def _number_on(faces: Sequence[GeometryItem], sides: Iterable[int]) -> None:
             if start >= 0:
                 setattr(mesh, f"node{side}_start", start + offset)
                 offset += (len(mesh.dir2_mesh) - 1) * _row_step(mesh, side)
+    return offset
 
 
 def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
