@@ -281,3 +281,22 @@ def test_numeric_properties_carry_their_unit(properties: dict) -> None:
 def test_properties_of_an_empty_model() -> None:
     properties = face_properties(pc.ThermalModel("empty").gmm)
     assert all(prop.values.size == 0 for prop in properties.values())
+
+
+def test_a_face_with_an_optical_material_of_its_own_shows_it() -> None:
+    model = _two_item_model().gmm
+    # The second face pair of 'right', on side 1 alone, and the first of 'left'
+    # on the side that has no optical material.
+    gold = gmm.OpticalMaterial("gold", 0.03, 0.25)
+    model.get_item("right").thermal_mesh.set_face_optical(1, 1, gold)
+    model.get_item("left").thermal_mesh.set_face_optical(0, 2, gold)
+
+    names = face_properties(model)["optical_name"]
+    assert [names.format(face) for face in range(8)] == [
+        *("white", "gold", "white", MISSING),
+        *("black", "black", "gold", "black"),
+    ]
+    np.testing.assert_allclose(
+        optical_properties(model)[:, 0],
+        [0.85, 0.03, 0.85, np.nan, 0.9, 0.9, 0.03, 0.9],
+    )

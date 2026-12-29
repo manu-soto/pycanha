@@ -179,3 +179,26 @@ def test_plot_data_series_validates_shapes() -> None:
         tm.gmm.plot_data_series(np.zeros((2, 2)), nodes, times, off_screen=True)
     with pytest.raises(ValueError, match="expected"):
         tm.gmm.plot_data_series(np.zeros((3, 5)), nodes, times, off_screen=True)
+
+
+def test_face_info_reports_the_optical_material_the_face_was_given() -> None:
+    tm = pc.ThermalModel("picking")
+    gold = gmm.OpticalMaterial("gold", 0.03, 0.25)
+    for name, height in (("low", 0.0), ("high", 1.0)):
+        thermal_mesh = gmm.ThermalMesh([0.0, 0.5, 1.0], [0.0, 1.0])
+        thermal_mesh.side1_optical = gmm.OpticalMaterial("white", 0.85, 0.2)
+        if name == "high":
+            thermal_mesh.set_face_optical(1, 1, gold)
+        plate = gmm.Rectangle((0, 0, height), (2, 0, height), (0, 1, height))
+        tm.gmm.add(gmm.GeometryItem(name, plate, thermal_mesh))
+    mesh = tm.gmm.mesh
+    shown = {}
+    for cell in range(mesh.nt()):
+        info = face_info(mesh, cell, items=item_map(tm.gmm))
+        shown[info.face_id] = (info.item_name, info.optical_name, info.emissivity_ir)
+    assert shown == {
+        0: ("low", "white", 0.85),
+        2: ("low", "white", 0.85),
+        4: ("high", "white", 0.85),
+        6: ("high", "gold", 0.03),
+    }
