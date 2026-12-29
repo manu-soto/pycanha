@@ -13,6 +13,7 @@ import pytest
 from pycanha import ThermalModel
 from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
 from pycanha.io.esatan.ops import (
+    OpsRuntimeError,
     OpsUnsupportedError,
     Output,
     ThermalModelView,
@@ -301,3 +302,21 @@ def test_number_format_reads_format(model: ThermalModel) -> None:
 
 def test_the_routines_are_in_the_default_library() -> None:
     assert {"PRNDTB", "PRTNSM", "PRQNOD"} <= set(default_library().names())
+
+
+def test_prqnod_reads_only_the_nodes_it_prints(model: ThermalModel) -> None:
+    """The view still lists node 20, which the model has no more."""
+    view, output = _view(model), Output()
+    model.tmm.nodes.remove_node(20)
+    run_block(view, "CALL PRQNOD('#10', CURRENT)", library=default_library(), output=output)
+    text = "\n".join(output.lines)
+    assert "(10,30)" in text
+    assert "20)" not in text
+
+
+def test_prndtb_looks_up_every_name_before_it_reads_one(model: ThermalModel) -> None:
+    """W10 is a number, W20 a text, and there is no W30."""
+    model.tmm.parameters.add_parameter("W10", 1.0)
+    model.tmm.parameters.add_parameter("W20", "ab")
+    with pytest.raises(OpsRuntimeError, match="'W' is not a nodal entity of node 30"):
+        _report(model, "CALL PRNDTB(' ', 'W', CURRENT)")

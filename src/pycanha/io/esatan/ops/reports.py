@@ -41,7 +41,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
 from .network import conductors_between
-from .nodes import node_entity, node_name, node_table, node_values
+from .nodes import node_entity, node_name, node_table, node_values, values_together
 from .output import LINE_WIDTH, fortran_number, number_format
 from .storage import Ref
 
@@ -97,17 +97,19 @@ def _columns(model: ModelView, entity: str, numbers: Sequence[int]) -> tuple[str
     if entity == "L":
         cells = [f"    {str(node_entity(model, 'L', n).get())[:24]:<24}" for n in numbers]
         return "   LABEL" + " " * 20, cells
-    ftype = node_entity(model, entity, numbers[0]).ftype if numbers else FType.DOUBLE
+    values = values_together(model, entity, numbers)
+    refs = [node_entity(model, entity, n) for n in numbers] if values is None else []
+    ftype = refs[0].ftype if refs else FType.DOUBLE
     if _is_user(model, entity):
         header = entity.rjust(13) if len(entity) <= 13 else "   " + entity
         header += " "
     else:
         header = " " * 10 + entity.ljust(4)
     if ftype is FType.CHARACTER:
-        refs = [node_entity(model, entity, n) for n in numbers]
         return header + " " * 14, [f"    {str(r.get())[:24]:<24}" for r in refs]
     kind, decimals = ("I", 0) if ftype is FType.INTEGER else ("F", 2)
-    values = node_values(model, entity, numbers)
+    if values is None:
+        values = [float(r.get()) for r in refs]
     return header, ["    " + fortran_number(value, kind, 10, decimals) for value in values]
 
 
@@ -245,9 +247,10 @@ def _prqnod(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     lines = ["", f" HEAT FLUX IN CONDUCTORS ATTACHED TO NODES OF ZLABEL = '{_quoted(zlabel)}'"]
     lines += ["", "", "", "", _banner(context)]
     everyone = table.node_numbers()
-    t = dict(zip(everyone, node_values(model, "T", everyone), strict=True))
     for kind_name, title in (("GL", "LINEAR    HEAT FLUX"), ("GR", "RADIATIVE HEAT FLUX")):
         attached = conductors_between(model, kind_name, numbers, everyone)
+        ends = np.unique(np.concatenate(attached[:2])).tolist()
+        t = dict(zip(ends, node_values(model, "T", ends), strict=True))
         items: list[tuple[str, float]] = []
         for here, there, g in sorted(zip(*(a.tolist() for a in attached), strict=True)):
             if (kind_name, min(here, there), max(here, there)) in parallel:

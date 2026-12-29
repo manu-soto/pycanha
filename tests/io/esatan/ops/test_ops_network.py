@@ -189,3 +189,17 @@ def test_a_flow_asked_again_follows_the_network(model: ThermalModel) -> None:
     assert asked() == pytest.approx(7.0 * 10.0 + 0.2 * 120.0, rel=1e-14)
     tmm.add_conductive_coupling(10, 40, 0.5)
     assert asked() == pytest.approx(7.0 * 10.0 + 0.2 * 120.0 + 0.5 * 130.0, rel=1e-14)
+
+
+def test_a_view_that_finds_conductors_its_own_way() -> None:
+    class Own:
+        def couplings(self, kind: str) -> Rows:
+            raise AssertionError(kind)
+
+        def conductors_between(
+            self, kind: str, first: Collection[int], second: Collection[int]
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            assert (kind, set(first), set(second)) == ("GL", {2}, {1, 3})
+            return np.array([2, 2]), np.array([1, 3]), np.array([0.5, 0.25])
+
+    assert _rows(conductors_between(Own(), "GL", {2}, {1, 3})) == [(2, 1, 0.5), (2, 3, 0.25)]

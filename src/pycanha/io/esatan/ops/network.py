@@ -10,8 +10,9 @@ the network at each one.
 
 :func:`joined_nodes` answers for any :class:`~.model.Network`: through the
 view's own ``joined_nodes`` when it has one (as
-:class:`~.entities.ThermalModelView` does), otherwise by reading
-``couplings``.  :func:`conductors_between` gives the same as plain arrays.
+:class:`~.entities.ThermalModelView` does) or its own ``conductors_between``,
+otherwise by reading ``couplings``.  :func:`conductors_between` gives the same
+as plain arrays.
 """
 
 from __future__ import annotations
@@ -138,6 +139,10 @@ def joined_nodes(
     if own is not None:
         found: tuple[Joined, np.ndarray] = own(kind, first, second)
         return found
+    between = getattr(network, "conductors_between", None)
+    if between is not None:
+        i, j, values = between(kind, first, second)
+        return Joined(np.array(i), np.array(j), np.arange(len(values))), values
     rows = network.couplings(kind)
     a, b = (np.array([row[end] for row in rows], dtype=np.int64) for end in (0, 1))
     values = np.array([row[2] for row in rows], dtype=np.float64)

@@ -97,15 +97,20 @@ def node_entity(model: ModelView, entity: str, number: int) -> Ref:
     return found
 
 
-def node_values(model: ModelView, entity: str, numbers: Sequence[int]) -> list[float]:
-    """The values of a nodal entity at the nodes ``numbers``.
+def values_together(model: ModelView, entity: str, numbers: Sequence[int]) -> list[float] | None:
+    """The values of a nodal entity at the nodes ``numbers``, if the view reads them in one
+    go (:meth:`~.entities.ThermalModelView.node_values`).
 
-    A view may read them together (:meth:`~.entities.ThermalModelView.node_values`);
-    where it does not, they are read name by name, which says what is wrong with one.
+    ``None`` where it does not: read name by name, which says what is wrong with one.
     """
-    together: Callable[[str, Sequence[int]], list[float] | None] | None
-    together = getattr(model, "node_values", None)
-    values = None if together is None else together(entity, numbers)
+    read: Callable[[str, Sequence[int]], list[float] | None] | None
+    read = getattr(model, "node_values", None)
+    return None if read is None else read(entity, numbers)
+
+
+def node_values(model: ModelView, entity: str, numbers: Sequence[int]) -> list[float]:
+    """The values of a nodal entity at the nodes ``numbers``, together or name by name."""
+    values = values_together(model, entity, numbers)
     if values is None:
         values = [float(node_entity(model, entity, number).get()) for number in numbers]
     return values

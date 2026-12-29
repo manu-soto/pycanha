@@ -292,6 +292,16 @@ def test_values_the_view_does_not_read_together(model: ThermalModel) -> None:
     assert error.value.code == "OPS_UNKNOWN_NAME"
 
 
+def test_a_view_with_its_own_names_is_read_by_name(model: ThermalModel) -> None:
+    class Own(ThermalModelView):
+        def lookup(self, name: str) -> Ref | FArray | None:
+            return super().lookup("T30" if name == "T10" else name)
+
+    view = Own(model)
+    assert view.node_values("T", [10, 20]) is None
+    assert node_values(view, "T", [10, 20]) == [280.0, 290.0]
+
+
 def test_a_kept_identifier_follows_the_nodes_of_the_model(model: ThermalModel) -> None:
     view = ThermalModelView(model)
     found = view.lookup("D20")
@@ -299,6 +309,9 @@ def test_a_kept_identifier_follows_the_nodes_of_the_model(model: ThermalModel) -
     assert found.get() == 2
     assert view.lookup("D20") is found
     model.tmm.add_node(pcc.tmm.Node(15))
+    stale = view.lookup("D20")  # The view has not been told yet.
+    assert isinstance(stale, Ref)
+    assert stale.get() == 2
     view.refresh()
     moved = view.lookup("D20")
     assert isinstance(moved, Ref)

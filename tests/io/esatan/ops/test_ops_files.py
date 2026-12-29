@@ -332,3 +332,19 @@ def test_prncsv_names_the_nodes_of_submodels(model: ThermalModel, tmp_path: Path
         == "TIME,QI10,QI:panel:10,GL:(10;20),GL:(10;panel:10),GL:(panel:10;10),"
     )
     assert _row(tmp_path / "entity.csv") == [_e(v) for v in (1.0, 7.0, 0.5, 0.75, 0.75)]
+
+
+def test_prncsv_by_node_says_what_the_first_node_lacks(model: ThermalModel, tmp_path: Path) -> None:
+    """Q10 is a constant and Q20 is nothing, but QAI10, which is not held, comes before Q20."""
+    model.tmm.parameters.add_parameter("Q10", 4.0)
+    call = "CALL PRNCSV('#10-20', '{}', CURRENT, 'NODE', 'q.csv')"
+    with pytest.raises(OpsUnsupportedError, match="QAI10"):
+        run_block(
+            _view(model),
+            call.format("Q, QAI"),
+            library=default_library(),
+            output=Output(tmp_path),
+        )
+    model.tmm.parameters.add_parameter("Q20", 5.0)
+    _run(_view(model), Output(tmp_path), call.format("T, Q"))
+    assert _row(tmp_path / "q.csv") == [_e(v) for v in (20.0, 4.0, 60.0, 5.0)]

@@ -584,11 +584,11 @@ class ThermalModelView:
     def node_values(self, entity: str, numbers: Sequence[int]) -> list[float] | None:
         """The values of a nodal entity (``"T"``) at the nodes ``numbers``, read together.
 
-        ``None`` for an entity that is read name by name, and if a node does
-        not exist, which its name says.
+        ``None`` for an entity that is read name by name, if a node does not
+        exist, which its name says, and in a view with its own :meth:`lookup`.
         """
         attribute = _ATTRIBUTES.get(entity)
-        if attribute is None:
+        if attribute is None or type(self).lookup is not ThermalModelView.lookup:
             return None
         held = node_keys.get_values(self.tmm, attribute, numbers)
         if np.isnan(held).any():
@@ -660,7 +660,10 @@ class ThermalModelView:
     def joined_nodes(
         self, kind: str, first: Collection[int], second: Collection[int]
     ) -> tuple[Joined, np.ndarray]:
-        """:meth:`conductors_between`, with the nodes as the index keeps them."""
+        """:meth:`conductors_between`, with the nodes as the index keeps them.
+
+        The routines ask this one: a view that shows other conductors overrides it.
+        """
         attribute = _COUPLINGS.get(kind.upper())
         if attribute is None:
             raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")

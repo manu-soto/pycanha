@@ -40,7 +40,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
 from .network import conductors_between
-from .nodes import node_entity, node_name, node_table, node_values
+from .nodes import node_entity, node_name, node_table, node_values, values_together
 from .output import fortran_number
 from .storage import Ref
 
@@ -106,10 +106,14 @@ def _columns(
     if order == "NODE":
         if any(e in _CONDUCTORS for e in entities):
             raise OpsUnsupportedError("PRNCSV of conductors by node", "use ORDER = 'ENTITY'")
-        by_entity = [node_values(model, e, numbers) for e in entities]
-        return [value for of_node in zip(*by_entity, strict=True) for value in of_node], lambda: [
-            _name(model, e, n) for n in numbers for e in entities
-        ]
+        together = [values_together(model, e, numbers) for e in entities]
+        by_entity = [of_entity for of_entity in together if of_entity is not None]
+        by_node = (
+            [value for of_node in zip(*by_entity, strict=True) for value in of_node]
+            if len(by_entity) == len(entities)
+            else [float(node_entity(model, e, n).get()) for n in numbers for e in entities]
+        )
+        return by_node, lambda: [_name(model, e, n) for n in numbers for e in entities]
     values: list[float] = []
     ends: dict[str, list[tuple[int, int]]] = {}
     for entity in entities:
