@@ -312,7 +312,39 @@ class _Writer:
         self.primitives.append(f"GEOMETRY {name};")
         self.primitives.extend(indent_arguments(f"{name} = {function}", attributes))
         self.primitives.append("")
+        self._face_opticals(name, item.thermal_mesh)
         return name
+
+    def _face_opticals(self, name: str, mesh: pcc.gmm.ThermalMesh) -> None:
+        """The faces with an optical set of their own, one statement for each set.
+
+        Faces are numbered as the format does: the two sides of a cell one after
+        the other, direction 1 fastest.
+        """
+        if mesh.num_face_opticals == 0:
+            return
+        faces: dict[str, list[int]] = {}
+        for pair in range(mesh.num_face_pairs):
+            for side in _SIDES:
+                optical = mesh.get_face_optical(pair, side)
+                common = getattr(mesh, f"side{side}_optical")
+                if optical is None or (common is not None and optical.name == common.name):
+                    continue
+                self.opticals[optical.name] = optical
+                faces.setdefault(optical.name, []).append(2 * pair + side)
+        for optical_name, numbers in faces.items():
+            selection = ", ".join(str(number) for number in numbers)
+            self.primitives.extend(
+                indent_arguments(
+                    "DEFINE_GEOMETRY_ATTRIBUTES",
+                    [
+                        ("geometry", name),
+                        ("faces", f"{{{selection}}}"),
+                        ("optical", optical_name),
+                    ],
+                )
+            )
+            self.primitives.append("")
 
     def _nodes(self) -> list[str]:
         """The model's nodes without geometry, as NON_GEOMETRIC_THERMAL_NODE.

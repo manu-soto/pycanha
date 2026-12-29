@@ -453,6 +453,18 @@ def test_a_step_along_each_direction_survives(tmp_path: Path, *, revolved: bool)
     ]
 
 
+def test_an_optical_of_one_face_is_reported_as_left_out(tmp_path: Path) -> None:
+    mesh = ThermalMesh([0.0, 0.5, 1.0], [0.0, 1.0])
+    mesh.side1_optical = OpticalMaterial("PAINT", [0.8, 0.0, 0.0, 0.3, 0.0, 0.0])
+    model = one_surface(mesh)
+    assert "TAS_WRITE_FACE_OPTICAL_DROPPED" not in codes(model, tmp_path / "side.stp")
+    # The side's own material on one of its faces: nothing is lost.
+    mesh.set_face_optical(0, 1, mesh.side1_optical)
+    assert "TAS_WRITE_FACE_OPTICAL_DROPPED" not in codes(one_surface(mesh), tmp_path / "same.stp")
+    mesh.set_face_optical(1, 1, OpticalMaterial("GOLD", [0.03, 0.0, 0.0, 0.25, 0.0, 0.0]))
+    assert "TAS_WRITE_FACE_OPTICAL_DROPPED" in codes(one_surface(mesh), tmp_path / "face.stp")
+
+
 def test_an_active_side_with_no_optical_is_written_inactive(tmp_path: Path) -> None:
     mesh = ThermalMesh()
     mesh.radiative_active_side = ActiveSide.BOTH

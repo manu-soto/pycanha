@@ -392,6 +392,13 @@ class _Writer:
         counts, grids = self._mesh(mesh, swapped=swapped)
         optical = [self._material(getattr(mesh, f"side{side}_optical")) for side in _SIDES]
         composition = [self._composition(mesh, name, side) for side in _SIDES]
+        own = _faces_with_own_optical(mesh)
+        if own:
+            self.diagnostics.warning(
+                "TAS_WRITE_FACE_OPTICAL_DROPPED",
+                f"'{name}' has {own} face sides with an optical material of their own; the "
+                "format gives one to a whole side, so they are written with the side's",
+            )
         return (
             Enumeration(self._activity(mesh, name, optical)),
             *(thickness for thickness, _ in composition),
@@ -708,6 +715,20 @@ class _Writer:
             candidate = f"{candidate}_{suffix}"
         self._names.add(candidate)
         return candidate
+
+
+def _faces_with_own_optical(mesh: pcc.gmm.ThermalMesh) -> int:
+    """How many face sides have an optical material that is not their side's."""
+    if mesh.num_face_opticals == 0:
+        return 0
+    commons = {side: getattr(mesh, f"side{side}_optical") for side in (1, 2)}
+    count = 0
+    for pair in range(mesh.num_face_pairs):
+        for side, common in commons.items():
+            optical = mesh.get_face_optical(pair, side)
+            if optical is not None and (common is None or optical.name != common.name):
+                count += 1
+    return count
 
 
 def _is_uniform(positions: Sequence[float]) -> bool:
