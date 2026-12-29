@@ -87,8 +87,11 @@ computes - ``SteadyState.jacobian()`` for a steady state, the
 ``JacobianPropagation`` transient for a transient. A Monte Carlo analysis then
 evaluates thousands of draws on that linear response at no cost. A parameter
 the core gives no derivative for is derived by central differences of the
-solved model; ``derivative_sources`` of a result says which route each
-parameter took (``derivatives="finite-difference"`` forces it everywhere).
+solved model, two solves for each. So are all the parameters of a model with a
+formula or a solver callback written in Python, which may read any of them
+without the core knowing; ``derivatives="core"`` refuses such a model.
+``derivative_sources`` of a result says which route each parameter took
+(``derivatives="finite-difference"`` forces it everywhere).
 
 The derivatives of the core follow the model's native heaters: a proportional
 thermostat or a controller answers a change of the temperatures as it does in
