@@ -310,12 +310,12 @@ class OpsRun:
 
     # -- the schedule ----------------------------------------------------------
 
-    def _block(self, name: str, *, step_starts: bool = False) -> None:
+    def _block(self, name: str, *, entities_first: bool = False) -> None:
         if self.trace is not None:
             self.trace.append((name, self._integer("STEPCT"), self._integer("LOOPCT")))
         solving = name == "$VARIABLES1"
         if solving:
-            self.formulas.begin(step_starts=step_starts)
+            self.formulas.begin(entities_first=entities_first)
         for block in self.blocks.get(name, ()):
             self._set("OPBLOK", name.lstrip("$")[:10])
             self._running = block.submodel
@@ -338,7 +338,7 @@ class OpsRun:
         self._set("SOLVER", "SSTH")
         self._set("MODULE", "SOLVFM")
         self._set("LOOPCT", 0)
-        self._heaters.unmeasured = self.formulas.start()
+        self._heaters.unmeasured = self.formulas.start(steady=True)
         self._heaters_now(steady=True, start=True)
         self._block("$VARIABLES1")
         callbacks = self.model.callbacks
@@ -596,7 +596,8 @@ class OpsRun:
                 self._set(name, value)
             self._set("LOOPCT", 0)
             self._heaters.update()
-            self._block("$VARIABLES1", step_starts=True)  # the forward step: start temperatures
+            # The forward step, at the start temperatures.
+            self._block("$VARIABLES1", entities_first=True)
             if self._changed(progress):
                 raise _Restart(progress.step, forward_done=True)
         elif progress.phase == "backward":
@@ -607,7 +608,7 @@ class OpsRun:
                 self._forward.apply(self.model, self.view, progress.grid.step)
             if progress.grid.every_iteration or progress.iterations <= 2:
                 self._heaters.update()
-                self._block("$VARIABLES1")
+                self._block("$VARIABLES1", entities_first=self._point_iteration)
                 if self._heaters.waiting:
                     raise _late_table(progress.iterations)
                 progress.moved = progress.moved or self._changed(progress)

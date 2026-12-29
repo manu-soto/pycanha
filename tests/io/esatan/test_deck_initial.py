@@ -120,6 +120,7 @@ def test_a_changed_constant_reaches_the_constants_computed_from_it(tmp_path: Pat
     assert [tm.tmm.nodes.get_qi(1), tm.tmm.nodes.get_qi(2)] == [10.0, 22.0]
     assert reader.derived_constants == {"QB": {"QA"}, "QC": {"QB"}, "NB": {"NA"}}
     assert reader.computed_from("qa") == ["QB", "QC"]
+    assert reader.computed_from("NA") == ["NB"]
     assert reader.computed_from("QD") == []
 
 

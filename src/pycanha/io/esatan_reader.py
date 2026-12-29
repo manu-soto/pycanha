@@ -492,6 +492,7 @@ class ESATANReader:
         self._folded_constants: set[str] = set()
         # The constants, those of $CONTROL too, that the file computes from others.
         self._derived_constants: dict[str, str] = {}
+        self._constant_links: tuple[dict[str, frozenset[str]], dict[str, list[str]]] | None = None
         # The names that node expressions read, but those of initial temperatures.
         self._node_formula_names: set[str] = set()
         # TABS of the model: a temperature is stored as the written one plus
@@ -730,19 +731,32 @@ class ESATANReader:
         which does not follow the constants they read
         (:meth:`constant_by_expression`).
         """
-        known = {*self._tmm.parameters.data, *control.DEFAULTS}
-        return {
-            name: frozenset(known.intersection(fortran.names(expr)))
-            for name, expr in self._derived_constants.items()
-        }
+        return dict(self._links()[0])
+
+    def _links(self) -> tuple[dict[str, frozenset[str]], dict[str, list[str]]]:
+        """The names each derived constant reads, and the ones that read each name, upper case."""
+        if self._constant_links is None:
+            known = {name.upper(): name for name in (*control.DEFAULTS, *self._tmm.parameters.data)}
+            reads: dict[str, frozenset[str]] = {}
+            readers: dict[str, list[str]] = {}
+            for name, expr in self._derived_constants.items():
+                read = {one.upper() for one in fortran.names(expr)} & known.keys()
+                reads[name] = frozenset(known[one] for one in read)
+                for one in read:
+                    readers.setdefault(one, []).append(name)
+            self._constant_links = reads, readers
+        return self._constant_links
 
     def computed_from(self, name: str) -> list[str]:
         """The :attr:`derived_constants` that read ``name`` (in any case), through others too."""
-        found = {name.upper(): name}
-        for one, read in self.derived_constants.items():  # Each after what it reads.
-            if not found.keys().isdisjoint(other.upper() for other in read):
-                found[one.upper()] = one
-        return list(found.values())[1:]
+        readers = self._links()[1]
+        found: set[str] = set()
+        pending = [name.upper()]
+        while pending:
+            new = [one for one in readers.get(pending.pop(), ()) if one not in found]
+            found.update(new)
+            pending += [one.upper() for one in new]
+        return [one for one in self._derived_constants if one in found] if found else []
 
     def constant_model(self, name: str) -> str:
         """The submodel (``"MID:LEAF"``) that defines a constant; ``""`` for the main model."""
@@ -2481,6 +2495,7 @@ class ESATANReader:
                 value = fortran.evaluate(expr, self._constant_value, self._element_value).value
                 if name.upper() != "TABS":
                     self._derived_constants[name] = expr
+                    self._constant_links = None
                 return value
             return safe_arithmetic(expr)
         except (SafeEvalError, fortran.FortranError) as exc:

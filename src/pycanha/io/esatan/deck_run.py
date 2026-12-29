@@ -16,6 +16,7 @@ anything is solved.  If there is any, nothing is solved: the
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -75,6 +76,8 @@ __all__ = ["DeckNotSupportedError", "DeckProblem", "DeckRun", "run"]
 
 #: The blocks ESATAN runs, in the order they first run.
 _BLOCKS = ("$INITIAL", "$EXECUTION", "$VARIABLES1", "$VARIABLES2", "$OUTPUTS")
+#: The numeric control constants that a solution sets as it goes.
+_SET_BY_THE_RUN = ("TIMEO", "TIMEN", "TIMEM", "DTIMEU", "LOOPCT", "STEPCT")
 _ARRAY_TYPES = {"REAL": FType.DOUBLE, "INTEGER": FType.INTEGER, "CHARACTER": FType.CHARACTER}
 #: The control constants the run or a library routine reads.
 _CONTROLS_USED = frozenset(
@@ -352,7 +355,8 @@ class _Program:
 
         The reader puts an INTEGER constant into the formula by its value, and
         pycanha interpolates in its own copy of an array.  A control constant
-        given by an expression keeps its value too.
+        given by an expression, which ESATAN computes again in ``$VARIABLES1``,
+        keeps its value too.
         """
         text = " ".join(
             _STRING_RE.sub("", line).partition("#")[0]
@@ -366,10 +370,14 @@ class _Program:
         controls = {name.upper() for name in reader.control_constants}
         blocks = list(chain(*self.blocks.values()))
         reached = reached_routines(blocks, self.routines)
-        changes = changed_names(blocks, reached, _library())
-        given = {name for _, _, name in changes}
+        of_expression = controls & {name.upper() for name in reader.derived_constants}
         found = []
-        for body, stmt, name in changes:
+        for name in _SET_BY_THE_RUN:
+            for one in reader.computed_from(name):
+                message = f"{one} is computed from {name}, which changes as the solution goes"
+                error = OpsUnsupportedError("constant that follows the solution", message)
+                found.append(self._problem(error, None))
+        for body, stmt, name in changed_names(blocks, reached, _library()):
             computed = [one.upper() for one in reader.computed_from(name)]
             message = ""
             if name in kept:
@@ -377,7 +385,12 @@ class _Program:
                     f"{name} is changed by the operations blocks, and the formulas of the data "
                     "blocks that read it would keep the value of the deck"
                 )
-            elif stale := [one for one in computed if one in kept or one in controls - given]:
+            elif name in of_expression:
+                message = (
+                    f"{name} is changed by the operations blocks, and has an expression in the "
+                    "data blocks, computed again in $VARIABLES1: the value would not last"
+                )
+            elif stale := [one for one in computed if one in kept or one in controls]:
                 message = (
                     f"{name} is changed by the operations blocks, and {stale[0]}, which the data "
                     "blocks compute from it, would keep the value of the deck"
@@ -391,6 +404,16 @@ class _Program:
                 error = OpsUnsupportedError("changed data of a formula", message)
                 found.append(self._problem(error.at(stmt.line, body.source), None))
         return found
+
+    def is_read(self, reader: ESATANReader, name: str) -> bool:
+        """Whether anything of the deck names a constant, besides its own definition."""
+        upper = name.upper()
+        if any(upper == one.upper() for read in reader.derived_constants.values() for one in read):
+            return True
+        # A statement of the submodel that defines it has the name without the submodel's.
+        names = re.compile(rf"(?<![A-Z0-9_])({upper}|{upper.rpartition('__')[2]})(?![A-Z0-9_])")
+        data = (reader.block_texts.get(one, "") for one in ("$LOCALS", "$NODES", "$CONDUCTORS"))
+        return any(names.search(text.upper()) for text in (*data, *self.statements.values()))
 
     def conductors_of_two_models(
         self, reader: ESATANReader, view: ThermalModelView, formulas: DataBlockFormulas
@@ -614,6 +637,8 @@ def _data_block_formulas(
         try:
             return reader.constant_by_expression(name)
         except FortranError as exc:
+            if not program.is_read(reader, name):
+                return math.nan  # As ESATAN, which goes on: nothing takes it.
             msg = f"$CONSTANTS '{name}': its expression has no value now ({exc})"
             raise OpsRuntimeError(msg) from exc
 

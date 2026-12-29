@@ -26,9 +26,10 @@ is follows the status of the node, when a block changes it.
 A constant given by an expression of others (``K2 = K1 * 2.0;``) is computed
 again with those statements.  ESATAN does it after the entities, which read the
 value of the round before; so they do here where that value counts: in the round
-of the start of a time step, whose loads are the ones of that instant, and after
-a block has assigned the constant itself.  In the other rounds the constant goes
-first, and the entities have at once what ESATAN's iteration ends with.
+of the start of a time step, whose loads are the ones of that instant, in every
+round of a step solved with ESATAN's own iteration, and after a block has
+assigned the constant itself.  In the other rounds the constant goes first, and
+the entities have at once what ESATAN's iteration ends with.
 """
 
 from __future__ import annotations
@@ -97,10 +98,10 @@ class DataBlockFormulas:
     ) -> None:
         self._view = view
         self._constants = {one.name.upper(): one for one in constants}
-        # Of those, the ones to compute again, and the ones the running block has assigned.
+        # Of those, the ones to compute again, and the ones a block has assigned.
         self._outdated: set[str] = set()
         self._chosen: set[str] = set()
-        self._step_starts = False
+        self._entities_first = False
         self._fixed = dict(fixed or {})
         self._initial = initial
         self._compute = evaluate
@@ -178,8 +179,7 @@ class DataBlockFormulas:
             self._assigned.add(place)
         if place[0] == "" and place[1] in self._constants:
             self._outdated.add(str(place[1]))
-            if self._in_round:
-                self._chosen.add(str(place[1]))
+            self._chosen.add(str(place[1]))
         self._data_changed(place)
         if self._left is not None and place in self._left:
             self._left[place] = self._value(place)
@@ -229,13 +229,15 @@ class DataBlockFormulas:
         finally:
             formulas.active = active
 
-    def start(self) -> frozenset[int]:
+    def start(self, *, steady: bool = False) -> frozenset[int]:
         """Before a solution: the first finds a value in every entity not assigned yet.
 
         Gives the nodes whose temperature has none in ESATAN until the first
         statements have run.
         """
         self.follow_statuses()
+        if steady:  # A value given before to a constant with an expression is gone at its end.
+            self._chosen.clear()
         if self._started:
             return frozenset()
         self._started = True
@@ -249,19 +251,20 @@ class DataBlockFormulas:
         }
         given = [p for p in self._formulas if p in self._assigned or self._model(p) in self._ran]
         values = {place: self._value(place) for place in given}
-        self._compute_constants(self._constants)
+        self._compute_constants(self._without_the_chosen(self._constants))
         self._evaluate()
         self._give(values)
         self._set_initial()
         return frozenset(without)
 
-    def begin(self, *, step_starts: bool = False) -> None:
+    def begin(self, *, entities_first: bool = False) -> None:
         """Before a round of ``$VARIABLES1``: what the one before left is there to read.
 
-        ``step_starts``: the round gives the loads at the start of a time step.
+        ``entities_first``: they read the constants with an expression as the
+        round before left them.
         """
         self._in_round = True
-        self._step_starts = step_starts
+        self._entities_first = entities_first
         self._ran.clear()
         if self._left is not None:
             self._give(self._left)
@@ -272,7 +275,7 @@ class DataBlockFormulas:
         model = _core_name(submodel)
         self._ran.add(model)
         constants = [n for n, c in self._constants.items() if _core_name(c.submodel) == model]
-        if not self._step_starts:
+        if not self._entities_first:
             self._compute_constants(self._without_the_chosen(constants))
         mine = {place for place in self._assigned if self._model(place) == model}
         self._assigned -= mine

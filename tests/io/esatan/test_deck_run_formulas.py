@@ -723,6 +723,76 @@ def test_a_step_starts_with_the_load_the_constant_had(tmp_path: Path, iteration:
     assert found == pytest.approx([20.0, 20.0, 580.0 / 23.0], abs=1e-5)
 
 
+@pytest.mark.parametrize(
+    ("change", "gain"),
+    [("QLD = 0.0D0\n      IF (T1 .LT. 17.0D0) QLD = 15.0D0", None), ("QLD = 0.1D0 * T1", 0.1)],
+)
+def test_the_rounds_of_a_step_read_the_constant_of_the_round_before(
+    tmp_path: Path, change: str, gain: float | None
+) -> None:
+    """ESATAN's iteration has three rounds in a step, and each load is the one before's."""
+
+    def load(temperature: float) -> float:
+        given = 15.0 * (temperature < 17.0) if gain is None else gain * temperature
+        return 2.0 * given
+
+    rate, expected = 100.0 / 60.0, [20.0]
+    kept = load(20.0)
+    for _ in range(3):
+        old = expected[-1]
+        first, kept = kept, load(old)
+        guess = (rate * old + first) / (rate + 0.5)
+        half = rate * old + 0.5 * (first - 0.5 * old)
+        for _ in range(2):
+            now, kept = kept, load(guess)
+            guess = (half + 0.5 * now) / (rate + 0.25)
+        expected.append(guess)
+    result = _run(
+        tmp_path,
+        variables1=(change,),
+        execution=TRANSIENT,
+        iteration="esatan",
+        **OF_DERIVED,
+    )
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+def test_a_value_given_before_a_transient_is_its_first_load(tmp_path: Path, iteration: str) -> None:
+    execution = ("QTW = 7.0D0", *TRANSIENT)
+    result = _run(tmp_path, execution=execution, iteration=iteration, **OF_DERIVED)
+    loads = np.asarray(result.solutions["transient"].QI.values)[:, 0]
+    assert loads == pytest.approx([7.0, 10.0, 10.0, 10.0])
+
+
+def test_the_case_of_a_name_does_not_count_in_a_constant(tmp_path: Path) -> None:
+    constants = "\n$REAL\nQtw = qld * 2.0; qpl = QTW + 1.0;"
+    execution = ("QLD = 10.0D0", *STEADY)
+    result = _run(tmp_path, execution=execution, **(OF_DERIVED | {"constants": constants}))
+    assert _deg_c(result)[-1] == pytest.approx([40.0, 42.0, 0.0], abs=1e-5)
+    with pytest.raises(DeckNotSupportedError, match=r"NK is changed .* and NTW"):
+        _run(
+            tmp_path,
+            constants="\nNTW = nk * 2;",
+            hot="T = 20.0, C = 100.0, QI = NTW / 4 * QLD",
+            execution=("NK = 9", *STEADY),
+        )
+
+
+def test_a_constant_without_a_value_stops_only_what_reads_it(tmp_path: Path) -> None:
+    given = {"constants": "\n$REAL\nRES = 1.0 / QLD;", "execution": ("QLD = 0.0D0", *STEADY)}
+    hot = "T = 20.0, C = 100.0, QI = QLD + 5.0"
+    assert _deg_c(_run(tmp_path, hot=hot, **given))[-1][0] == pytest.approx(10.0, abs=1e-5)
+    readers: tuple[dict[str, Any], ...] = (
+        {"hot": "T = 20.0, C = 100.0, QI = RES"},
+        {"hot": hot, "variables2": ("QLD = RES",)},
+        {"hot": hot, "constants": given["constants"] + " RTW = RES * 2.0;"},
+    )
+    for reader in readers:
+        with pytest.raises(OpsRuntimeError, match="'RES': its expression has no value now"):
+            _run(tmp_path, **(given | reader))
+
+
 def test_the_constant_of_a_submodel_computed_from_another(tmp_path: Path) -> None:
     data = {"panel_constants": " QTW = QLD * 2.0;", "panel_q": "QTW"}
     assert _tree(tmp_path, **data) == pytest.approx([2.0, 20.0, 6.0, 14.0])
@@ -746,6 +816,25 @@ def test_a_constant_that_cannot_follow_is_refused(
     _run(tmp_path, constants=constants, hot=hot)
     with pytest.raises(DeckNotSupportedError, match=f"{name} is changed .* and {stale}"):
         _run(tmp_path, constants=constants, hot=hot, execution=(change, *STEADY))
+
+
+@pytest.mark.parametrize(
+    ("constants", "change", "message"),
+    [
+        (
+            "\n$CONTROL\nDTIMEI = QLD * 2.0;",
+            "DTIMEI = 5.0D0",
+            "DTIMEI is changed .* not last",
+        ),
+        ("\n$CONTROL\nTIMEN = 0.0;\n$REAL\nQAT = TIMEN * 0.1;", "", "QAT is computed from TIMEN"),
+    ],
+)
+def test_a_constant_the_run_would_leave_behind_is_refused(
+    tmp_path: Path, constants: str, change: str, message: str
+) -> None:
+    execution = (change, *STEADY) if change else STEADY
+    with pytest.raises(DeckNotSupportedError, match=message):
+        _run(tmp_path, constants=constants, execution=execution)
 
 
 # -- what is said before solving ---------------------------------------------------------
