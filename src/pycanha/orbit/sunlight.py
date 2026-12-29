@@ -39,6 +39,8 @@ __all__ = ["SceneTracer", "SunSchedule", "Sunlight", "SunlightTracer"]
 #: Directions closer than this [rad] count as the same direction (round-off of the attitude).
 _SAME_DIRECTION_RAD = 1e-9
 _NEIGHBOURS = tuple(product((-1, 0, 1), repeat=3))
+#: Columns of a material table's properties: absorptivity, specular reflectance, transmissivity.
+_SOLAR_PROPERTIES = slice(3, 6)
 
 
 class SunlightTracer(Protocol):
@@ -50,6 +52,11 @@ class SunlightTracer(Protocol):
     fixed node order. A tracer with an attribute ``tabled``
     (:class:`~pycanha.orbit.TabledColumns`, or ``None``) returns after them
     one value per tabled column: what the faces of that column absorbed.
+
+    A tracer whose powers depend on something that may change between two
+    calls, as the coatings of a scene do, has a method ``state()`` that
+    returns it as bytes. :class:`Sunlight` traces again what it traced in
+    another state.
     """
 
     def __call__(self, direction: NDArray[np.float64], /) -> ArrayLike:
@@ -76,7 +83,8 @@ class SceneTracer:
     :meth:`~pycanha.orbit.OrbitalLoads.write`). Their traced values are
     read here once: a call after ``update_materials`` changed them is
     refused, since its shares would be scaled from the old values (trace
-    again with a new tracer and a new :class:`Sunlight`).
+    again with a new tracer and a new :class:`Sunlight`). After any other
+    change of the solar properties, :class:`Sunlight` traces again by itself.
     """
 
     scene: RadiativeScene
@@ -113,6 +121,14 @@ class SceneTracer:
             object.__setattr__(self, name, value)
         object.__setattr__(self, "tabled", tabled)
         object.__setattr__(self, "_groups", groups)
+
+    def state(self) -> bytes:
+        """The solar properties the scene has now, on which its powers depend."""
+        read = getattr(self.scene, "materials", None)
+        if read is None:
+            return b""
+        solar = np.asarray(read().properties, dtype=np.float32)[:, _SOLAR_PROPERTIES]
+        return solar.tobytes()
 
     def __call__(self, direction: NDArray[np.float64], /) -> NDArray[np.float64]:
         """Power per node [W] at 1 W/m^2 from ``direction`` (body frame, towards the Sun)."""
@@ -167,6 +183,11 @@ class Sunlight:
     1.7e-4 of the irradiance and lets a craft pointed at the Sun in a low orbit,
     whose body sees the Sun's light turn by the orbit's parallax (about 5e-5
     rad), use one trace per orbit.
+
+    Once the scene of a :class:`SceneTracer` has other solar properties
+    (``update_materials``), no direction traced before is reused: the next
+    loads are those of the new coatings. After moving a part of the scene,
+    build a new :class:`Sunlight`.
     """
 
     def __init__(
@@ -199,6 +220,7 @@ class Sunlight:
         # cells as wide as the tolerance: a trace within it is in one of 27 neighbouring cells
         self._cell = self._tolerance
         self._cells: dict[tuple[int, int, int], list[int]] = {}
+        self._state = b""  # of the tracer, when it traced the directions in _cells
         self._directions = np.zeros((0, 3))
         self._table = np.zeros((0, self._width))
         self._count = 0
@@ -225,7 +247,10 @@ class Sunlight:
 
     @property
     def directions(self) -> NDArray[np.float64]:
-        """The traced directions, ``(traces, 3)``, in the order they were traced."""
+        """The traced directions, ``(traces, 3)``, in the order they were traced.
+
+        A direction traced again for other coatings is there once for each.
+        """
         out = self._directions[: self._count].copy()
         out.setflags(write=False)
         return out
@@ -244,6 +269,17 @@ class Sunlight:
         self._directions[self._count] = direction
         self._count += 1
         return self._count - 1
+
+    def _forget_other_states(self) -> None:
+        """Stop reusing what was traced before the tracer's state changed.
+
+        The rows stay: the schedules given before point to them.
+        """
+        read = getattr(self._tracer, "state", None)
+        state = read() if callable(read) else b""
+        if state != self._state:
+            self._cells = {}
+            self._state = state
 
     def _find(self, direction: tuple[float, float, float], key: tuple[int, int, int]) -> int | None:
         """The nearest traced direction within the tolerance, from the 27 neighbouring cells.
@@ -272,6 +308,7 @@ class Sunlight:
         index = np.full(len(timeline), -1, dtype=np.int64)
         lit = np.flatnonzero(irradiance > 0.0)
         before = self._count
+        self._forget_other_states()
         if lit.size:
             dirs = unit(timeline.sun_direction_body[lit])
             # positions with the same direction (to 1e-12) are looked up once

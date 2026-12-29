@@ -387,6 +387,18 @@ def test_a_tracer_refuses_a_scene_whose_absorptivities_changed() -> None:
     assert fresh.tabled.reference.tolist() == [0.45]
 
 
+def test_the_state_of_a_tracer_is_its_scene_s_solar_properties() -> None:
+    scene = _MaterialsScene(0.3)
+    tracer = orb.SceneTracer(scene=scene, settings=None, face_nodes=np.array([1, 1]))  # type: ignore[arg-type]
+    first = tracer.state()
+    scene.table.properties[0, 0] = 0.5  # the infrared does not count for sunlight
+    assert tracer.state() == first
+    for column in (3, 4, 5):
+        before = tracer.state()
+        scene.table.properties[0, column] += 0.1
+        assert tracer.state() != before
+
+
 @needs_tables
 def test_rescaled_reads_the_tables_of_a_model() -> None:
     tl = timeline()
