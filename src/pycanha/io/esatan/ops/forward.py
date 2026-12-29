@@ -110,20 +110,22 @@ def _sums(
     conductances at the ``absolute`` temperatures when this returns.
     """
     size, count, linear = len(layout.numbers), len(g), layout.linear
-    square = absolute * absolute
     # The conductors that have the node first, and those that have it second.
     total, weighted = np.zeros((2, size)), np.zeros((2, size))
     cuts = [*range(0, linear, _TOGETHER), *range(linear, count, _TOGETHER), count]
     for start, end in pairwise(cuts):
         i, j, part = layout.i[start:end], layout.j[start:end], g[start:end]
         if start >= linear:
+            t_i, t_j = absolute[i], absolute[j]
             part *= stefan
-            part *= square[i] + square[j]
-            part *= absolute[i] + absolute[j]
-        np.add.at(total[0], i, part)
-        np.add.at(total[1], j, part)
-        np.add.at(weighted[0], i, part * temps[j])
-        np.add.at(weighted[1], j, part * temps[i])
+            part *= t_i * t_i + t_j * t_j
+            part *= t_i + t_j
+        from_j, from_i = part * temps[j], part * temps[i]
+        with np.errstate(all="ignore"):  # a diverged step is told by its temperatures
+            np.add.at(total[0], i, part)
+            np.add.at(total[1], j, part)
+            np.add.at(weighted[0], i, from_j)
+            np.add.at(weighted[1], j, from_i)
     return total[0] + total[1], weighted[0] + weighted[1]
 
 
@@ -185,6 +187,8 @@ class ForwardStep:
                 for couplings in (tmm.conductive_couplings, tmm.radiative_couplings)
             ]
         )
+        if len(g) != len(layout.i):
+            raise ValueError("A ForwardStep serves one model: this one has other conductors.")
         total, weighted = _sums(layout, g, temps, temps - offset + tabs, stefan)
         result = temps.copy()
         diffusive = layout.moving & (capacity > 0.0)

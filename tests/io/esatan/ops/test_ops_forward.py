@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pycanha_core as pcc
 import pytest
 
@@ -30,8 +31,6 @@ from .test_ops_run import CODATA_STEFAN, TABS, _model
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    import numpy as np
 
     from pycanha.io.esatan.ops.library import CallContext
     from pycanha.io.esatan.ops.storage import CName, FArray
@@ -159,16 +158,99 @@ def test_nodes_without_capacitance_next_to_each_other() -> None:
     )
 
 
-@pytest.mark.parametrize("together", [1, 7, 40, 10**6])
-def test_the_step_does_not_depend_on_how_many_conductors_are_summed_at_a_time(
+def _dense(size: int = 60, offset: float = TABS) -> ThermalModel:
+    """Every node joined to every other by both kinds of conductors, all with capacitance."""
+    tm = ThermalModel("dense")
+    for number in range(1, size + 1):
+        node = pcc.tmm.Node(number)
+        node.T, node.C = offset + 1.7 * (number * 7 % 31), 20.0 + number / 3.0
+        tm.tmm.add_node(node)
+        for other in range(1, number):
+            tm.tmm.add_conductive_coupling(other, number, 0.1 / (1.0 + number * other % 13))
+            tm.tmm.add_radiative_coupling(other, number, 0.01 / (1.0 + number * other % 17))
+    return tm
+
+
+@pytest.mark.parametrize("together", [1, 7, 1000, forward._TOGETHER])
+def test_the_conductors_are_added_one_after_another(
     monkeypatch: pytest.MonkeyPatch, together: int
 ) -> None:
-    """To the last bit: the conductors are added in the same order."""
-    tm = _mixed()
-    expected = ForwardStep().predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)[1]
+    """To the last bit, however many go together: a sum taken in another order, or by
+    subtotals, gives another temperature."""
+    tm = _dense()
+    nodes, step = tm.tmm.nodes, 30.0
+    start = {n: float(nodes.get_T(n)) for n in range(1, 61)}
+    # Of the conductors that have the node first, and of those that have it second.
+    total = {(n, side): 0.0 for n in start for side in (0, 1)}
+    weighted = dict(total)
+    for couplings, radiative in (
+        (tm.tmm.conductive_couplings, False),
+        (tm.tmm.radiative_couplings, True),
+    ):
+        for a, b, value in zip(*node_keys.coupling_keys(couplings), strict=True):
+            ends, g = (int(a), int(b)), float(value)
+            if radiative:
+                t_i, t_j = (start[n] - TABS + TABS for n in ends)
+                g = g * CODATA_STEFAN * (t_i * t_i + t_j * t_j) * (t_i + t_j)
+            for side in (0, 1):
+                total[ends[side], side] += g
+                weighted[ends[side], side] += g * start[ends[1 - side]]
+    expected = []
+    for n, temp in start.items():
+        capacity = float(nodes.get_C(n)) / step
+        flow = capacity * temp + 0.0 + (weighted[n, 0] + weighted[n, 1])
+        expected.append(flow / (capacity + (total[n, 0] + total[n, 1])))
     monkeypatch.setattr(forward, "_TOGETHER", together)
-    temps = ForwardStep().predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)[1]
-    assert temps.tolist() == expected.tolist()
+    temps = ForwardStep().predict(tm.tmm, step, offset=TABS, stefan=CODATA_STEFAN)[1]
+    assert temps.tolist() == expected
+
+
+def test_the_radiation_is_at_absolute_temperatures() -> None:
+    """A model in Celsius (no offset) takes the step of the same one in kelvin."""
+    kelvin = ForwardStep().predict(_dense().tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)[1]
+    celsius = ForwardStep().predict(
+        _dense(offset=0.0).tmm, 30.0, offset=0.0, tabs=TABS, stefan=CODATA_STEFAN
+    )[1]
+    assert celsius == pytest.approx(kelvin - TABS, abs=1e-9)
+
+
+def _three(*ends: tuple[int, int]) -> ThermalModel:
+    """Three nodes with capacitance and a conductor between each pair of ``ends``."""
+    tm = ThermalModel("three")
+    for number in (1, 2, 3):
+        node = pcc.tmm.Node(number)
+        node.T, node.C = TABS + number, 10.0
+        tm.tmm.add_node(node)
+    first, second = (np.array(k, dtype=np.int64) for k in zip(*ends, strict=True))
+    tm.tmm.conductive_couplings.add_couplings(first, second, np.ones(len(ends)))
+    return tm
+
+
+@pytest.mark.parametrize("fewer_first", [False, True])
+def test_a_forward_step_refuses_the_conductors_of_another_model(fewer_first: bool) -> None:
+    """Two models built by as many calls have the same structure versions."""
+    models = [_three((1, 2), (2, 3), (1, 3)).tmm, _three((1, 2)).tmm]
+    if fewer_first:
+        models.reverse()
+    assert models[0].structure_versions() == models[1].structure_versions()
+    step = ForwardStep()
+    step.predict(models[0], 30.0, offset=TABS)
+    with pytest.raises(ValueError, match="serves one model"):
+        step.predict(models[1], 30.0, offset=TABS)
+
+
+def test_a_temperature_far_away_raises_no_warning_of_its_own() -> None:
+    """Only the radiation of a node takes powers of its temperature, and the sums are plain ones."""
+    tm = _three((1, 3), (2, 3))
+    tm.tmm.nodes.set_T(1, 1e160)
+    with np.errstate(all="raise"):
+        temps = ForwardStep().predict(tm.tmm, 50.0, offset=TABS)[1]
+    assert np.isfinite(temps).all()
+    tm.tmm.nodes.set_T(1, np.inf)
+    tm.tmm.nodes.set_T(2, -np.inf)
+    with np.errstate(all="raise"):
+        temps = ForwardStep().predict(tm.tmm, 50.0, offset=TABS)[1]
+    assert np.isnan(temps[2])
 
 
 def test_a_step_reads_the_conductors_and_the_loads_again() -> None:
