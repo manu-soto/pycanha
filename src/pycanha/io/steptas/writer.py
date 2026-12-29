@@ -196,7 +196,7 @@ class _Writer:
 
     def _geometry(self, geometry: Geometry, inherited: Placement) -> int | None:
         """Write *geometry* and everything under it; give back its instance."""
-        placement = inherited.compose(geometry.transform)
+        placement = geometry.transform.compose(inherited)
         if isinstance(geometry, pcc.gmm.GeometryItem):
             return self._surface(geometry, placement)
         if isinstance(geometry, pcc.gmm.GeometryGroupCutted):
@@ -289,7 +289,7 @@ class _Writer:
             )
             return None
         notes: list[mappings.Note] = []
-        shape = mappings.solid_of(cutter.primitive, placement.compose(cutter.transform), notes)
+        shape = mappings.solid_of(cutter.primitive, cutter.transform.compose(placement), notes)
         if shape is None:
             self.diagnostics.error(
                 "TAS_WRITE_CUTTER_UNSUPPORTED",

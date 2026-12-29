@@ -233,7 +233,7 @@ class _Writer:
         cutting: bool = False,
     ) -> str | None:
         """Write *geometry* and everything under it; return the name it got."""
-        transform = inherited.compose(geometry.transform)
+        transform = geometry.transform.compose(inherited)
         if isinstance(geometry, pcc.gmm.GeometryItem):
             return self._item(geometry, transform, cutting=cutting)
         if isinstance(geometry, pcc.gmm.GeometryGroupCutted):
