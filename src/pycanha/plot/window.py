@@ -957,8 +957,10 @@ class ViewerWindow(QMainWindow):
             )
         elif change is Change.COLORING:
             # Switching the coloring resets the legend's hidden categories, so
-            # what is drawn changes along with what color it is drawn in.
+            # what is drawn changes along with what color it is drawn in, and
+            # with it what an automatic scale is spread over.
             self.apply_visibility()
+            self.refresh_result()
             self._sync_results_strip()
             self.rebuild_geometry()
             self._draw_highlight()

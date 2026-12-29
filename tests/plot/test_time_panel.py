@@ -169,6 +169,13 @@ def test_the_scale_is_spread_over_what_is_drawn(
     window.state.show_all()
     assert window.coloring().clim == (300.0, 320.0)
 
+    # A panel switched off in the legend comes back with another coloring.
+    window.state.color_by = "item"
+    (row,) = [entry for entry in window.legend_panel.entries() if entry.label == "b"]
+    window.legend_panel.set_category_hidden(row.value, hidden=True)
+    window.state.color_by = RESULT_KEY
+    assert window.coloring().clim == (300.0, 320.0)
+
     # A single node that never moves leaves nothing to scale over.
     window.state.hide([solved.gmm.get_item("a").id])
     assert window.coloring().clim is None
