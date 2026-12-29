@@ -323,6 +323,40 @@ def test_point_sphere_truncations_are_axial_heights(tmp_path: Path) -> None:
     assert sphere.surface_area() == pytest.approx(2 * math.pi * 3.0**2)
 
 
+@pytest.mark.parametrize("beyond", [0.0, 1e-7, 1e-3, 1.0])
+def test_a_sphere_cut_beyond_its_pole_is_whole(tmp_path: Path, beyond: float) -> None:
+    """A plane that does not meet the sphere truncates nothing; the mesh was empty."""
+    model, _ = build(
+        tmp_path,
+        "GEOMETRY S;\nS = SHELL_SPHERE(point1 = [0, 0, 0], point2 = [0, 0, 1], "
+        f"point3 = [1, 0, 0], point5 = [0, 0, {-1.0 - beyond!r}], "
+        f"point6 = [0, 0, {1.0 + beyond!r}]);",
+    )
+    sphere = model.get_item("S").primitive
+    assert (sphere.base_truncation, sphere.apex_truncation) == (-1.0, 1.0)
+    assert sphere.is_valid()
+
+
+def test_a_tilted_sphere_keeps_its_surface_when_its_poles_are_rounded(tmp_path: Path) -> None:
+    """The points of an .erg have a few decimals, so a pole may fall just outside."""
+    axis = np.array([0.4, 0.5, math.sqrt(1 - 0.41)])
+    rim = np.cross(axis, [0.0, 0.0, 1.0])
+    rim /= np.linalg.norm(rim)
+    radii = np.linspace(0.2, 2.0, 37)
+    body = ""
+    for k, radius in enumerate(radii):
+        points = {1: 0 * axis, 2: axis, 3: radius * rim, 5: -radius * axis, 6: radius * axis}
+        given = ", ".join(
+            f"point{n} = [{x:.7f}, {y:.7f}, {z:.7f}]" for n, (x, y, z) in points.items()
+        )
+        body += f"GEOMETRY S{k};\nS{k} = SHELL_SPHERE({given});\n"
+    model, _ = build(tmp_path, body)
+    for k, radius in enumerate(radii):
+        sphere = model.get_item(f"S{k}").primitive
+        assert sphere.is_valid()
+        assert sphere.surface_area() == pytest.approx(4 * math.pi * radius**2, rel=1e-5)
+
+
 # -- meshing ---------------------------------------------------------------
 
 
