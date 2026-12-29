@@ -508,6 +508,29 @@ def test_a_thickness_and_a_bulk_together_are_both_written(tmp_path: Path) -> Non
     assert plate.side1_material.specific_heat == pytest.approx(900.0)
 
 
+def test_two_materials_of_one_name_are_both_written(tmp_path: Path) -> None:
+    """Three plates: two coatings and two alloys called alike, the third as the first."""
+    model = GeometryModel("M")
+    for at, (emissivity, conductivity) in enumerate([(0.8, 160.0), (0.1, 15.0), (0.8, 160.0)]):
+        mesh = ThermalMesh()
+        mesh.radiative_active_side = ActiveSide.SIDE1
+        mesh.side1_optical = OpticalMaterial("Coat", emissivity, 0.3)
+        mesh.side1_thick = 0.002
+        mesh.side1_material = BulkMaterial("Alu", 2700.0, conductivity, 900.0)
+        corners = [(at, 0.0, 0.0), (at + 0.5, 0.0, 0.0), (at, 1.0, 0.0)]
+        model.add(GeometryItem(f"P{at}", Rectangle(*corners), mesh))
+    target = tmp_path / "alike.stp"
+    assert "TAS_WRITE_RENAMED" in codes(model, target)
+
+    back = GeometryModel("back")
+    back.io.read_steptas(target, on_diagnostic=quiet)
+    plates = [items(back)[f"P{at}"].thermal_mesh for at in range(3)]
+    assert [plate.side1_optical.emissivity_ir for plate in plates] == pytest.approx([0.8, 0.1, 0.8])
+    assert [plate.side1_material.conductivity for plate in plates] == pytest.approx([160, 15, 160])
+    assert [plate.side1_optical.name for plate in plates] == ["Coat", "Coat_2", "Coat"]
+    assert [plate.side1_material.name for plate in plates] == ["Alu", "Alu_2", "Alu"]
+
+
 def test_one_name_carries_an_optical_and_a_bulk_at_once(tmp_path: Path) -> None:
     """The format keeps both under one material; a model keeps two objects."""
     mesh = ThermalMesh()

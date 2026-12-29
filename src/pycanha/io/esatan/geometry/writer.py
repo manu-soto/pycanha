@@ -28,8 +28,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pycanha_core as pcc
 
+from ...materials import same_material
 from ...shapes import Revolved, axis_of, full_turn, rim_of, unit_rim
-from ..lang.diagnostics import DiagnosticCollector
+from ..lang.diagnostics import DiagnosticCollector, Severity
 from .canonical import (
     BLOCKS,
     block,
@@ -42,7 +43,7 @@ from .mappings import activity_name
 from .palette import DEFAULT_COLOUR, colour_of, nearest_name
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     import numpy.typing as npt
     from pycanha_core.gmm import EdgeInterface, NonGeometricNode
@@ -122,6 +123,14 @@ def _through_thickness(mesh: pcc.gmm.ThermalMesh) -> Arguments:
     return [("through_cond", '"NONE"')] if mode == modes.NONE or apart else []
 
 
+def _legal(raw: str) -> str:
+    """*raw* with what the format does not read in a name replaced; nothing for no name."""
+    name = "".join(
+        char if char == "_" or (char.isascii() and char.isalnum()) else "_" for char in raw
+    )
+    return name if not name or name[0].isalpha() else f"G_{name}"
+
+
 class _Writer:
     """One pass over a model, producing the lines of one file."""
 
@@ -133,7 +142,13 @@ class _Writer:
         self.primitives: list[str] = []
         self.structure: list[str] = []
         self._named: set[str] = set()
+        #: The names of the model's geometry, which a material does not take:
+        #: other files refer to a shell by its name.
+        self._reserved: set[str] = set()
         self._anonymous = 0
+        #: The names in the file of the materials of each kind that share a name
+        #: in the model.
+        self._materials_named: dict[tuple[bool, str], list[str]] = {}
         #: Each item's name in the file and its placement in the model, by its
         #: name in the model: what an edge interface refers to.
         self._written: dict[str, tuple[str, Placement]] = {}
@@ -142,7 +157,7 @@ class _Writer:
 
     def run(self, name: str) -> list[str]:
         self._named.add(name)
-        identity = pcc.gmm.CoordinateTransformation()
+        transform = identity = pcc.gmm.CoordinateTransformation()
         children = list(self.model.children)
 
         # `MODEL = a + b;` *is* the root geometry's declaration, and reading one
@@ -158,11 +173,12 @@ class _Writer:
             and isinstance(children[0], pcc.gmm.GeometryGroup)
             and not isinstance(children[0], pcc.gmm.GeometryGroupCutted)
         ):
-            root = children[0]
-            transform = identity.compose(root.transform)
-            roots = [self._geometry(child, transform) for child in root.children]
-        else:
-            roots = [self._geometry(child, identity) for child in children]
+            transform = identity.compose(children[0].transform)
+            children = list(children[0].children)
+        self._reserve(children)
+        self._reserve(getattr(self.model, "non_geometric_nodes", ()))
+        self._reserve(self.model.edge_interfaces)
+        roots = [self._geometry(child, transform) for child in children]
         roots.extend(self._nodes())
 
         lines = [f"BEGIN_MODEL {name} WORKBENCH_V1 ESARAD_GENERATED", ""]
@@ -198,30 +214,64 @@ class _Writer:
         model guarantees neither, so a name that would collide or would not
         parse is replaced rather than written out and rejected on load.
         """
-        raw = getattr(geometry, "name", "") or ""
-        candidate = "".join(char if char.isalnum() or char == "_" else "_" for char in raw)
-        if not candidate or not candidate[0].isalpha():
-            candidate = f"G_{candidate}" if candidate else ""
+        return self._identifier(getattr(geometry, "name", "") or "")
+
+    def _reserve(self, parts: Iterable[Any]) -> None:
+        """Keep the names of *parts*, and of what they hold, from the materials."""
+        for part in parts:
+            self._reserved.add(_legal(getattr(part, "name", "") or ""))
+            self._reserve(getattr(part, "children", ()))
+
+    def _identifier(
+        self, raw: str, *, taken: Collection[str] = (), renamed: Severity = Severity.WARNING
+    ) -> str:
+        """*raw*, or the nearest name that the format reads and nothing has yet.
+
+        Geometry, bulks and opticals share one set of names: the format refuses
+        a file that declares one of them under the name of another.
+        """
+        candidate = _legal(raw)
         if not candidate:
             self._anonymous += 1
             candidate = f"G_{self._anonymous}"
-        if candidate in self._named:
+        if candidate in self._named or candidate in taken:
             suffix = 2
-            while f"{candidate}_{suffix}" in self._named:
+            while f"{candidate}_{suffix}" in self._named or f"{candidate}_{suffix}" in taken:
                 suffix += 1
-            self.diagnostics.warning(
+            self.diagnostics.add(
+                renamed,
                 "ERG_WRITE_RENAMED",
-                f"'{raw}' collides with a name already written; it is written as "
+                f"'{raw}' collides with another name of the file; it is written as "
                 f"'{candidate}_{suffix}'",
             )
             candidate = f"{candidate}_{suffix}"
-        if candidate != raw:
+        elif candidate != raw:
             self.diagnostics.info(
                 "ERG_WRITE_RENAMED",
                 f"'{raw}' is not a legal identifier here; it is written as '{candidate}'",
             )
         self._named.add(candidate)
         return candidate
+
+    def _material_name(self, material: pcc.gmm.OpticalMaterial | pcc.gmm.BulkMaterial) -> str:
+        """The name of *material* in the file, which will declare it.
+
+        A name is what a material is in this format.  Two materials that share
+        one and differ in a value are therefore written under two names; the
+        same values under the same name are one material.
+        """
+        is_optical = isinstance(material, pcc.gmm.OpticalMaterial)
+        known: dict[str, Any] = self.opticals if is_optical else self.bulks
+        sharing = self._materials_named.setdefault((is_optical, material.name), [])
+        for name in sharing:
+            if same_material(known[name], material):
+                return name
+        # Nothing is lost where only the format wants the names apart.
+        renamed = Severity.WARNING if sharing else Severity.INFO
+        name = self._identifier(material.name, taken=self._reserved, renamed=renamed)
+        sharing.append(name)
+        known[name] = material
+        return name
 
     # -- the tree ----------------------------------------------------------
 
@@ -328,10 +378,9 @@ class _Writer:
             for side in _SIDES:
                 optical = mesh.get_face_optical(pair, side)
                 common = getattr(mesh, f"side{side}_optical")
-                if optical is None or (common is not None and optical.name == common.name):
+                if optical is None or (common is not None and same_material(optical, common)):
                     continue
-                self.opticals[optical.name] = optical
-                faces.setdefault(optical.name, []).append(2 * pair + side)
+                faces.setdefault(self._material_name(optical), []).append(2 * pair + side)
         for optical_name, numbers in faces.items():
             selection = ", ".join(str(number) for number in numbers)
             self.primitives.extend(
@@ -477,8 +526,7 @@ class _Writer:
                     out.append((f"ndelta{side}_2", str(int(across))))
             optical = getattr(mesh, f"side{side}_optical")
             if optical is not None:
-                self.opticals[optical.name] = optical
-                out.append((f"opt{side}", optical.name))
+                out.append((f"opt{side}", self._material_name(optical)))
             colour = getattr(mesh, f"side{side}_color")
             if colour is not None and not _is_default_colour(colour, side):
                 # The format names a colour rather than carrying one, so a model
@@ -495,26 +543,20 @@ class _Writer:
         """Thicknesses and bulks, as one pair or two."""
         first, second = mesh.side1_material, mesh.side2_material
         thick1, thick2 = mesh.side1_thick, mesh.side2_thick
-        for material in (first, second):
-            if material is not None:
-                self.bulks[material.name] = material
-
-        same_material = (first is None and second is None) or (
-            first is not None and second is not None and first.name == second.name
-        )
-        if same_material and thick1 == thick2:
+        names = [None if bulk is None else self._material_name(bulk) for bulk in (first, second)]
+        if names[0] == names[1] and thick1 == thick2:
             out = [("composition", '"SINGLE"')]
-            if first is not None:
-                out.append(("bulk", first.name))
+            if names[0] is not None:
+                out.append(("bulk", names[0]))
             # ESATAN's single thickness is the whole shell's; the reader halves
             # it onto the two sides, so writing it back doubles the stored one.
             out.append(("thick", format_real(float(thick1) + float(thick2))))
             return out
 
         out = [("composition", '"DUAL"')]
-        for side, material, thick in ((1, first, thick1), (2, second, thick2)):
-            if material is not None:
-                out.append((f"bulk{side}", material.name))
+        for side, name, thick in ((1, names[0], thick1), (2, names[1], thick2)):
+            if name is not None:
+                out.append((f"bulk{side}", name))
             out.append((f"thick{side}", format_real(float(thick))))
         return out
 

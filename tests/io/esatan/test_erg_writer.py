@@ -13,6 +13,7 @@ these are looking for are errors of a factor, not of a part per million.
 from __future__ import annotations
 
 import math
+import re
 import tempfile
 from pathlib import Path
 
@@ -22,11 +23,14 @@ import pytest
 
 from pycanha.gmm import (
     ActiveSide,
+    BulkMaterial,
     CutSense,
     GeometryGroup,
     GeometryGroupCutted,
     GeometryItem,
     GeometryModel,
+    OpticalMaterial,
+    Rectangle,
     ThermalMesh,
 )
 from pycanha.gmm.mesh import ops as mesh_ops
@@ -143,6 +147,117 @@ def test_materials_are_written_once_each_however_many_surfaces_use_them(
     assert text.count("BULK Alu;") == 1
     assert text.count("OPTICAL Paint;") == 1
     assert text.count("DEFINE_BULK") == 1
+
+
+def coated(name: str, at: float, mesh: ThermalMesh) -> GeometryItem:
+    corners = [(at, 0.0, 0.0), (at + 0.5, 0.0, 0.0), (at, 1.0, 0.0)]
+    return GeometryItem(name, Rectangle(*corners), mesh)
+
+
+def test_two_materials_of_one_name_are_both_written(tmp_path: Path) -> None:
+    """Three plates: two coatings and two alloys called alike, the third as the first."""
+    model = GeometryModel("M")
+    for at, (emissivity, conductivity) in enumerate([(0.8, 160.0), (0.1, 15.0), (0.8, 160.0)]):
+        mesh = ThermalMesh()
+        for side in (1, 2):
+            setattr(mesh, f"side{side}_optical", OpticalMaterial("Coat", emissivity, 0.3))
+            setattr(mesh, f"side{side}_thick", 0.001)
+            alloy = BulkMaterial("Alu", 2700.0, conductivity, 900.0)
+            setattr(mesh, f"side{side}_material", alloy)
+        model.add(coated(f"P{at}", at, mesh))
+    path = tmp_path / "written.erg"
+    notes = [note for note in model.io.write_esatan_erg(path, name="M") if "RENAMED" in note.code]
+    assert [note.message.split("'")[1::2] for note in notes] == [
+        ["Coat", "Coat_2"],
+        ["Alu", "Alu_2"],
+    ]
+
+    plates = [items(read(path))[f"P{at}"].thermal_mesh for at in range(3)]
+    assert [plate.side1_optical.emissivity_ir for plate in plates] == pytest.approx([0.8, 0.1, 0.8])
+    assert [plate.side2_material.conductivity for plate in plates] == pytest.approx([160, 15, 160])
+    assert [plate.side1_optical.name for plate in plates] == ["Coat", "Coat_2", "Coat"]
+
+
+def test_two_bulks_of_one_name_on_the_sides_of_a_shell_are_both_written(tmp_path: Path) -> None:
+    mesh = ThermalMesh()
+    mesh.side1_thick = mesh.side2_thick = 0.001
+    mesh.side1_material = BulkMaterial("Alu", 2700.0, 160.0, 900.0)
+    mesh.side2_material = BulkMaterial("Alu", 2700.0, 15.0, 900.0)
+    model = GeometryModel("M")
+    model.add(coated("P", 0.0, mesh))
+    path = tmp_path / "written.erg"
+    model.io.write_esatan_erg(path, name="M", on_diagnostic=lambda _note: None)
+    back = items(read(path))["P"].thermal_mesh
+    assert back.side1_material.conductivity == pytest.approx(160.0)
+    assert back.side2_material.conductivity == pytest.approx(15.0)
+    assert (back.side1_thick, back.side2_thick) == pytest.approx((0.001, 0.001))
+
+
+def test_a_face_with_another_coating_of_the_same_name_keeps_it(tmp_path: Path) -> None:
+    mesh = ThermalMesh([0.0, 0.5, 1.0], [0.0, 1.0])
+    mesh.side1_optical = OpticalMaterial("Coat", 0.8, 0.3)
+    mesh.set_face_optical(1, 1, OpticalMaterial("Coat", 0.1, 0.3))
+    model = GeometryModel("M")
+    model.add(coated("P", 0.0, mesh))
+    path = tmp_path / "written.erg"
+    model.io.write_esatan_erg(path, name="M", on_diagnostic=lambda _note: None)
+    back = items(read(path))["P"].thermal_mesh
+    faces = [back.get_face_optical(pair, 1).emissivity_ir for pair in range(2)]
+    assert faces == pytest.approx([0.8, 0.1])
+
+
+def test_a_material_leaves_its_name_to_the_geometry(tmp_path: Path) -> None:
+    """Also to a shell that comes later in the file, and without a warning: nothing is lost."""
+    paint = ThermalMesh()
+    paint.side1_optical = OpticalMaterial("Paint", 0.8, 0.3)
+    model = GeometryModel("M")
+    model.add(coated("P1", 0.0, paint))
+    model.add(GeometryGroup("G", [coated("Paint", 1.0, ThermalMesh())]))
+    path = tmp_path / "written.erg"
+    notes = [note for note in model.io.write_esatan_erg(path, name="M") if "RENAMED" in note.code]
+    assert [(note.severity.value, note.message.split("'")[1::2]) for note in notes] == [
+        ("info", ["Paint", "Paint_2"])
+    ]
+    back = items(read(path))
+    assert set(back) == {"P1", "Paint"}
+    optical = back["P1"].thermal_mesh.side1_optical
+    assert (optical.name, optical.emissivity_ir) == ("Paint_2", pytest.approx(0.8))
+
+
+def test_materials_apart_by_rounding_are_one(tmp_path: Path) -> None:
+    model = GeometryModel("M")
+    for at, density in enumerate((2700.0, 2700.0 * (1.0 + 4e-16))):
+        mesh = ThermalMesh()
+        mesh.side1_material = mesh.side2_material = BulkMaterial("Alu", density, 160.0, 900.0)
+        mesh.side1_thick = mesh.side2_thick = 0.001
+        model.add(coated(f"P{at}", at, mesh))
+    path = tmp_path / "written.erg"
+    model.io.write_esatan_erg(path, name="M", on_diagnostic=lambda _note: None)
+    assert re.findall(r"^BULK (.*);$", path.read_text("utf-8"), re.MULTILINE) == ["Alu"]
+
+
+def test_every_name_in_the_file_is_one_the_format_reads(tmp_path: Path) -> None:
+    """Letters, digits and underscores, and no name declared twice, whatever it is of."""
+    mesh = ThermalMesh()
+    mesh.side1_optical = mesh.side2_optical = OpticalMaterial("Al 6061-T6", 0.1, 0.3)
+    mesh.side1_thick = mesh.side2_thick = 0.001
+    mesh.side1_material = mesh.side2_material = BulkMaterial("Al 6061-T6", 2700.0, 160.0, 900.0)
+    other = ThermalMesh()
+    other.side1_optical = OpticalMaterial("2nd coat", 0.8, 0.3)
+    model = GeometryModel("M")
+    model.add(coated("Al 6061-T6", 0.0, mesh))
+    model.add(coated("pañol", 1.0, other))
+    path = tmp_path / "written.erg"
+    model.io.write_esatan_erg(path, name="M", on_diagnostic=lambda _note: None)
+
+    text = path.read_text(encoding="utf-8")
+    declared = re.findall(r"^(?:GEOMETRY|BULK|OPTICAL) (.*);$", text, re.MULTILINE)
+    assert declared
+    assert all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) for name in declared), declared
+    assert len(set(declared)) == len(declared) == 5
+    back = [item.thermal_mesh for item in items(read(path)).values()]
+    assert sorted(mesh.side1_optical.emissivity_ir for mesh in back) == pytest.approx([0.1, 0.8])
+    assert back[0].side1_material.conductivity == pytest.approx(160.0)
 
 
 # -- geometry survives -----------------------------------------------------
