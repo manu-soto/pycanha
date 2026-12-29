@@ -624,6 +624,7 @@ def test_conductors_of_two_models_between_the_same_nodes(tmp_path: Path) -> None
         ("panel", once, "QMA * 3.0"),
         ("main", ("PANEL:QLD = 5.0D0",), "QMA * 3.0"),
         ("main", ("QI:PANEL:1 = 9.0D0",), "QI:PANEL:1 * 0.6"),
+        ("main", ("CALL SETNDR('SKIN', 'QI', 9.0D0, CURRENT)",), "QI:PANEL:1 * 0.6"),
         ("main", ("CALL STATST('N1', 'B')",), "T:PANEL:1 * 0.1"),
     ):
         data |= {"panel": (), "main": (), submodel: block}

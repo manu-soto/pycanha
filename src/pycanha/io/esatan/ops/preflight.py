@@ -22,6 +22,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from ..attributes import ESATAN_NODE_ATTRS
 from . import ir
 from .entities import Conductor, NodeEntity
 from .errors import OpsError, OpsRuntimeError, OpsUnsupportedError
@@ -118,14 +119,16 @@ def changed_names(
             known = assigned[routine.name.upper()]
             grows = grows or not found <= known
             known |= found
-    bodies = [(block, frozenset[str]()) for block in blocks]
-    bodies += [(r.body, frozenset(dummy.upper() for dummy in r.params)) for r in routines]
+    bodies = [(block, {*_declared(block)}) for block in blocks]
+    bodies += [
+        (r.body, {*_declared(r.body), *(dummy.upper() for dummy in r.params)}) for r in routines
+    ]
     return [
         (body, stmt, name)
-        for body, dummies in bodies
+        for body, own in bodies
         for stmt in body.statements()
         for name in names(stmt)
-        if name not in dummies and name not in _declared(body)
+        if name not in own
     ]
 
 
@@ -135,11 +138,22 @@ def changed_places(
     library: Library,
     view: ThermalModelView,
 ) -> set[Place]:
-    """What :func:`changed_names` finds, as :func:`read_places` gives it.
+    """What :func:`changed_names` finds, as :func:`read_places` gives it, and what a CALL sets.
 
     ``("", "QLD")`` is a constant.
     """
+    blocks = list(blocks)
     found: set[Place] = set()
+    for body in (*blocks, *(routine.body for routine in routines)):
+        for call in (stmt for stmt in body.statements() if isinstance(stmt, ir.Call)):
+            if call.name.upper() == "STATST":  # Of a node with an expression of T.
+                found.add(("T",))
+            elif call.name.upper() == "SETNDR":
+                kind = call.args[1] if len(call.args) > 1 else None
+                if isinstance(kind, ir.CharConst):
+                    found.add((kind.value.strip().upper(),))
+                else:
+                    found.update((one,) for one in ESATAN_NODE_ATTRS)
     for _, _, name in changed_names(blocks, routines, library):
         try:
             ref = view.lookup(name)

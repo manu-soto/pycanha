@@ -100,12 +100,6 @@ _STRING_RE = re.compile(r"'[^']*'")
 _MOST_PLACES = 5
 
 
-def _called(bodies: Iterable[ir.Block]) -> set[str]:
-    """The routines that a CALL of ``bodies`` names, upper case."""
-    statements = chain.from_iterable(body.statements() for body in bodies)
-    return {stmt.name.upper() for stmt in statements if isinstance(stmt, ir.Call)}
-
-
 @dataclass(frozen=True)
 class DeckProblem:
     """Something in a deck that :func:`run` does not solve with.
@@ -391,8 +385,6 @@ class _Program:
         placed = any(isinstance(stmt, ir.Genmor) for one in blocks for stmt in one.statements())
         reached = reached_routines(blocks, self.routines)
         changed = changed_places(blocks, reached, _library(), view)
-        if "STATST" in _called([*blocks, *(routine.body for routine in reached)]):
-            changed.add(("T",))
         found = []
         for kind, *ends in sorted(reader.shared_conductors, key=str):
             place = (kind, *sorted(view.key_of(end) for end in ends))
@@ -425,7 +417,11 @@ class _Program:
         names = ("$VARIABLES1", "$VARIABLES2", "$OUTPUTS")
         blocks = list(chain.from_iterable(self.blocks.get(name, ()) for name in names))
         bodies = [*blocks, *(routine.body for routine in reached_routines(blocks, self.routines))]
-        return not _called(bodies).isdisjoint(DEFINITIONS)
+        return any(
+            isinstance(stmt, ir.Call) and stmt.name.upper() in DEFINITIONS
+            for body in bodies
+            for stmt in body.statements()
+        )
 
     def _problem(self, error: OpsError, allow: str | None) -> DeckProblem:
         block = error.source.rpartition(" $")[2]

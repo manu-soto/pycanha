@@ -20,7 +20,7 @@ from pycanha.io.esatan.ops import (
 )
 from pycanha.io.esatan.ops.ftypes import FType
 from pycanha.io.esatan.ops.library import Routine
-from pycanha.io.esatan.ops.preflight import check
+from pycanha.io.esatan.ops.preflight import changed_names, check
 from pycanha.io.esatan.ops.storage import FArray
 from pycanha.io.esatan.ops.subroutines import define, parse_subroutines
 
@@ -212,6 +212,25 @@ def test_a_function_whose_type_is_declared_is_a_call() -> None:
     lines = ("DOUBLE PRECISION HEAT", "QI1 = HEAT(1.0D0)")
     assert _constructs(_check(*lines, routines=routines)) == ["node entity QAI"]
     assert _check("DOUBLE PRECISION HEAT(2)", "QI1 = HEAT(1)", routines=routines) == []
+
+
+def test_the_names_a_block_changes_are_found_in_a_few_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deck has tens of thousands of assignments: one pass over the block for each is too many."""
+    lines = ("DOUBLE PRECISION OWN", "OWN = 1.0D0", *["CONST = OWN"] * 200)
+    block = parse_block(fixed_form(*lines), name="$VARIABLES1")
+    passes = []
+    statements = ir.Block.statements
+
+    def counted(body: ir.Block) -> Any:
+        passes.append(body)
+        return statements(body)
+
+    monkeypatch.setattr(ir.Block, "statements", counted)
+    found = changed_names([block], (), default_library())
+    assert [name for _, _, name in found] == ["CONST"] * 200
+    assert len(passes) < 5
 
 
 def test_a_refused_statement_is_found() -> None:
