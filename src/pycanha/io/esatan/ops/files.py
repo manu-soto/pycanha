@@ -28,6 +28,8 @@ from __future__ import annotations
 import struct
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from pycanha.tmm import keys as node_keys
 
 from . import utilities
@@ -38,12 +40,12 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
 from .network import conductors_between
-from .nodes import node_name, node_table
+from .nodes import node_entity, node_name, node_table, node_values
 from .output import fortran_number
 from .storage import Ref
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from .library import CallContext
@@ -82,18 +84,11 @@ def _model(context: CallContext) -> ModelView:
     return context.model
 
 
-def _named_entity(model: ModelView, entity: str, number: int) -> tuple[str, float]:
-    """The name (``T12``; ``T:panel:12`` in a submodel) and the value of an entity of a node."""
-    found = model.lookup(f"{entity}{number}")
-    if not isinstance(found, Ref):
-        msg = f"{entity!r} is not a nodal entity of node {number}"
-        raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
-    in_submodel = node_keys.submodel(number) != node_keys.ROOT
-    return found.describe() if in_submodel else f"{entity}{number}", float(found.get())
-
-
-def _entity(model: ModelView, entity: str, number: int) -> float:
-    return _named_entity(model, entity, number)[1]
+def _name(model: ModelView, entity: str, number: int) -> str:
+    """The name of an entity of a node: ``T12``, or ``T:panel:12`` in a submodel."""
+    if node_keys.submodel(number) == node_keys.ROOT:
+        return f"{entity}{number}"
+    return node_entity(model, entity, number).describe()
 
 
 # -- PRNCSV ------------------------------------------------------------------
@@ -105,30 +100,50 @@ def _columns(
     numbers: Sequence[int],
     entities: Sequence[str],
     order: str,
-) -> list[tuple[str, float]]:
-    """The (name, value) of every column of a PRNCSV row for the nodes
-    ``numbers`` of the model's nodes ``everyone``."""
-    columns: list[tuple[str, float]] = []
+) -> tuple[list[float], Callable[[], list[str]]]:
+    """The values of a PRNCSV row for the nodes ``numbers`` of the model's nodes
+    ``everyone``, and what gives the names of its columns, which only the heading has."""
     if order == "NODE":
         if any(e in _CONDUCTORS for e in entities):
             raise OpsUnsupportedError("PRNCSV of conductors by node", "use ORDER = 'ENTITY'")
-        for number in numbers:
-            columns += [_named_entity(model, e, number) for e in entities]
-        return columns
-    group = set(numbers)
+        by_entity = [node_values(model, e, numbers) for e in entities]
+        return [value for of_node in zip(*by_entity, strict=True) for value in of_node], lambda: [
+            _name(model, e, n) for n in numbers for e in entities
+        ]
+    values: list[float] = []
+    ends: dict[str, list[tuple[int, int]]] = {}
     for entity in entities:
         if entity not in _CONDUCTORS:
-            columns += [_named_entity(model, entity, n) for n in numbers]
+            values += node_values(model, entity, numbers)
             continue
         if not isinstance(model, Network):
             raise OpsUnsupportedError("conductors without a network", "PRNCSV of conductors")
-        attached = conductors_between(model, entity, group, everyone)
+        attached = conductors_between(model, entity, numbers, everyone)
         rows = sorted(zip(*(array.tolist() for array in attached), strict=True))
-        columns += [
-            (f"{entity}:({node_name(model, here)};{node_name(model, there)})", g)
-            for here, there, g in rows
+        ends[entity] = [(here, there) for here, there, _ in rows]
+        values += [g for _, _, g in rows]
+
+    def names() -> list[str]:
+        return [
+            name
+            for entity in entities
+            for name in (
+                [f"{entity}:({node_name(model, a)};{node_name(model, b)})" for a, b in ends[entity]]
+                if entity in _CONDUCTORS
+                else [_name(model, entity, n) for n in numbers]
+            )
         ]
-    return columns
+
+    return values, names
+
+
+def _fields(values: list[float]) -> str:
+    """The values of a PRNCSV row as ``ES22.15`` without blanks, each with its comma."""
+    size = np.abs(values)
+    if ((size == 0) | ((size > 1e-99) & (size < 9e99))).all():
+        # With two digits of exponent a number always fits: the row is written at once.
+        return "%.15E," * len(values) % tuple(values)
+    return "".join(f"{fortran_number(v, 'ES', 22, 15).lstrip()}," for v in values)
 
 
 def _prncsv(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
@@ -142,9 +157,8 @@ def _prncsv(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     numbers = group_nodes(node_table(context), zlabel)
     entities = [e.strip().upper() for e in zents.split(",") if e.strip()]
     everyone = node_table(context).node_numbers()
-    columns = _columns(model, everyone, numbers, entities, order)
-    row = [fortran_number(control_value(model, "TIMEN", 0.0), "ES", 22, 15)]
-    row += [fortran_number(value, "ES", 22, 15).lstrip() for _, value in columns]
+    values, names = _columns(model, everyone, numbers, entities, order)
+    time = fortran_number(control_value(model, "TIMEN", 0.0), "ES", 22, 15)
     lines = []
     if path not in output.started:
         output.started.add(path)
@@ -154,12 +168,12 @@ def _prncsv(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
         lines += [
             f"pycanha;  MODEL {name};  TIME {stamp}",
             " ",
-            "TIME," + "".join(f"{c}," for c, _ in columns),
+            "TIME," + "".join(f"{name}," for name in names()),
         ]
         mode = "w"
     else:
         mode = "a"
-    lines.append("".join(f"{v}," for v in row))
+    lines.append(f"{time},{_fields(values)}")
     with path.open(mode, encoding="latin-1", newline="\r\n") as handle:
         handle.write("\n".join(lines) + "\n")
 
@@ -200,7 +214,7 @@ def _savet(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     output = _output(context)
     name, model, numbers = _unf(context)
     path = output.file(name, context.name)
-    write_temperatures(path, [_entity(model, "T", n) for n in numbers])
+    write_temperatures(path, node_values(model, "T", numbers))
 
 
 def _fetcht(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:

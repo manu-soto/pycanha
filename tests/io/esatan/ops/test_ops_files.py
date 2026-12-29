@@ -21,7 +21,7 @@ from pycanha.io.esatan.ops import (
     utilities,
 )
 from pycanha.io.esatan.ops.files import read_temperatures, write_temperatures
-from pycanha.tmm import ThermalMathematicalModel
+from pycanha.tmm import ThermalMathematicalModel, keys
 
 from .blocks import run_block
 
@@ -270,3 +270,65 @@ def test_a_dump_needs_an_output(model: ThermalModel) -> None:
 
 def test_the_routines_are_in_the_default_library() -> None:
     assert {"PRNCSV", "SAVET", "FETCHT", "DMPTMD"} <= set(default_library().names())
+
+
+def _row(path: Path, line: int = 3) -> list[str]:
+    return path.read_bytes().decode().split("\r\n")[line].split(",")[1:-1]
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (0.0, "0.000000000000000E+00"),
+        (-0.0, "-0.000000000000000E+00"),
+        (-1.25e-7, "-1.250000000000000E-07"),
+        (-9.87e98, "-9.870000000000000E+98"),
+        (1.5e-120, "1.500000000000000E-120"),
+        (-1.5e-120, "*" * 22),  # 23 characters do not fit ES22.15
+        (9.9999999999999999e99, "1.000000000000000E+100"),
+        (-9.9999999999999999e99, "*" * 22),
+        (math.inf, "Infinity"),
+        (-math.inf, "-Infinity"),
+        (math.nan, "NaN"),
+    ],
+)
+def test_prncsv_writes_any_number(
+    model: ThermalModel, tmp_path: Path, value: float, text: str
+) -> None:
+    """Among ordinary numbers, which are written as they are without it."""
+    model.tmm.nodes.set_qi(20, value)
+    _run(_view(model), Output(tmp_path), "CALL PRNCSV(' ', 'QI', CURRENT, 'ENTITY', 'q.csv')")
+    assert _row(tmp_path / "q.csv") == [_e(1.0), text, _e(0.0), _e(0.0)]
+
+
+def test_prncsv_of_a_group_without_nodes(model: ThermalModel, tmp_path: Path) -> None:
+    _run(_view(model), Output(tmp_path), "CALL PRNCSV('NONE', 'T', CURRENT, 'NODE', 'no.csv')")
+    lines = (tmp_path / "no.csv").read_bytes().decode().split("\r\n")
+    assert lines[2:] == ["TIME,", " " + _e(0.0) + ",", ""]
+
+
+def test_prncsv_names_the_nodes_of_submodels(model: ThermalModel, tmp_path: Path) -> None:
+    panel = model.tmm.add_submodel("panel")
+    node = pcc.tmm.Node(10)
+    node.T, node.qi = 300.0, 7.0
+    model.tmm.add_node(node, submodel=panel)
+    model.tmm.conductive_couplings.add_coupling(10, 10, 0.75, submodel_1=0, submodel_2=panel)
+    key = keys.parse(model.tmm, "panel:10")
+    assert key is not None
+    view = ThermalModelView(model, labels={10: "A", key: "A"}, control={})
+    _run(
+        view,
+        Output(tmp_path),
+        "CALL PRNCSV('A', 'T, QI', CURRENT, 'NODE', 'node.csv')",
+        "CALL PRNCSV('A', 'QI, GL', CURRENT, 'ENTITY', 'entity.csv')",
+    )
+    texts = {
+        n: (tmp_path / n).read_bytes().decode().split("\r\n") for n in ("node.csv", "entity.csv")
+    }
+    assert texts["node.csv"][2] == "TIME,T10,QI10,T:panel:10,QI:panel:10,"
+    assert _row(tmp_path / "node.csv") == [_e(v) for v in (20.0 + TABS, 1.0, 300.0, 7.0)]
+    assert (
+        texts["entity.csv"][2]
+        == "TIME,QI10,QI:panel:10,GL:(10;20),GL:(10;panel:10),GL:(panel:10;10),"
+    )
+    assert _row(tmp_path / "entity.csv") == [_e(v) for v in (1.0, 7.0, 0.5, 0.75, 0.75)]

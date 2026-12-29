@@ -41,7 +41,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
 from .network import conductors_between
-from .nodes import node_name, node_table
+from .nodes import node_entity, node_name, node_table, node_values
 from .output import LINE_WIDTH, fortran_number, number_format
 from .storage import Ref
 
@@ -84,14 +84,6 @@ def _banner(context: CallContext) -> str:
     return "+" + str(getattr(context.model, "name", "") or "").ljust(LINE_WIDTH)
 
 
-def _value(model: ModelView, entity: str, number: int) -> Ref:
-    found = model.lookup(f"{entity}{number}")
-    if not isinstance(found, Ref):
-        msg = f"{entity!r} is not a nodal entity of node {number}"
-        raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
-    return found
-
-
 def _is_user(model: ModelView, entity: str) -> bool:
     user_entity = getattr(model, "user_entity", None)
     return user_entity is not None and user_entity(entity) is not None
@@ -103,20 +95,20 @@ def _is_user(model: ModelView, entity: str) -> bool:
 def _columns(model: ModelView, entity: str, numbers: Sequence[int]) -> tuple[str, list[str]]:
     """The header field and the cells of one entity's column."""
     if entity == "L":
-        cells = [f"    {str(_value(model, 'L', n).get())[:24]:<24}" for n in numbers]
+        cells = [f"    {str(node_entity(model, 'L', n).get())[:24]:<24}" for n in numbers]
         return "   LABEL" + " " * 20, cells
-    refs = [_value(model, entity, n) for n in numbers]
-    ftype = refs[0].ftype if refs else FType.DOUBLE
+    ftype = node_entity(model, entity, numbers[0]).ftype if numbers else FType.DOUBLE
     if _is_user(model, entity):
         header = entity.rjust(13) if len(entity) <= 13 else "   " + entity
         header += " "
     else:
         header = " " * 10 + entity.ljust(4)
     if ftype is FType.CHARACTER:
+        refs = [node_entity(model, entity, n) for n in numbers]
         return header + " " * 14, [f"    {str(r.get())[:24]:<24}" for r in refs]
-    if ftype is FType.INTEGER:
-        return header, ["    " + fortran_number(float(r.get()), "I", 10) for r in refs]
-    return header, ["    " + fortran_number(float(r.get()), "F", 10, 2) for r in refs]
+    kind, decimals = ("I", 0) if ftype is FType.INTEGER else ("F", 2)
+    values = node_values(model, entity, numbers)
+    return header, ["    " + fortran_number(value, kind, 10, decimals) for value in values]
 
 
 def _refuse_table_formats(model: ModelView) -> None:
@@ -155,7 +147,7 @@ def _prndtb(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     numbers = group_nodes(table, zlabel)
     printed, order = _entities(model, zents)
     if order is not None:
-        values = {n: float(_value(model, order[0], n).get()) for n in numbers}
+        values = dict(zip(numbers, node_values(model, order[0], numbers), strict=True))
         numbers = sorted(numbers, key=values.__getitem__, reverse=order[1])
     if len(printed) > MOST_ENTITIES:
         context.note("OPS_REPORT_CUT", f"only the first {MOST_ENTITIES} of {printed} are printed")
@@ -218,7 +210,7 @@ def _prtnsm(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
             once = ~np.isin(there, numbers) | (here < there)
             total = math.fsum(g[once].tolist())
         else:
-            total = sum(float(_value(model, key, n).get()) for n in numbers)
+            total = sum(node_values(model, key, numbers))
         lines += [
             "",
             f"     SUM OF ENTITY {key:<4}=  " + fortran_number(total, kind, width, decimals),
@@ -252,20 +244,18 @@ def _prqnod(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     parallel = {(k, a, b) for k, a, b in getattr(model, "parallel", ())}
     lines = ["", f" HEAT FLUX IN CONDUCTORS ATTACHED TO NODES OF ZLABEL = '{_quoted(zlabel)}'"]
     lines += ["", "", "", "", _banner(context)]
-
-    def t(number: int) -> float:
-        return float(_value(model, "T", number).get())
-
+    everyone = table.node_numbers()
+    t = dict(zip(everyone, node_values(model, "T", everyone), strict=True))
     for kind_name, title in (("GL", "LINEAR    HEAT FLUX"), ("GR", "RADIATIVE HEAT FLUX")):
-        attached = conductors_between(model, kind_name, numbers, table.node_numbers())
+        attached = conductors_between(model, kind_name, numbers, everyone)
         items: list[tuple[str, float]] = []
         for here, there, g in sorted(zip(*(a.tolist() for a in attached), strict=True)):
             if (kind_name, min(here, there), max(here, there)) in parallel:
                 context.note("OPS_PARALLEL_SUMMED", "parallel conductors are printed as their sum")
             if kind_name == "GL":
-                flow = g * (t(there) - t(here))
+                flow = g * (t[there] - t[here])
             else:
-                flow = g * sigma * ((t(there) + tabs) ** 4 - (t(here) + tabs) ** 4)
+                flow = g * sigma * ((t[there] + tabs) ** 4 - (t[here] + tabs) ** 4)
             items.append((f"({node_name(table, here)},{node_name(table, there)})", flow))
         if items:
             lines += ["", " " + title, *_flux_lines(items, (kind, width, decimals))]
