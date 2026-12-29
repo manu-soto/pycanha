@@ -674,8 +674,8 @@ class SceneMapProvider:
 
     def __post_init__(self) -> None:
         faces = np.array(self.face_nodes, dtype=np.int64).reshape(-1)
-        # the engine's node accumulator takes 32-bit node numbers, -1 for no node
-        faces = np.where(faces < 0, -1, faces).astype(np.int32)
+        # -1 for no node; all 64 bits, which the key of a submodel's node needs
+        faces = np.where(faces < 0, -1, faces)
         faces.setflags(write=False)
         object.__setattr__(self, "face_nodes", faces)
         if not 1 <= self.resolution <= _OCTAHEDRAL_MAX_RESOLUTION or self.samples < 1:
