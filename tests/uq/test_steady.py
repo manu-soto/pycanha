@@ -312,6 +312,37 @@ def test_the_state_of_every_submodel_is_put_back() -> None:
     assert submodels.temperatures(model) == before
 
 
+def controller(sensors: list[int], loads: list[int]) -> pm.PidHeater:
+    heater = pm.PidHeater()
+    heater.nodes.sensors, heater.nodes.loads = sensors, loads
+    heater.set_point = 320.0
+    heater.proportional_gain = heater.integral_gain = 0.2
+    return heater
+
+
+def test_controllers_that_depend_on_each_other_use_finite_differences() -> None:
+    # Three controllers and two temperatures: one of the three equations
+    # follows from the others, and the core refuses the system.
+    model = chain()
+    for number, neighbour in ((3, 1), (4, 2)):
+        heated = pm.Node(number)
+        heated.T = 300.0
+        model.tmm.add_node(heated)
+        model.tmm.add_conductive_coupling(neighbour, number, 1.0)
+        model.tmm.add_conductive_coupling(number, 9, 1.0)
+    heaters = model.tmm.heaters
+    heaters.define("three", controller([3], [3]))
+    heaters.define("four", controller([4], [4]))
+    heaters.define("both", controller([3, 4], [3]))
+    settings = pc.solvers.Settings(threads=1, tolerance=1e-10, max_iterations=5000)
+    study = uq.SteadyStudy(model, ten_percent("qa", "qb"), settings=settings)
+    first, direct = study.sensitivity(), study.sensitivity("direct")
+    assert set(first.derivative_sources.values()) == {"finite-difference"}
+    np.testing.assert_allclose(first.plus, direct.plus, atol=1e-6)
+    with pytest.raises(RuntimeError, match="holds a temperature"):
+        study.sensitivity(derivatives="core")
+
+
 def test_the_first_order_follows_a_proportional_heater() -> None:
     model = chain()
     # The heater warms node 1 through a node whose load no formula gives.

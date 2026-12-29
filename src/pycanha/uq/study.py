@@ -614,6 +614,12 @@ class SteadyStudy(_Study):
                 solver.jacobian()
             except ValueError:
                 return False
+            except RuntimeError:
+                # The model's own derivatives have no solution there: heaters
+                # that hold temperatures that depend on each other, say.
+                if derivatives == "core":
+                    raise
+                return False
             return True
 
         accepted = self._accepted(names, probe)
