@@ -8,11 +8,13 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
+import pycanha_core as pcc
 import pytest
 from scipy.sparse import csr_matrix
 
 import pycanha as pc
 from pycanha import orbit as orb
+from pycanha.tmm import keys
 
 from .test_planet_maps import RADIUS, SIGMA, T_PLANET, R, albedo, quadrature, timeline, uniform_ir
 
@@ -199,6 +201,58 @@ def test_maps_from_node_tallies_and_checks() -> None:
         orb.DirectionMaps.from_tallies()
 
 
+def test_scene_provider_keeps_the_nodes_of_submodels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A submodel's node keeps its loads: its key does not fit in 32 bits.
+
+    Cut to 32 bits a key is the node's number, so the loads of ``panel:12`` went to node 12 of
+    no submodel. The engine's accumulator is stood in for by the exact tally of two plates,
+    summed by the numbers it is given.
+    """
+    tm = pc.ThermalModel("craft")
+    tmm = tm.tmm
+    tmm.add_submodel("panel")
+    panel = tmm.submodel_id("panel")
+    tmm.add_node(12)
+    tmm.add_node(12, submodel=panel)
+    faces = np.array([12, keys.key(12, panel)], dtype=np.int64)
+    grid = orb.DirectionGrid.octahedral(16, samples=2)
+    areas = (1.0, 3.0)
+    exact = orb.AnalyticMapProvider(
+        grid=grid,
+        elements=[orb.Plate(node=k, normal=(0.0, 0.0, 1.0), area=a) for k, a in enumerate(areas)],
+    ).direction_maps()
+
+    class Accumulator:
+        def __init__(self, *args: object, **_: object) -> None:
+            self.nodes = np.asarray(args[2])
+
+        def result(self) -> SimpleNamespace:
+            rows, row = np.unique(self.nodes, return_inverse=True)
+            total = csr_matrix((np.ones(2), (row, np.arange(2))), shape=(rows.size, 2))
+            escape = csr_matrix(total @ exact.band("infrared"))
+            return SimpleNamespace(nodes=rows, escape=escape, band=SimpleNamespace(name="IR"))
+
+    monkeypatch.setattr(pc.radiative, "NodeExchangeAccumulator", Accumulator, raising=False)
+    monkeypatch.setattr(
+        pc.radiative, "EscapeTallyConfig", lambda resolution: resolution, raising=False
+    )
+    maps = orb.SceneMapProvider(
+        scene=cast("RadiativeScene", SimpleNamespace(accumulate_exchange=lambda *_: None)),
+        settings=pc.radiative.TraceSettings(rays_per_face=100),
+        face_nodes=faces,
+        resolution=16,
+    ).direction_maps(("infrared",))
+    np.testing.assert_array_equal(maps.nodes, faces)
+
+    loads = orb.planet_loads(timeline([0.0, 180.0, 360.0]), maps)
+    orb.OrbitalLoads(infrared=loads.infrared).write(tm)
+    tmm.formulas.apply_formulas()
+    got = keys.get_values(tm, pcc.tmm.NodeAttribute.QE, faces)
+    one = SIGMA * T_PLANET**4 * (R / RADIUS) ** 2
+    # The coarse map is 1.4 % off the exact view of the planet; the nodes are what is tested.
+    np.testing.assert_allclose(got, [areas[0] * one, areas[1] * one], rtol=2e-2)
+
+
 def test_scene_provider_checks() -> None:
     scene = cast("RadiativeScene", None)
     settings = pc.radiative.TraceSettings(rays_per_face=100)
@@ -214,7 +268,7 @@ def test_scene_provider_checks() -> None:
         scene=scene, settings=settings, face_nodes=np.array([4, -7, 5], dtype=np.int64)
     )
     np.testing.assert_array_equal(provider.face_nodes, [4, -1, 5])
-    assert provider.face_nodes.dtype == np.int32
+    assert provider.face_nodes.dtype == np.int64
     with pytest.raises(ValueError, match="band is one of"):
         provider.direction_maps(bands=("visible",))
     if not hasattr(pc.radiative, "EscapeTallyConfig"):
