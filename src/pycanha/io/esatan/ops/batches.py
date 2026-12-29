@@ -92,11 +92,11 @@ class Batch:
         self.stop = stop
         """The index of the statement after them."""
         self.stale = False
-        """Whether a name was found to be something else than when the batch was made."""
+        """Whether a name was found to be something other than when the batch was made."""
         self._view, self._version = view, view.names_version()
         self._nodes = simple[0].target.nodes
         self._names = frozenset(name.upper() for one in simple for name in one.names)
-        # The arrays of the names in the calls; what is of none, as the routine's name, stays so.
+        # The array of each name in the calls: none for the routine's, and that may not change.
         used = {name for one in simple for name in one.names[1:]}
         used |= {view.array_name(name) for name in used}  # In another case, it may be.
         self._arrays = {name: view.arrays.get(name) for name in used}

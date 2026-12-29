@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from pycanha.io.esatan.ops.ftypes import Value
 
 NODES = range(1, 13)
+BOUNDARY = 12
 ORBIT = [0.0, 700.0, 1900.0, 3100.0, 4300.0, 6000.0]
 #: One table for each node, its last value the first.
 TABLES = {n: [1.7 * n, 0.3 / n, 11.1, -0.0, n / 7.0, 1.7 * n] for n in NODES}
@@ -60,7 +61,10 @@ class Ran(NamedTuple):
 def _view(control: dict[str, Value], period: float) -> ThermalModelView:
     tm = ThermalModel("batches")
     for number in NODES:
-        tm.tmm.add_node(pcc.tmm.Node(number))
+        node = pcc.tmm.Node(number)
+        if number == BOUNDARY:
+            node.type = pcc.tmm.NodeType.BOUNDARY
+        tm.tmm.add_node(node)
     panel = tm.tmm.add_submodel("panel")
     tm.tmm.add_node(pcc.tmm.Node(1), submodel=panel)
     tm.tmm.parameters.add_parameter("PERIOD", period)
@@ -408,6 +412,84 @@ def test_an_argument_that_is_refused_until_it_may_be_converted() -> None:
     ran = _same(_cyclic(), before=convert, period=6000)
     assert ran.together == len(TIMES) - 4
     assert len(ran.said) == 2 * len(NODES)  # First that each is skipped, then that it converts.
+
+
+@pytest.mark.parametrize(
+    "last", ["QA1 = 2.0D0", "QA1 = INTCYC(TIMEM, ORBTIM, AL7, 2, PERIOD, 0.0D0)"]
+)
+def test_the_last_value_given_to_a_load_stays(last: str) -> None:
+    ran = _same(["QA1 = 3.0D0", *_cyclic(), last])
+    assert ran.together == len(TIMES) - 1
+    if last == "QA1 = 2.0D0":
+        assert {loads[len(NODES)] for loads in ran.loads} == {(2.0).hex()}
+
+
+def test_a_load_read_between_its_two_values() -> None:
+    """QA1 is taken at 1 s and QA2 at 900 s, whatever batch gives the second value of QI2."""
+    at = "INTCYC(QI2, ORBTIM, AL{0}, 1, PERIOD, 0.0D0)"
+    lines = ["QI2 = 1.0D0", "QA1 = " + at.format(1), "QI2 = 900.0D0", *LITERALS]
+    ran = _same([*lines, "QA2 = " + at.format(2)])
+    assert ran.together == len(TIMES) - 1
+    assert len({tuple(loads) for loads in ran.loads}) == 1
+
+
+def test_nodes_of_the_same_number_in_two_models() -> None:
+    of_panel = "QI:panel:1 = INTCYC(TIMEM, ORBTIM, AL5, 1, PERIOD, 0.0D0)"
+    ran = _same(["QI1 = 4.0D0", of_panel, *LITERALS[:6], "QI1 = 6.0D0"])
+    assert ran.together == len(TIMES) - 1
+    assert {loads[3 * len(NODES)] for loads in ran.loads} == {(6.0).hex()}
+
+
+def test_names_in_lower_case() -> None:
+    lines = [line.lower() for line in (*_cyclic(), *_cyclic(2, "QE", "INTERP"))]
+    assert _same(lines, before=_inside).together == len(TIMES) - 1
+
+
+def _inside(_: Interpreter, view: ThermalModelView, i: int) -> None:
+    """A time of the tables at every run."""
+    view.control["TIMEM"] = 600.0 * i
+
+
+def test_an_order_the_tables_are_short_for() -> None:
+    """INTERP lowers it, and says so for each statement."""
+    ran = _same(_cyclic(9, routine="INTERP"), before=_inside)
+    assert ran.together == 0
+    assert ran.said
+
+
+def test_a_call_with_too_many_arguments() -> None:
+    lines = _cyclic(routine="INTERP")
+    lines[10] = lines[10].replace(")", ", 0.0D0)")
+    ran = _same(lines, before=_inside)
+    assert all("line 11: " in error for error in ran.errors)
+
+
+def test_a_period_below_zero() -> None:
+    ran = _same(_cyclic(), period=-1.0)
+    assert ran.together == 0
+    assert all("line 1: " in error for error in ran.errors)
+
+
+def test_abscissae_out_of_order() -> None:
+    def swap(_: Interpreter, view: ThermalModelView, i: int) -> None:
+        if i == 3:
+            view.arrays["ORBTIM"].store(2, 200.0)
+
+    ran = _same(_cyclic(), before=swap)
+    assert ran.together == 2
+    assert [bool(error) for error in ran.errors] == [i > 2 for i in range(len(TIMES))]
+
+
+def test_the_statements_of_a_loop() -> None:
+    ran = _same(["DO 10 I = 1, 3", *_cyclic(), "10|CONTINUE"])
+    assert ran.together == 3 * len(TIMES) - 1
+
+
+def test_the_statements_of_a_condition_and_after_a_return() -> None:
+    late = sum(time > 1000.0 for time in TIMES)
+    lines = ["IF (TIMEM .GT. 1.0D3) THEN", *_cyclic(), "END IF", *_cyclic(2, "QE")]
+    ran = _same([*lines, "IF (TIMEM .GT. 1.0D3) RETURN", *_cyclic(3, "QS")])
+    assert ran.together == (late - 1) + (len(TIMES) - 1) + (len(TIMES) - late - 1)
 
 
 def test_what_is_kept_of_an_object_is_of_no_other() -> None:

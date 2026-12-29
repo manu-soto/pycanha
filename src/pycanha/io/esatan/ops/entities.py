@@ -477,7 +477,7 @@ class ThermalModelView:
         self._constant_names: dict[str, str] = {}
         self._names: dict[str, NodeEntity | None] = {}
         self._names_of: tuple[int | float, ...] | None = None
-        self._given_names = 0  # The times that follow() or refresh() changed what names are.
+        self._given_names = 0  # How often follow() or refresh() changed what names are.
         self.refresh()
 
     def follow(
