@@ -38,6 +38,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pycanha_core as pcc
 
+from pycanha.tmm import keys as node_keys
+
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType
 from .groups import group_nodes
@@ -54,8 +56,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFINITIONS",
+    "NODE_LISTS",
     "ROUTINES",
     "TABLE_PREFIX",
+    "nodes_of",
     "power_follows_temperature",
     "read_arrays_again",
 ]
@@ -63,6 +67,8 @@ __all__ = [
 TABLE_PREFIX = "HEATER_TABLE_"
 #: The routines that define a heater.
 DEFINITIONS = frozenset({"HEATER_DEFINE", "HEATER_QR_DEFINE"})
+#: Their arguments that select nodes: those measured and those heated.
+NODE_LISTS = (1, 5)
 
 _MEASURE = {1: "AVERAGE", 2: "MINIMUM", 3: "MAXIMUM"}
 _TRANSIENT = {1: "ON_OFF", 2: "PROPORTIONAL"}
@@ -114,8 +120,20 @@ def _flag(context: CallContext, what: str, value: int, choices: dict[int, Any]) 
     return choices[value]
 
 
-def _nodes(context: CallContext, view: Any, zlabel: str, what: str) -> list[int]:
+def nodes_of(view: Any, routine: str, zlabel: str) -> list[int]:
+    """The nodes a heater's list selects, all of them of the main model."""
     nodes = group_nodes(view, zlabel)
+    if any(node_keys.submodel(node) != node_keys.ROOT for node in nodes):
+        raise OpsUnsupportedError(
+            "heater on the nodes of a submodel",
+            f"{routine}: the list {zlabel!r} selects nodes of a submodel; pycanha's heaters "
+            "measure and heat those of the main model",
+        )
+    return nodes
+
+
+def _nodes(context: CallContext, view: Any, zlabel: str, what: str) -> list[int]:
+    nodes = nodes_of(view, context.name, zlabel)
     if not nodes:
         msg = f"{context.name}: the {what} list {zlabel!r} selects no node"
         raise OpsRuntimeError(msg, code="OPS_HEATER")

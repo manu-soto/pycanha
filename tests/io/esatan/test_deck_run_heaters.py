@@ -317,6 +317,20 @@ def test_a_heater_takes_another_load_array_with_the_step(
     assert caught.value.construct.startswith("heater defined with another load array")
 
 
+def test_a_load_array_may_be_named_again_at_the_end_of_a_solution(tmp_path: Path) -> None:
+    arrays = (
+        "PWR(2, 2) = 0.0, 10.0, 10000.0, 10.0;\nPWS(2, 3) = 0.0, 20.0, 9.0, 20.0, 10.0, 20.0;\n"
+    )
+    result = _run(
+        tmp_path,
+        arrays=arrays,
+        initial=(_heater(load="PWR", depends=1),),
+        execution=(*TRANSIENT, "CALL SOLVFM"),
+        variables2=("IF (TIMEN .GT. 290.0D0) THEN", _heater(load="PWS", depends=1), "ENDIF"),
+    )
+    assert _deg_c(result, "steady")[-1, 0] == pytest.approx(20.0 / GL)
+
+
 #: A heater of 10 W whose sensor stays between its two temperatures.
 BETWEEN = ("0.0D0", "100.0D0")
 

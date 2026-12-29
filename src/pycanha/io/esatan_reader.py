@@ -2571,14 +2571,38 @@ class ESATANReader:
         """The submodel that defines a conductor, where its nodes are not both of it.
 
         ``("GL", "panel:1", "panel:2")`` -> ``""`` for one that the main model
-        defines between two nodes of a submodel.
+        defines between two nodes of a submodel.  Of parallel conductors that
+        several models define, the model of the one given by an expression.
         """
+        found: dict[tuple[int | str, ...], str] = self._by_placed_pair("conductor_models")
+        for pair, models in self._expression_models().items():
+            found[pair] = models[-1]
+        return found
+
+    @property
+    def shared_conductors(self) -> set[tuple[int | str, ...]]:
+        """The pairs of nodes with conductors that several models give by an expression."""
+        return {pair for pair, models in self._expression_models().items() if len(models) > 1}
+
+    def _expression_models(self) -> dict[tuple[int | str, ...], list[str]]:
+        """The models that give by an expression one of the conductors that several define."""
+        found: dict[tuple[int | str, ...], list[str]] = {}
+        parts: Any = self._conductor_parts
+        for pair, models in self._by_placed_pair("shared_conductors").items():
+            given = zip(models, parts.get(pair, ()), strict=False)
+            by_expression = dict.fromkeys(model for model, value in given if value is None)
+            if by_expression:
+                found[pair] = list(by_expression)
+        return found
+
+    def _by_placed_pair(self, name: str) -> dict[tuple[int | str, ...], Any]:
+        """What the text of the submodels says of some conductors, by their nodes in the model."""
         if self._joined is None:
             return {}
         labels = self._joined.flat_labels
         return {
-            (kind, _placed(n1, labels), _placed(n2, labels)): model
-            for (kind, n1, n2), model in self._joined.conductor_models.items()
+            (kind, _placed(n1, labels), _placed(n2, labels)): value
+            for (kind, n1, n2), value in getattr(self._joined, name).items()
             if not any(
                 end in self._inactive_nodes
                 for end in (n1, n2, _placed(n1, labels), _placed(n2, labels))

@@ -156,6 +156,10 @@ its ``GENMOR``, in an ``IF`` for example, the entity keeps its value. So
   them, read the value of the evaluation before, be it of an earlier solution;
 * the blocks of a submodel, with its expressions, run before those of the model
   that holds it, which has the last word;
+* of parallel conductors that two models define between the same nodes, each is
+  evaluated with its model. pycanha holds their sum: if two of them are
+  expressions, and ``$VARIABLES1`` changes what they read or says ``GENMOR``, the
+  file is refused;
 * a heater cannot give its power to a node whose ``QI`` (``QR``) is an
   expression, for the power would be lost. It is refused.
 
@@ -186,7 +190,8 @@ work as in ESATAN-TMS, which has some rules that are easy to miss:
 * the duty cycle is the time on over the length of all the time steps, also when
   ``TIMEO`` is set back between two solutions.
 
-``$VARIABLES1`` can define a heater, or define it again, but only in the first
+A heater measures and heats nodes of the main model only; one on the nodes of a
+submodel is refused. ``$VARIABLES1`` can define a heater, or define it again, but only in the first
 call of a time step (``LOOPCT = 0``) if its load array is new to it. Within the
 iterations of a step or of ``SOLVFM`` the run stops there with an error.
 

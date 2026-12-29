@@ -27,6 +27,7 @@ from .entities import Conductor, NodeEntity
 from .errors import OpsError, OpsRuntimeError, OpsUnsupportedError
 from .fortran_intrinsics import INTRINSICS
 from .ftypes import FType, implicit_type
+from .heaters import DEFINITIONS, NODE_LISTS, nodes_of
 from .interpreter import (
     refuse_known_name,
     refused_in_submodel,
@@ -502,6 +503,9 @@ class _Preflight:
                     yield whole_model_array(dummy, array)
             if param is Param.CNAME:
                 yield from _some(_error_of(partial(submodel_designator, arg, where, self.view)))
+            elif key in DEFINITIONS and i in NODE_LISTS and isinstance(arg, ir.CharConst):
+                nodes = partial(nodes_of, self.view, routine.name, arg.value)
+                yield from _some(_error_of(nodes))
             elif given is not None and isinstance(param, FType):
                 bind = partial(self.interpreter.bind_argument, given, param, where, line)
                 yield from _some(_error_of(bind))

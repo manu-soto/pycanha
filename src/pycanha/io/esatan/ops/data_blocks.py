@@ -125,6 +125,15 @@ class DataBlockFormulas:
         names = {_core_name(submodel) for submodel in submodels}
         self._keep.update(place for place in self._formulas if self._model(place) in names)
 
+    def reads(self, place: Place, names: Iterable[str]) -> bool:
+        """Whether the expression of ``place`` reads one of ``names``, itself or through another."""
+        return any(
+            place in found
+            for name in names
+            if ("", name) in self._readers
+            for found in self._followers_of(("", name)).values()
+        )
+
     def _note(self, place: Place) -> None:
         """A block gave ``place`` a value, or the node of ``("STATUS", key)`` a status."""
         if place[0] == "STATUS":
@@ -174,17 +183,30 @@ class DataBlockFormulas:
         finally:
             formulas.active = active
 
-    def start(self) -> None:
-        """Before a solution: the first finds a value in every entity not assigned yet."""
+    def start(self) -> frozenset[int]:
+        """Before a solution: the first finds a value in every entity not assigned yet.
+
+        Gives the nodes whose temperature has none in ESATAN until the first
+        statements have run.
+        """
         self.follow_statuses()
         if self._started:
-            return
+            return frozenset()
         self._started = True
+        without = self._waiting - self._settled
+        without |= {
+            int(place[1])
+            for place in (*self._formulas, *self._fixed)
+            if place[0] == "T"
+            and place not in self._assigned
+            and self._model(place) not in self._ran
+        }
         given = [p for p in self._formulas if p in self._assigned or self._model(p) in self._ran]
         values = {place: self._value(place) for place in given}
         self._evaluate()
         self._give(values)
         self._set_initial()
+        return frozenset(without)
 
     def begin(self) -> None:
         """Before a round of ``$VARIABLES1``: what the one before left is there to read."""
@@ -246,6 +268,11 @@ class DataBlockFormulas:
                 self._compute()
             elif self._formulas:
                 formulas.apply_formulas()
+        except pcc.solvers.ModelChangedError:
+            # A block has changed the network, and the solver that has yet to
+            # be started again does not let the formulas follow it all at once.
+            for formula in self._formulas.values():
+                formula.entity.set_value(formula.get_value())
         finally:
             if not active:
                 formulas.active = False

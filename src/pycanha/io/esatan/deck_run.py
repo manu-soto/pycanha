@@ -269,6 +269,7 @@ def run(
     define(operations.interpreter, program.routines)
     found = _reading_problems(reader) + program.problems(operations.interpreter, view)
     found += program.stale_data(reader)
+    found += program.conductors_of_two_models(reader, view, operations.formulas)
     problems = [p for p in found if p.allow is None or p.allow.upper() not in allowed]
     if problems:
         raise DeckNotSupportedError(deck, problems)
@@ -369,6 +370,31 @@ class _Program:
                 )
                 error = OpsUnsupportedError("changed data of a formula", message)
                 found.append(self._problem(error.at(stmt.line, body.source), None))
+        return found
+
+    def conductors_of_two_models(
+        self, reader: ESATANReader, view: ThermalModelView, formulas: DataBlockFormulas
+    ) -> list[DeckProblem]:
+        """The conductors that two models give by an expression, to be evaluated one by one.
+
+        ESATAN evaluates the expression of each part with the statements of its
+        model.  pycanha holds the sum, evaluated once: the same, unless
+        something changes between the two.
+        """
+        blocks = list(self.blocks.get("$VARIABLES1", ()))
+        placed = any(isinstance(stmt, ir.Genmor) for one in blocks for stmt in one.statements())
+        reached = reached_routines(blocks, self.routines)
+        changed = {name for _, _, name in changed_names(blocks, reached, _library())}
+        found = []
+        for kind, *ends in sorted(reader.shared_conductors, key=str):
+            place = (kind, *sorted(view.key_of(end) for end in ends))
+            if placed or formulas.reads(place, changed):
+                message = (
+                    f"{kind}({', '.join(map(str, ends))}) is given by an expression in two models, "
+                    "and $VARIABLES1 changes what it reads or says GENMOR: pycanha holds one "
+                    "conductor and evaluates it once, ESATAN each part with its model"
+                )
+                found.append(DeckProblem(message, None, "data blocks", ""))
         return found
 
     def problems(self, interpreter: Interpreter, view: ThermalModelView) -> list[DeckProblem]:

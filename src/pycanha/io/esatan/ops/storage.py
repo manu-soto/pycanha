@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 __all__ = ["ArrayElement", "CName", "Constant", "FArray", "Ref", "Substring", "Variable"]
 
 
+#: A character of a text that no statement has given yet.
+_NOT_GIVEN = "\0"
+
+
 class Ref:
     """A readable and, unless read-only, assignable place of a known type."""
 
@@ -40,6 +44,10 @@ class Ref:
         """The current value."""
         raise NotImplementedError
 
+    def held(self) -> Value | None:
+        """The value, ``None`` before any; a text may lack some of its characters."""
+        return self.get()
+
     def set(self, value: Value) -> None:
         """Assign ``value``, converted to this place's type."""
         self._store(convert(value, self.ftype, self.length))
@@ -48,6 +56,17 @@ class Ref:
         del value
         msg = f"{self.describe()} cannot be assigned"
         raise OpsRuntimeError(msg, code="OPS_READ_ONLY")
+
+
+def _given(value: Value | None, place: Ref) -> Value:
+    """``value``, which ``place`` holds, if a statement has given it, and all of it."""
+    if value is None:
+        msg = f"{place.describe()} is used before it is given a value"
+        raise OpsRuntimeError(msg, code="OPS_UNDEFINED")
+    if isinstance(value, str) and _NOT_GIVEN in value:
+        msg = f"{place.describe()} is used before all its characters are given"
+        raise OpsRuntimeError(msg, code="OPS_UNDEFINED")
+    return value
 
 
 class Variable(Ref):
@@ -63,9 +82,9 @@ class Variable(Ref):
         return f"variable {self.name}"
 
     def get(self) -> Value:
-        if self.value is None:
-            msg = f"{self.describe()} is used before it is given a value"
-            raise OpsRuntimeError(msg, code="OPS_UNDEFINED")
+        return _given(self.value, self)
+
+    def held(self) -> Value | None:
         return self.value
 
     def _store(self, value: Value) -> None:
@@ -241,11 +260,10 @@ class ArrayElement(Ref):
         return f"{self.name}({', '.join(map(str, self.indices))})"
 
     def get(self) -> Value:
-        value = self.array.values[self.offset]
-        if value is None:
-            msg = f"{self.describe()} is used before it is given a value"
-            raise OpsRuntimeError(msg, code="OPS_UNDEFINED")
-        return value
+        return _given(self.array.values[self.offset], self)
+
+    def held(self) -> Value | None:
+        return self.array.values[self.offset]
 
     def _store(self, value: Value) -> None:
         self.array.store(self.offset, value)
@@ -272,13 +290,13 @@ class Substring(Ref):
         return f"{self.base.describe()}({self.lower}:{self.upper})"
 
     def get(self) -> Value:
-        return str(self.base.get())[self.lower - 1 : self.upper]
+        return _given(self.held(), self)
+
+    def held(self) -> Value | None:
+        text = self.base.held()
+        return None if text is None else str(text)[self.lower - 1 : self.upper]
 
     def _store(self, value: Value) -> None:
-        try:
-            text = str(self.base.get())
-        except OpsRuntimeError as error:
-            if error.code != "OPS_UNDEFINED":
-                raise
-            text = " " * (self.base.length or self.upper)  # A text filled part by part.
+        text = self.base.held()
+        text = _NOT_GIVEN * (self.base.length or self.upper) if text is None else str(text)
         self.base.set(text[: self.lower - 1] + str(value) + text[self.upper :])

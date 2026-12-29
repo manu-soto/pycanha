@@ -338,7 +338,7 @@ class OpsRun:
         self._set("SOLVER", "SSTH")
         self._set("MODULE", "SOLVFM")
         self._set("LOOPCT", 0)
-        self.formulas.start()
+        self._heaters.unmeasured = self.formulas.start()
         self._heaters_now(steady=True, start=True)
         self._block("$VARIABLES1")
         callbacks = self.model.callbacks
@@ -386,6 +386,8 @@ class OpsRun:
         itself: before a solution (``start``) and after a steady one, at
         ``TIMEM``.
         """
+        if start:
+            self._heaters.waiting = False
         read_arrays_again(self.view, solving=True)
         if not len(self._heaters):
             return
@@ -457,7 +459,7 @@ class OpsRun:
         self._set("TIMEO", start)
         self._set("TIMEN", first_end)
         self._set("TIMEM", start)
-        self.formulas.start()
+        self._heaters.unmeasured = self.formulas.start()
         self._heaters_now(steady=False, start=True)
         self._block("$VARIABLES1")
         self._set("TIMEN", start)

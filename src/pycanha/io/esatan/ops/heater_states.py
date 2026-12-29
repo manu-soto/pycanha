@@ -73,6 +73,9 @@ class HeaterStates:
         self.locked = False
         #: A heater waits for that solver to end, for its table.
         self.waiting = False
+        #: The nodes without a temperature until the first ``$VARIABLES1`` has run:
+        #: an on/off heater that measures one keeps its initial state.
+        self.unmeasured: frozenset[int] = frozenset()
 
     def __len__(self) -> int:
         return 0 if self._heaters is None else len(self._heaters)
@@ -134,12 +137,13 @@ class HeaterStates:
         active = self._heaters.active
         self._heaters.active = True
         try:
-            if not self._steady:
-                self._set_switches()
+            kept = [] if self._steady else self._set_switches()
             self._heaters.update(self._tmm)
+            self._limit(kept)
         finally:
             self._heaters.active = active
         self._defined.clear()
+        self.unmeasured = frozenset()
 
     def after_steady(self) -> None:
         """A steady state leaves every heater on for the evaluations after it."""
@@ -161,9 +165,14 @@ class HeaterStates:
     def _of(self, name: str) -> _Totals:
         return self._totals.setdefault(name, _Totals())
 
-    def _set_switches(self) -> None:
-        """Have each heater of ``_switches`` in its state: it evaluates it at a time of its own."""
-        found = []
+    def _set_switches(self) -> list[tuple[str, Any, tuple[float, float]]]:
+        """Have each heater of ``_switches`` in its state: it evaluates it at a time of its own.
+
+        Gives those that are to stay in it whatever they measure, with their
+        own temperatures.
+        """
+        found: list[tuple[str, Any, tuple[float, float]]] = []
+        kept: list[tuple[str, Any, tuple[float, float]]] = []
         modes = pcc.tmm.TransientMode
         for name, on in self._switches.items():
             heater = self._heaters.thermostat(name)
@@ -172,11 +181,16 @@ class HeaterStates:
             limits = heater.on_temperature, heater.off_temperature
             heater.on_temperature = heater.off_temperature = _FAR if on else -_FAR
             self._heaters.define(name, heater)
-            found.append((name, heater, limits))
+            stays = not self.unmeasured.isdisjoint(heater.nodes.sensors)
+            (kept if stays else found).append((name, heater, limits))
         self._switches.clear()
-        if not found:
-            return
-        self._heaters.update(self._tmm)
-        for name, heater, limits in found:
+        if found:
+            self._heaters.update(self._tmm)
+            self._limit(found)
+        return kept
+
+    def _limit(self, heaters: list[tuple[str, Any, tuple[float, float]]]) -> None:
+        """Give each heater its two temperatures."""
+        for name, heater, limits in heaters:
             heater.on_temperature, heater.off_temperature = limits
             self._heaters.define(name, heater)

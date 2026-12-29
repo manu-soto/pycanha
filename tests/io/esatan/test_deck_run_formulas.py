@@ -156,6 +156,39 @@ def test_a_solution_starts_with_what_the_one_before_left(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("iteration", ["direct", "esatan"])
+def test_a_status_changed_in_variables1_restarts_the_step(tmp_path: Path, iteration: str) -> None:
+    """The node stays where it was, and the other goes on as if nothing had changed."""
+    given: dict[str, Any] = {
+        "link": "0.3 + 0.01 * T1",
+        "execution": TRANSIENT,
+        "variables2": ("QLD = QLD + 1.0D0",),
+        "iteration": iteration,
+    }
+    switch = "IF (TIMEN .GT. 100.0D0 .AND. LOOPCT .EQ. 0) CALL STATST('N2', 'B')"
+    plain = _deg_c(_run(tmp_path, variables1=("CONTINUE",), **given), "transient")
+    found = _deg_c(_run(tmp_path, variables1=(switch,), **given), "transient")
+    assert found[:, 0] == pytest.approx(plain[:, 0], abs=1e-9)
+    assert found[:, 1] == pytest.approx([20.0, *[plain[1, 1]] * 3], abs=1e-9)
+
+
+#: On below 7 deg C, and off when it is defined.
+ON_THE_SINK = (
+    "CALL HEATER_DEFINE('H1', 'SINK', 7.0D0, 8.0D0, 1, 'TWO', 0, 0, 10.0D0, 0, "
+    "1.0D0, 1.0D0, 1, 0, 1, 1.0D0, 1.0D0, 0.0D0)"
+)
+
+
+@pytest.mark.parametrize(("sink", "first"), [("5.0", 10.0), ("QLD", 0.0), ("NK * 1.0", 0.0)])
+def test_a_heater_has_its_initial_state_until_there_is_something_to_measure(
+    tmp_path: Path, sink: str, first: float
+) -> None:
+    """A temperature by an expression has no value in the first $VARIABLES1."""
+    result = _run(tmp_path, sink=sink, initial=(ON_THE_SINK,), execution=TRANSIENT)
+    loads = np.asarray(result.solutions["transient"].QI.values)[:, 1]
+    assert loads == pytest.approx([first, 10.0, 10.0, 10.0])
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
 def test_a_heater_measures_what_the_statements_of_the_block_would(
     tmp_path: Path, iteration: str
 ) -> None:
@@ -511,6 +544,32 @@ def test_the_initial_temperature_of_a_submodel_uses_its_own_constants(tmp_path: 
     assert 22.0 in start.round(9).tolist()
 
 
+def test_conductors_of_two_models_between_the_same_nodes(tmp_path: Path) -> None:
+    """The part given by an expression is evaluated with its model; two of them may not be."""
+    once = ("IF (LOOPCT .EQ. 0) THEN", "GENMOR", "ENDIF", "QLD = 40.0D0")
+
+    def pair(link: float) -> list[float]:
+        return list(np.linalg.solve([[0.5 + link, -link], [-link, 0.5 + link]], [5.0, 3.0]))
+
+    data: dict[str, Any] = {
+        "panel_link": "\nGL(1, 2) = 0.2 * QLD;",
+        "main_link": " GL(PANEL:1, PANEL:2) = 1.0;",
+    }
+    assert _tree(tmp_path, panel=once, **data)[1:3] == pytest.approx(pair(2.0))
+    data["main_link"] = " GL(PANEL:1, PANEL:2) = QMA * 3.0;"
+    assert _tree(tmp_path, **data)[1:3] == pytest.approx(pair(4.0))
+    for submodel, block in (("panel", once), ("main", ("PANEL:QLD = 5.0D0",))):
+        data |= {"panel": (), "main": (), submodel: block}
+        with pytest.raises(DeckNotSupportedError, match="by an expression in two models"):
+            _tree(tmp_path, **data)
+
+
+def test_a_heater_on_a_node_of_a_submodel_is_refused_before_solving(tmp_path: Path) -> None:
+    heater = ON_THE_SINK.replace("'TWO'", "'SKIN'")
+    with pytest.raises(DeckNotSupportedError, match="selects nodes of a submodel"):
+        _tree(tmp_path, execution=(heater, *STEADY))
+
+
 def test_the_initial_temperature_of_a_submodel_is_computed_with_its_first_statements(
     tmp_path: Path,
 ) -> None:
@@ -644,9 +703,14 @@ def test_a_single_value_has_no_second_element(tmp_path: Path) -> None:
 
 
 def test_a_text_may_be_filled_part_by_part(tmp_path: Path) -> None:
-    block = ("CHARACTER*4 S", "S(1:2) = 'AB'", "S(3:4) = 'CD'", "GENMOR")
+    block: tuple[str, ...] = ("CHARACTER*4 S", "S(1:2) = 'AB'", "S(3:4) = 'CD'", "GENMOR")
     result = _run(tmp_path, variables1=(*block, "IF (S .EQ. 'ABCD') QI1 = 7.0D0"))
     assert _deg_c(result)[-1, 0] == pytest.approx(14.0)
+    block = (*block[:2], "GENMOR")
+    result = _run(tmp_path, variables1=(*block, "IF (S(2:2) .EQ. 'B') QI1 = 7.0D0"))
+    assert _deg_c(result)[-1, 0] == pytest.approx(14.0)
+    with pytest.raises(OpsRuntimeError, match="before all its characters are given"):
+        _run(tmp_path, variables1=(*block, "IF (S .EQ. 'AB') QI1 = 7.0D0"))
 
 
 def test_the_elements_of_an_array_of_the_model_passed_whole_are_refused(tmp_path: Path) -> None:

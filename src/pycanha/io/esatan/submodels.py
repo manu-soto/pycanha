@@ -217,6 +217,9 @@ class Flattened:
     """A conductor whose nodes are not both of the model that defines it, by
     its numbers in the one-model text in ascending order -> that model, ``""``
     for the main one."""
+    shared_conductors: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
+    """The parallel conductors that more than one model defines, numbered like
+    those, -> the model of each, in order."""
 
 
 def model_count(text: str) -> int:
@@ -580,6 +583,7 @@ class _Joiner:
         self.main_unit = "C"
         self.internal_dropped = 0
         self.conductor_models: dict[tuple[str, int, int], str] = {}
+        self.conductor_scopes: dict[tuple[str, int, int], list[str]] = {}
 
     # -- messages
 
@@ -1164,10 +1168,12 @@ class _Joiner:
         """Keep the model that defines a conductor, where its nodes do not tell it."""
         if first is None or second is None:  # Aliases of the main model's nodes.
             return
+        ends = sorted(self.global_number(end.model, end.number) for end in (first, second))
+        pair, path = (kind, ends[0], ends[1]), ":".join(scope.path)
+        self.conductor_scopes.setdefault(pair, []).append(path)
         if all(end.model is scope and not end.merged for end in (first, second)):
             return
-        ends = sorted(self.global_number(end.model, end.number) for end in (first, second))
-        self.conductor_models[kind, ends[0], ends[1]] = ":".join(scope.path)
+        self.conductor_models[pair] = path
 
     def alias_text(self, scope: _Model, text: str) -> str:
         out: list[str] = []
@@ -1575,6 +1581,12 @@ def flatten(text: str, *, numbering: Numbering = "auto") -> Flattened:
         flat_labels=flat_labels,
         core_labels=core_labels,
         conductor_models=joiner.conductor_models,
+        shared_conductors={
+            # The text has the conductors of the main model first.
+            pair: sorted(models, key=bool)
+            for pair, models in joiner.conductor_scopes.items()
+            if len(set(models)) > 1
+        },
     )
 
 
