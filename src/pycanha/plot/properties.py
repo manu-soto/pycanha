@@ -229,6 +229,19 @@ def _item_faces(model: Any) -> Iterator[tuple[Any, slice, slice]]:
         yield item, slice(first, stop, 2), slice(first + 1, stop, 2)
 
 
+def _optical_spans(thermal_mesh: Any, side: int, span: slice) -> Iterator[tuple[Any, slice | int]]:
+    """Yield the optical materials of the faces ``span`` of one side of an item.
+
+    One for all of them, unless some face was given its own with
+    ``set_face_optical``: then one for each face.
+    """
+    if thermal_mesh.num_face_opticals:
+        for face_pair, face in enumerate(range(span.start, span.stop, span.step)):
+            yield thermal_mesh.get_face_optical(face_pair, side), face
+    else:
+        yield (thermal_mesh.side1_optical if side == 1 else thermal_mesh.side2_optical), span
+
+
 def face_colors(model: Any, n_faces: int) -> FaceProperty:
     """The color every face is painted, as a color-by option.
 
@@ -270,12 +283,9 @@ def optical_properties(model: Any) -> npt.NDArray[np.float64]:
     """
     values = np.full((int(model.mesh.nf()), len(OPTICAL_KEYS)), np.nan)
     for item, side1, side2 in _item_faces(model):
-        thermal_mesh = item.thermal_mesh
-        for optical, span in (
-            (thermal_mesh.side1_optical, side1),
-            (thermal_mesh.side2_optical, side2),
-        ):
-            values[span] = np.nan if optical is None else optical.th_optical_properties
+        for side, span in ((1, side1), (2, side2)):
+            for optical, faces in _optical_spans(item.thermal_mesh, side, span):
+                values[faces] = np.nan if optical is None else optical.th_optical_properties
     return values
 
 
@@ -369,8 +379,8 @@ def _shell_properties(model: Any, n_faces: int) -> list[FaceProperty]:
                 conductivity[span] = material.conductivity
                 specific_heat[span] = material.specific_heat
             bulk_name[span] = bulk_names.index(None if material is None else material.name)
-            optical = thermal_mesh.side1_optical if side == 1 else thermal_mesh.side2_optical
-            optical_name[span] = optical_names.index(None if optical is None else optical.name)
+            for optical, faces in _optical_spans(thermal_mesh, side, span):
+                optical_name[faces] = optical_names.index(None if optical is None else optical.name)
             radiative_active[span] = int(thermal_mesh.is_radiative_active(side))
             conductive_active[span] = int(thermal_mesh.is_conductive_active(side))
 

@@ -74,7 +74,12 @@ def geometry_map(model: Any) -> dict[int, Any]:
 
 
 def owning_item(mesh: Any, face_id: int, items: dict[int, Any]) -> Any:
-    """Return the item whose primitive range contains ``face_id`` (side-1 face).
+    """Return the item whose primitive range contains ``face_id`` (side-1 face)."""
+    return _owner(mesh, face_id, items)[0]
+
+
+def _owner(mesh: Any, face_id: int, items: dict[int, Any]) -> tuple[Any, int]:
+    """The item that ``face_id`` (side-1 face) belongs to, and its first face.
 
     Ranges are scanned back-to-front because they may overlap: an item cut away
     entirely leaves a zero-width range at the next item's offset, and the core
@@ -82,8 +87,8 @@ def owning_item(mesh: Any, face_id: int, items: dict[int, Any]) -> Any:
     """
     for geometry_id, first_face_id, last_face_id in reversed(mesh.primitives):
         if first_face_id <= face_id <= last_face_id:
-            return items.get(int(geometry_id))
-    return None
+            return items.get(int(geometry_id)), int(first_face_id)
+    return None, 0
 
 
 def face_info(
@@ -116,12 +121,13 @@ def face_info(
     node_numbers = np.asarray(mesh.node_numbers)
     node_number = int(node_numbers[face_id]) if face_id < node_numbers.size else -1
 
-    item = owning_item(mesh, base_face_id, items) if items else None
+    item, first_face_id = _owner(mesh, base_face_id, items) if items else (None, 0)
     if item is None:
         return FaceInfo(face_id=face_id, side=side, node_number=node_number)
 
     thermal_mesh = item.thermal_mesh
-    optical = thermal_mesh.side1_optical if side == 1 else thermal_mesh.side2_optical
+    # The face's own optical material if it was given one, else its side's.
+    optical = thermal_mesh.get_face_optical((base_face_id - first_face_id) // 2, side)
     color = thermal_mesh.side1_color if side == 1 else thermal_mesh.side2_color
     red, green, blue = color.rgb
     return FaceInfo(
