@@ -230,6 +230,26 @@ Report codes on writing
    (:attr:`pycanha.gmm.GeometryModel.non_geometric_nodes`), which this writer
    does not write. They are named.
 
+``TAS_WRITE_EDGE_INTERFACE``, ``TAS_WRITE_LUMPED_SOLID``
+   The model holds edge interfaces
+   (:attr:`pycanha.gmm.GeometryModel.edge_interfaces`) or lumped solids
+   (:attr:`pycanha.gmm.GeometryModel.lumped_solids`). The format has neither:
+   the joints are not written, and of a solid only the shells of its surface
+   that are in the model. They are named.
+
+``TAS_WRITE_CONDUCTION_OFF``
+   A side with a bulk material and a thickness does not conduct in the model.
+   The format cannot say so, and the file is read as conducting on that side.
+
+``TAS_WRITE_THROUGH_THICKNESS``
+   The two sides of a surface are joined by a conductance and an emittance of
+   their own, or by nothing, where the file can only be read as joining them
+   through their bulk materials and thicknesses.
+
+``TAS_WRITE_TABLE``
+   A property of a material follows a temperature table. The material is
+   written with the property's number, and the table is named.
+
 The remaining codes are ``TAS_WRITE_RENAMED`` when two items share a name,
 ``TAS_WRITE_UNKNOWN_NODE`` for something in the model that is not a geometry,
 and ``TAS_WRITE_EMPTY_MODEL`` for a model with no geometry in it.

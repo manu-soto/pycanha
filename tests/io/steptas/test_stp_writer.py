@@ -18,6 +18,8 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
+import pycanha_core as pcc
 import pytest
 
 from pycanha.gmm import GeometryItem, GeometryModel
@@ -624,3 +626,38 @@ def test_a_group_of_groups_keeps_its_shape(tmp_path: Path) -> None:
     back.io.read_steptas(target, on_diagnostic=quiet)
     names = [child.name for child in back.children_recursive()]
     assert names[:3] == ["OUTER", "INNER", "PLATE"]
+
+
+def test_what_the_file_cannot_carry_is_named(tmp_path: Path) -> None:
+    """Joints, volume nodes and temperature tables stay behind."""
+    paint = OpticalMaterial("Paint", [0.9, 0.0, 0.0, 0.2, 0.0, 0.0])
+    bulk = BulkMaterial("Alu", 2700.0, 160.0, 900.0)
+    model = GeometryModel("M")
+    for place, name in enumerate(("P", "Q")):
+        mesh = ThermalMesh()
+        mesh.side1_optical = paint
+        mesh.side1_thick = 0.002
+        mesh.side1_material = bulk
+        plate = Rectangle([place, 0, 0], [place + 1, 0, 0], [place, 1, 0])
+        model.add(GeometryItem(name, plate, mesh))
+    target = tmp_path / "written.stp"
+    left_out = {"TAS_WRITE_TABLE", "TAS_WRITE_EDGE_INTERFACE", "TAS_WRITE_LUMPED_SOLID"}
+    assert not codes(model, target) & left_out
+
+    paint.emissivity_ir_table = "E_OF_T"
+    bulk.specific_heat_table = "C_OF_T"
+    ends = np.array([1.0, 0.0, 0.0]), np.array([1.0, 1.0, 0.0])
+    model.add_edge_interface(pcc.gmm.EdgeInterface("JOINT", "P", "Q", *ends))
+    corners = 2.0 * np.array([[0, 0, 1.0], [1, 0, 1], [0, 1, 1], [0, 0, 2]])
+    solid = pcc.gmm.LumpedSolid.box("BLOCK", *corners, [1, 1, 1], 100, 1, bulk)
+    model.add_lumped_solid(solid)
+    notes = [
+        (note.code, note.message) for note in model.io.write_steptas(target, on_diagnostic=quiet)
+    ]
+    for code, name in (
+        ("TAS_WRITE_EDGE_INTERFACE", "JOINT"),
+        ("TAS_WRITE_LUMPED_SOLID", "BLOCK"),
+        ("TAS_WRITE_TABLE", "E_OF_T"),
+        ("TAS_WRITE_TABLE", "C_OF_T"),
+    ):
+        assert any(found == code and name in message for found, message in notes), name

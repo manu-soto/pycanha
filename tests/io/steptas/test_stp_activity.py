@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pycanha_core as pcc
 import pytest
 
 from pycanha.gmm import GeometryItem, GeometryModel
@@ -177,3 +178,50 @@ def _blank_field(text: str) -> str:
         fields[_THICKNESS1] = "$"
         out.append(f"{head}{marker}{','.join(fields)}){tail}")
     return "".join(out)
+
+
+# -- writing: what conducts otherwise in the file ---------------------------
+
+
+def _conducting() -> ThermalMesh:
+    """Both sides painted, each with a thickness of aluminium."""
+    mesh = ThermalMesh()
+    for side in (1, 2):
+        setattr(mesh, f"side{side}_optical", PAINT)
+        setattr(mesh, f"side{side}_thick", 0.002)
+        setattr(mesh, f"side{side}_material", ALU)
+    return mesh
+
+
+def test_a_side_whose_conduction_is_off_is_reported(tmp_path: Path) -> None:
+    mesh = _conducting()
+    target = tmp_path / "surface.stp"
+    assert "TAS_WRITE_CONDUCTION_OFF" not in write(mesh, target)
+    mesh.conductive_active_side = ActiveSide.SIDE1
+    assert "TAS_WRITE_CONDUCTION_OFF" in write(mesh, target)
+    # The file cannot say it: the side is read as conducting.
+    back, _ = read_back(target)
+    assert back.is_conductive_active(2)
+    # With nothing to conduct through, the file says what the surface does.
+    mesh.side2_material = None
+    mesh.side2_thick = 0.0
+    assert "TAS_WRITE_CONDUCTION_OFF" not in write(mesh, target)
+
+
+def test_sides_not_joined_by_their_bulks_are_reported(tmp_path: Path) -> None:
+    modes = pcc.gmm.ThroughThickness
+    target = tmp_path / "surface.stp"
+    mesh = _conducting()
+    for mode, reported in (
+        (modes.CONDUCTIVE_SIDES, False),
+        (modes.BULK, False),
+        (modes.NONE, True),
+        (modes.EFFECTIVE, True),
+    ):
+        mesh.through_thickness = mode
+        assert ("TAS_WRITE_THROUGH_THICKNESS" in write(mesh, target)) is reported, mode
+    # A side with nothing to conduct through is joined to nothing in the file either.
+    mesh.through_thickness = modes.NONE
+    mesh.side2_material = None
+    mesh.side2_thick = 0.0
+    assert "TAS_WRITE_THROUGH_THICKNESS" not in write(mesh, target)
