@@ -39,7 +39,10 @@ from __future__ import annotations
 import bisect
 import itertools
 import math
-from typing import TYPE_CHECKING, NamedTuple
+import operator
+from typing import TYPE_CHECKING, NamedTuple, cast
+
+import numpy as np
 
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType
@@ -49,18 +52,23 @@ from .storage import FArray, Ref
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from numpy.typing import NDArray
+
     from .ftypes import Value
     from .library import CallContext
     from .storage import CName
 
-__all__ = ["ROUTINES", "cyclic_point", "lagrange"]
+__all__ = ["ON_TABLES", "ROUTINES", "Tables", "cyclic_point", "lagrange"]
 
 #: Relative tolerance of the bounds of [0, PERIOD] in INTCYC.
 PERIOD_TOLERANCE = 1e-12
 
 
 def lagrange(x: float, xs: Sequence[float], ys: Sequence[float], order: int) -> float:
-    """Lagrange interpolation of ``order`` at ``x`` inside ``xs[0] .. xs[-1]``."""
+    """Lagrange interpolation of ``order`` at ``x`` inside ``xs[0] .. xs[-1]``.
+
+    With rows of numbers for ``ys`` (:class:`Tables`), the row of their values.
+    """
     interval = min(max(bisect.bisect_right(xs, x) - 1, 0), len(xs) - 2)
     if order == 0:
         return ys[interval]
@@ -73,7 +81,8 @@ def lagrange(x: float, xs: Sequence[float], ys: Sequence[float], order: int) -> 
         term = ys[i]
         for j in points:
             if j != i:
-                term *= (x - xs[j]) / (xs[i] - xs[j])
+                # Not in place: ys[i] may be a row of the tables.
+                term = term * ((x - xs[j]) / (xs[i] - xs[j]))
         total += term
     return total
 
@@ -118,6 +127,29 @@ def _halves(array: FArray) -> tuple[_Points, list[float]]:
     return _points(values[0::2]), values[1::2]
 
 
+class Tables(FArray):
+    """The ``ARRY`` of several calls that differ in nothing else, passed as one.
+
+    ``INTERP`` and ``INTCYC`` give for it the value of each table, in order.
+    """
+
+    def __init__(self, arrays: Sequence[FArray]) -> None:
+        first = arrays[0]
+        super().__init__(first.name, first.ftype, first.bounds)
+        self.arrays = arrays
+        self.values = []  # They are those of the arrays.
+        self._read: list[list[float]] = []
+        self._rows: NDArray[np.float64] = np.empty((0, 0))
+
+    def rows(self) -> NDArray[np.float64]:
+        """The values: a row for each point, a column for each table (all of the same size)."""
+        read = [array.derived(_reals) for array in self.arrays]
+        # An array gives the same list until one of its elements is set.
+        if not self._read or not all(map(operator.is_, read, self._read)):
+            self._read, self._rows = read, np.ascontiguousarray(np.array(read).T)
+        return self._rows
+
+
 def _scalar(arg: Ref | FArray | CName) -> float:
     if not isinstance(arg, Ref):  # pragma: no cover - the parameter types are checked first
         raise OpsRuntimeError("expected a scalar argument")
@@ -156,11 +188,11 @@ def _pairs(context: CallContext, table: Ref | FArray | CName) -> tuple[_Points, 
 
 def _columns(
     context: CallContext, arrx: Ref | FArray | CName, arry: Ref | FArray | CName
-) -> tuple[_Points, list[float]]:
+) -> tuple[_Points, Sequence[float]]:
     if not (isinstance(arrx, FArray) and isinstance(arry, FArray)):  # pragma: no cover
         raise OpsRuntimeError(f"{context.name} takes two arrays")
     xs = arrx.derived(_abscissae)
-    ys = arry.derived(_reals)
+    ys = cast("Sequence[float]", arry.rows()) if isinstance(arry, Tables) else arry.derived(_reals)
     if len(xs.values) != len(ys):
         msg = f"{context.name}: {arrx.name} has {len(xs.values)} values and {arry.name} {len(ys)}"
         raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
@@ -212,3 +244,6 @@ ROUTINES = (
     Routine("INTCY1", (_D, _A, _I, _D, _D), _intcy1, result=_D, doc="Cyclic Lagrange"),
     Routine("INTCYC", (_D, _A, _A, _I, _D, _D), _intcyc, result=_D, doc="Cyclic, two arrays"),
 )
+
+#: Those that take :class:`Tables` for their third argument, ``ARRY``.
+ON_TABLES = tuple(routine for routine in ROUTINES if routine.name in ("INTERP", "INTCYC"))
