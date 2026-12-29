@@ -1,5 +1,7 @@
 """Run an operations block, statement by statement, against a model.
 
+Simple assignments that follow one another run together, with the same effect (:mod:`.batches`).
+
 Names resolve in this order: a ``PARAMETER`` or a variable of the block; a
 name of the model (:class:`~.model.ModelView`: node and conductor entities,
 constants, arrays); a Fortran intrinsic; a library routine
@@ -20,10 +22,12 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..lang.diagnostics import DiagnosticCollector as EsatanCollector
 from . import ir
+from .batches import Batch, Calls, stretches_of
 from .errors import OpsError, OpsRuntimeError, OpsSyntaxError, OpsUnsupportedError
 from .fortran_intrinsics import INTRINSICS, UNSUPPORTED_INTRINSICS
 from .ftypes import (
@@ -264,6 +268,15 @@ class _Converted(Ref):
         self.place.set(value)
 
 
+def _argument_name(routine: Routine, index: int) -> str:
+    return f"argument {index + 1} of {routine.name}"
+
+
+def _conversion(line: int, where: str) -> tuple[str, str, int, str]:
+    """What tells the warning of an argument that is converted from the others."""
+    return ("OPS_ARGUMENT_CONVERTED", "", line, where)
+
+
 class _Once[K, V]:
     """What ``make`` gives for each object, made once and found by the object's identity.
 
@@ -330,6 +343,7 @@ class Interpreter:
         self.skip = None if skip is None else frozenset(name.upper() for name in skip)
         self._label_index = _Once(_labels)
         self._refused_specification = _Once(_refused_specification)
+        self._stretches = _Once(stretches_of)
         self._warned: set[tuple[str, str, int, str]] = set()
         self._handlers: dict[type, Callable[[Any, _Frame], None]] = {
             ir.Assign: self._assign,
@@ -416,7 +430,7 @@ class Interpreter:
                 f"the compiled program would read it as another type{hint}",
                 code="OPS_UNSUPPORTED_ARGUMENT",
             )
-        token = ("OPS_ARGUMENT_CONVERTED", "", line, where)
+        token = _conversion(line, where)
         if token not in self._warned:
             self._warned.add(token)
             msg = f"{where}: {place.ftype.value} value converted to {ftype.value}"
@@ -446,8 +460,17 @@ class Interpreter:
             ) from None
 
     def _body(self, body: tuple[ir.Stmt, ...], frame: _Frame) -> None:
+        stretches = self._stretches(body)
+        batches: dict[int, Batch] = {}
         i = 0
         while i < len(body):
+            if i in stretches:
+                batches = stretches[i].batches(
+                    self.model, self.library, lambda literals: self._eval(literals, frame, 0)
+                )
+            if i in batches and self._at_once(batches[i], frame):
+                i = batches[i].stop
+                continue
             stmt = body[i]
             try:
                 self._handlers[type(stmt)](stmt, frame)
@@ -464,6 +487,24 @@ class Interpreter:
                     raise
                 raise error.at(stmt.line, frame.source) from None
             i += 1
+
+    def _at_once(self, batch: Batch, frame: _Frame) -> bool:
+        """Run the statements of ``batch`` together; ``False``, and nothing done, if they cannot."""
+
+        def argument(calls: Calls, i: int) -> Ref | FArray | CName:
+            routine, arg, line = calls.routine, calls.args[i], calls.lines[0]
+            param = routine.params[i]
+            if isinstance(param, FType):
+                place = self._argument_place(arg, frame, line)
+                where = _argument_name(routine, i)
+                # Each statement refuses to convert its argument, or says once that it does.
+                if place.ftype is not param and not all(
+                    _conversion(line, where) in self._warned for line in calls.lines
+                ):
+                    raise OpsRuntimeError(f"{where} is not a {param.value}")
+            return self._argument(routine, i, arg, param, frame, line)
+
+        return batch.run(self.model, self.library, chain(frame.names, frame.parameters), argument)
 
     def _refuse(self, error: OpsUnsupportedError, frame: _Frame) -> None:
         """Report a refused construct once, or raise it: see ``skip`` in the class."""
@@ -913,7 +954,7 @@ class Interpreter:
         frame: _Frame,
         line: int,
     ) -> Ref | FArray | CName:
-        where = f"argument {index + 1} of {routine.name}"
+        where = _argument_name(routine, index)
         if param is Param.CNAME:
             return submodel_designator(arg, where, self.model)
         if isinstance(arg, ir.Slice):

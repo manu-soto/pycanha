@@ -178,6 +178,7 @@ class NodeEntity(Ref):
         else:
             self._get = lambda: getter(node_number, submodel=submodel)
             self._set = lambda value: setter(node_number, value, submodel=submodel)
+        self.nodes = nodes
         self.number = number
         self.entity = entity
         self.offset = offset
@@ -475,7 +476,8 @@ class ThermalModelView:
         self._indices: dict[str, tuple[int, CouplingIndex]] = {}
         self._constant_names: dict[str, str] = {}
         self._names: dict[str, NodeEntity | None] = {}
-        self._names_of: tuple[int, float] | None = None
+        self._names_of: tuple[int | float, ...] | None = None
+        self._given_names = 0  # The times that follow() or refresh() changed what names are.
         self.refresh()
 
     def follow(
@@ -492,7 +494,7 @@ class ThermalModelView:
         """
         self._followed, self._on_assigned = places, assigned
         self.by_expression = frozenset(expressions)
-        self._names, self._names_of = {}, None
+        self._given_names += 1
 
     def _note(self, *place: str | int) -> Callable[[], None] | None:
         if self._on_assigned is None or place not in self._followed:
@@ -532,6 +534,7 @@ class ThermalModelView:
                 (min(int(a), int(b)), max(int(a), int(b)))
                 for a, b in zip(first, second, strict=True)
             }
+        self._given_names += 1
         parameters = self.tmm.parameters
         names = [n for n in parameters.data if not parameters.is_internal_parameter(n)]
         self._constant_names = {n: n for n in names}
@@ -646,8 +649,7 @@ class ThermalModelView:
             found = self._parameter(constant)
             found.note = self._note("", key)
             return found
-        array = self._array_names.get(key)
-        return self.arrays[name] if name in self.arrays else self.arrays.get(array or "")
+        return self.arrays.get(self.array_name(name))
 
     def lookup_applied(self, name: str, args: Sequence[Value]) -> Ref | None:
         """``GL(1, 2)``, ``GR(1, 2, 1)``, ``T10(5)``; ``None`` for other names."""
@@ -720,6 +722,15 @@ class ThermalModelView:
             return f"{entity}{key}"
         return f"{entity}:{self._text(key)}"
 
+    def names_version(self) -> tuple[int | float, ...]:
+        """The same while every name that is of no array is what it was."""
+        nodes = self.tmm.structure_versions().nodes
+        return nodes, self.temperature_offset, self._given_names
+
+    def array_name(self, name: str) -> str:
+        """The key in :attr:`arrays` of what a block calls ``name`` (any case)."""
+        return name if name in self.arrays else self._array_names.get(name.upper(), "")
+
     def _of_node(self, name: str) -> Ref | None:
         """A name made of an entity and a node number (``T12``, ``L12``, a user
         entity, the identifier ``D12``); ``None`` for any other name.
@@ -728,7 +739,7 @@ class ThermalModelView:
         the entities of nodes, and the names that are not of a node, are kept
         while the model has the same nodes.
         """
-        names_of = (self.tmm.structure_versions().nodes, self.temperature_offset)
+        names_of = self.names_version()
         if names_of != self._names_of or len(self._names) >= KEPT_NAMES:
             self._names, self._names_of = {}, names_of
         if name in self._names:
