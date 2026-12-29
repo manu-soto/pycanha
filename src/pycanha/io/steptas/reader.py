@@ -26,6 +26,7 @@ from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.thermalmesh import ThermalMesh, active_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
+from ..node_numbers import start_and_steps
 from ..part21 import read_part21
 from . import mappings
 from .diagnostics import DiagnosticCollector
@@ -422,11 +423,11 @@ class _Reader:
         *,
         swapped: bool,
     ) -> None:
-        """Recover a start and a step from the node number on every face.
+        """Recover a start and a step per direction from the node number on every face.
 
         STEP-TAS numbers each face on its own and pycanha numbers a surface with
-        a first number and an increment, so the numbers only survive if they run
-        in step across the surface.  When they do not, the surface keeps the
+        a first number and an increment along each direction, so the numbers only
+        survive if they run in step across the surface.  When they do not, the surface keeps the
         first number and the mismatch is reported rather than approximated.
         """
         for side, index in zip((1, 2), _FACES, strict=True):
@@ -439,15 +440,19 @@ class _Reader:
             ordered = _in_pycanha_order(numbers, counts, swapped=swapped)
             start = ordered[0]
             step = ordered[1] - ordered[0] if len(ordered) > 1 else 1
-            if any(value != start + position * step for position, value in enumerate(ordered)):
+            fitted = start_and_steps(ordered, counts[0])
+            if fitted is None:
                 self.diagnostics.error(
                     "TAS_NODE_ORDER_IRREGULAR",
-                    f"'{fields.name}' surface {side} numbers its faces individually; a single "
-                    f"start and increment cannot reproduce them, so {start} and {step} are used",
+                    f"'{fields.name}' surface {side} numbers its faces individually; a start and "
+                    f"an increment along each direction cannot reproduce them, so {start} and "
+                    f"{step} are used",
                     line=fields.entity.line,
                 )
             setattr(mesh, f"node{side}_start", start)
             setattr(mesh, f"node{side}_step", step)
+            if fitted is not None and fitted[2] is not None:
+                setattr(mesh, f"node{side}_dir2_step", fitted[2])
 
     def _face_numbers(self, faces: Sequence[Entity], side: int, fields: Fields) -> list[int] | None:
         """The thermal node number behind every face, in file order.

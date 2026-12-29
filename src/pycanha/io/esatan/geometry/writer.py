@@ -419,7 +419,13 @@ class _Writer:
             start = getattr(mesh, f"node{side}_start")
             if start is not None and start >= 0:
                 out.append((f"nbase{side}", str(int(start))))
-                out.append((f"ndelta{side}", str(int(getattr(mesh, f"node{side}_step")))))
+                step = str(int(getattr(mesh, f"node{side}_step")))
+                across = getattr(mesh, f"node{side}_dir2_step")
+                if across is None:
+                    out.append((f"ndelta{side}", step))
+                else:
+                    out.append((f"ndelta{side}_1", step))
+                    out.append((f"ndelta{side}_2", str(int(across))))
             optical = getattr(mesh, f"side{side}_optical")
             if optical is not None:
                 self.opticals[optical.name] = optical

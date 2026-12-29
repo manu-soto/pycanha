@@ -42,6 +42,7 @@ from pycanha.gmm.scene import GeometryGroup, GeometryGroupCutted, GeometryItem
 from pycanha.gmm.thermalmesh import ThermalMesh, with_side
 from pycanha.gmm.transformations import CoordinateTransformation
 
+from ...node_numbers import start_and_steps
 from ...shapes import HALF_SPACE_SIZE, half_space_placement
 from ..includes import IncludeResolver
 from ..lang import ast
@@ -4018,7 +4019,7 @@ class _Builder:
                 record.given.get((side, position), number)
                 for position, number in enumerate(record.base[side])
             ]
-            fitted = _start_and_steps(numbering, len(mesh.dir1_mesh) - 1)
+            fitted = start_and_steps(numbering, len(mesh.dir1_mesh) - 1)
             if fitted is None:
                 record.irregular.add(side)
                 continue
@@ -4273,33 +4274,6 @@ def _side_numbers(mesh: pcc.gmm.ThermalMesh, side: int) -> list[int | None]:
         return [None] * mesh.num_face_pairs
     columns, rows = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
     return [int(mesh.node_of(i, j, side)) for j in range(rows) for i in range(columns)]
-
-
-def _start_and_steps(
-    numbers: Sequence[int | None], columns: int
-) -> tuple[int, int, int | None] | None:
-    """The start and the steps along each direction that give *numbers*, or None if none does.
-
-    *numbers* run direction 1 fastest, *columns* of them to a row.  The second
-    step is None when one increment gives them all, row after row.  A step may
-    be negative: a surface may number its cells downwards.
-    """
-    if not numbers or any(number is None for number in numbers):
-        return None
-    values = [number for number in numbers if number is not None]
-    start = values[0]
-    step = values[1] - start if len(values) > 1 else 1
-    if all(value == start + position * step for position, value in enumerate(values)):
-        return start, step, None
-    if not 1 < columns < len(values):
-        return None
-    row_step = values[columns] - start
-    if any(
-        value != start + position % columns * step + position // columns * row_step
-        for position, value in enumerate(values)
-    ):
-        return None
-    return start, step, row_step
 
 
 def _flat_numbers(value: object) -> list[float]:

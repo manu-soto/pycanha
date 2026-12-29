@@ -437,6 +437,25 @@ def test_node_numbering_survives(tmp_path: Path) -> None:
     ]
 
 
+def test_a_step_along_each_direction_survives(tmp_path: Path) -> None:
+    """The second direction's was left out: nodes 110 and 111 came back as 12 and 13."""
+    body = (
+        "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nodes1 = 2, nodes2 = 2, "
+        "nbase1 = 10, ndelta1_1 = 1, ndelta1_2 = 100, nbase2 = 500, ndelta2 = 3, "
+        "opt1 = Paint, opt2 = Paint);\nM = R;\n"
+    )
+    for model in round_trip(tmp_path, body):
+        mesh = items(model)["R"].thermal_mesh
+        assert [[mesh.node_of(i, j, 1) for i in range(2)] for j in range(2)] == [
+            [10, 11],
+            [110, 111],
+        ]
+        assert [[mesh.node_of(i, j, 2) for i in range(2)] for j in range(2)] == [
+            [500, 503],
+            [506, 509],
+        ]
+
+
 def test_a_non_uniform_mesh_survives_as_explicit_positions(tmp_path: Path) -> None:
     body = (
         "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "

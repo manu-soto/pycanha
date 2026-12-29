@@ -497,21 +497,23 @@ class _Writer:
     ) -> tuple[Reference, ...]:
         """One side's faces, in the file's order, each naming its thermal node.
 
-        A surface numbers its faces from a first number and an increment, and
-        the format numbers each face on its own, so the numbering is expanded
-        here.  A side with no numbering keeps its faces and names no nodes: the
-        faces are what the geometry is made of and exist either way.
+        A surface numbers its faces from a first number and an increment along
+        each direction, and the format numbers each face on its own, so the
+        numbering is expanded here.  A side with no numbering keeps its faces
+        and names no nodes: the faces are what the geometry is made of and exist
+        either way.
         """
         total = counts[0] * counts[1]
         start = int(getattr(mesh, f"node{side}_start"))
-        step = int(getattr(mesh, f"node{side}_step"))
         if start < 0:
             return tuple(Reference(self.instances.add("MGM_FACE", (None,))) for _ in range(total))
         # *counts* is in the file's direction order; the numbering runs in this
         # model's, so the re-ordering is stated in this model's counts.
         own = (counts[1], counts[0]) if swapped else counts
         numbers = _in_file_order(
-            [start + position * step for position in range(total)], own, swapped=swapped
+            [mesh.node_of(i, j, side) for j in range(own[1]) for i in range(own[0])],
+            own,
+            swapped=swapped,
         )
         return tuple(
             Reference(self.instances.add("MGM_FACE", (Reference(self._node(number)),)))
