@@ -86,6 +86,11 @@ the core gives no derivative for is derived by central differences of the
 solved model; ``derivative_sources`` of a result says which route each
 parameter took (``derivatives="finite-difference"`` forces it everywhere).
 
+The derivatives of the core follow the model's native heaters: a proportional
+thermostat or a controller answers a change of the temperatures as it does in
+the solve. An on/off thermostat is taken to switch in the same time steps, and
+a thermostat written as a callback is not followed at all.
+
 First order is not always enough: radiation over large ranges, a thermostat
 that switches, a load that saturates. Two checks measure it on the model:
 
@@ -126,7 +131,7 @@ value and the fall of the opposite one below it. For a transient the rise of
 Not covered
 -----------
 
-Heater-controlled items (handbook section 6.6) are solved as the model's
-callbacks solve them; the heater power is not an output yet. Modelling
+Heater-controlled items (handbook section 6.6) are solved with the model's
+heaters and callbacks; the heater power is not an output yet. Modelling
 uncertainties (discretisation, geometric idealisation) are outside any
 parameter range, as the handbook notes.

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import pycanha as pc
+import pycanha.tmm as pm
 from pycanha import uq
 from pycanha.solvers.steady import SteadyState
 
@@ -309,3 +310,25 @@ def test_the_state_of_every_submodel_is_put_back() -> None:
     before = submodels.temperatures(model)
     steady(model, ten_percent("qa"), [1]).sensitivity("direct")
     assert submodels.temperatures(model) == before
+
+
+def test_the_first_order_follows_a_proportional_heater() -> None:
+    model = chain()
+    # The heater warms node 1 through a node whose load no formula gives.
+    heated = pm.Node(3)
+    heated.T = 300.0
+    model.tmm.add_node(heated)
+    model.tmm.add_conductive_coupling(1, 3, 1.0)
+    model.tmm.add_conductive_coupling(3, 9, 1.0)
+    heater = pm.ThermostatHeater()
+    heater.nodes.sensors = heater.nodes.loads = [3]
+    heater.on_temperature, heater.off_temperature, heater.power = 250.0, 290.0, 10.0
+    heater.steady_mode = pm.SteadyMode.PROPORTIONAL
+    model.tmm.heaters.define("heater", heater)
+    settings = pc.solvers.Settings(threads=1, tolerance=1e-10, max_iterations=1000)
+    study = uq.SteadyStudy(model, ten_percent("qa", "qb"), settings=settings)
+    first, direct = study.sensitivity(), study.sensitivity("direct")
+    assert set(first.derivative_sources.values()) == {"core"}
+    # Linear between the thresholds, so the first order is exact.
+    np.testing.assert_allclose(first.plus, direct.plus, atol=1e-7)
+    np.testing.assert_allclose(first.minus, direct.minus, atol=1e-7)
