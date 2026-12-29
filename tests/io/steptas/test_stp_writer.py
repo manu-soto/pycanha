@@ -23,7 +23,7 @@ import pytest
 from pycanha.gmm import GeometryItem, GeometryModel
 from pycanha.gmm.materials import BulkMaterial, Color, OpticalMaterial
 from pycanha.gmm.mesh import ops as mesh_ops
-from pycanha.gmm.primitives import Cube, Disc, Rectangle
+from pycanha.gmm.primitives import Cube, Cylinder, Disc, Rectangle
 from pycanha.gmm.scene import CutSense, GeometryGroup, GeometryGroupCutted
 from pycanha.gmm.thermalmesh import ActiveSide, ThermalMesh
 from pycanha.io.part21 import Reference, read_part21
@@ -423,6 +423,34 @@ def one_surface(mesh: ThermalMesh) -> GeometryModel:
 
 def codes(model: GeometryModel, path: Path) -> set[str]:
     return set(model.io.write_steptas(path, on_diagnostic=quiet).codes())
+
+
+@pytest.mark.parametrize("revolved", [False, True])
+def test_a_step_along_each_direction_survives(tmp_path: Path, *, revolved: bool) -> None:
+    """The faces were numbered with the first direction's step alone, one after the other."""
+    mesh = ThermalMesh([0.0, 0.5, 1.0], [0.0, 0.25, 0.5, 1.0])
+    mesh.node1_start, mesh.node1_step, mesh.node1_dir2_step = 10, 1, 100
+    mesh.node2_start, mesh.node2_step = 500, 2
+    plate = Rectangle([0, 0, 0], [1, 0, 0], [0, 1, 0])
+    tube = Cylinder([0, 0, 0], [0, 0, 1], [1, 0, 0], 0.5, 0.0, math.pi)
+    model = GeometryModel("ONE")
+    model.add(GeometryItem("PLATE", tube if revolved else plate, mesh))
+    target = tmp_path / "steps.stp"
+    model.io.write_steptas(target, on_diagnostic=quiet)
+    back = GeometryModel("back")
+    diagnostics = back.io.read_steptas(target, on_diagnostic=quiet)
+    assert "TAS_NODE_ORDER_IRREGULAR" not in diagnostics.codes()
+    read = items(back)["PLATE"].thermal_mesh
+    assert [[read.node_of(i, j, 1) for i in range(2)] for j in range(3)] == [
+        [10, 11],
+        [110, 111],
+        [210, 211],
+    ]
+    assert [[read.node_of(i, j, 2) for i in range(2)] for j in range(3)] == [
+        [500, 502],
+        [504, 506],
+        [508, 510],
+    ]
 
 
 def test_an_active_side_with_no_optical_is_written_inactive(tmp_path: Path) -> None:

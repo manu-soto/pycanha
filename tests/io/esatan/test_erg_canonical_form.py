@@ -52,10 +52,6 @@ UNMODELLED = {
     "through_cond",
     "conductance",
     "emittance",
-    # A node-number increment is one scalar here, so a source giving a different
-    # one per direction is reduced and reported.
-    "ndelta1_1",
-    "ndelta1_2",
     # Only a box (three) and a prism (four) have more than two mesh directions,
     # and both become flat faces here, each with two.
     "meshType3",

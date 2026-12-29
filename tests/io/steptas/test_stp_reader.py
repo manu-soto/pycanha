@@ -36,8 +36,8 @@ CORPUS = Path(__file__).resolve().parents[2] / "data" / "esatan" / "FEATURES.stp
 EXPECTED_CODES = {
     # The file defines its materials for three environments and a mesh holds one.
     "TAS_PROPERTY_ENVIRONMENT",
-    # Three surfaces number their faces per direction, which a single increment
-    # cannot reproduce.
+    # One surface numbers its faces in no order that a start and a step along
+    # each direction reproduce.
     "TAS_NODE_ORDER_IRREGULAR",
     # One surface is inactive on its second side, so that side has no nodes.
     "TAS_SIDE_NOT_NUMBERED",
@@ -203,16 +203,21 @@ def test_node_numbers_come_back_as_a_start_and_a_step(corpus: tuple) -> None:
     assert (mesh.node2_start, mesh.node2_step) == (1000, 1)
 
 
-def test_a_surface_numbered_per_direction_is_reported_not_guessed(corpus: tuple) -> None:
-    """Two increments cannot become one, so the surface says so.
+def test_a_surface_numbered_per_direction_keeps_both_steps(corpus: tuple) -> None:
+    """``SPLIT_DELTA`` advances by one along its first direction and by ten along its second."""
+    model, diagnostics = corpus
+    mesh = item(model, "SPLIT_DELTA").thermal_mesh
+    assert (mesh.node1_start, mesh.node1_step, mesh.node1_dir2_step) == (5000, 1, 10)
+    reported = [note for note in diagnostics if note.code == "TAS_NODE_ORDER_IRREGULAR"]
+    assert reported
+    assert not any("SPLIT_DELTA" in note.message for note in reported)
 
-    ``SPLIT_DELTA`` advances by one along its first direction and by ten along
-    its second.  A single step cannot reproduce that, and quietly keeping the
-    first would leave most of its faces holding another face's number.
-    """
+
+def test_a_surface_numbered_face_by_face_is_reported_not_guessed(corpus: tuple) -> None:
+    """Numbers that run in step along neither direction cannot become a start and two steps."""
     _, diagnostics = corpus
     reported = [note for note in diagnostics if note.code == "TAS_NODE_ORDER_IRREGULAR"]
-    assert any("SPLIT_DELTA" in note.message for note in reported)
+    assert any("DROPPED_ATTRS" in note.message for note in reported)
 
 
 # -- attributes -------------------------------------------------------------

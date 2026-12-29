@@ -134,8 +134,8 @@ Report codes on reading
 
 ``TAS_NODE_ORDER_IRREGULAR``
    The file numbers a primitive's faces individually, in a sequence that a
-   single start and increment cannot reproduce. The first number and the first
-   increment are used. The rest are lost.
+   start and an increment along each direction cannot reproduce. The first
+   number and the first increment are used. The rest are lost.
 
 ``TAS_PROPERTY_ENVIRONMENT``
    Materials are defined for several environments, such as beginning of life
