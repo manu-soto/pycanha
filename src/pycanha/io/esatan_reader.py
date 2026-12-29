@@ -794,6 +794,10 @@ class ESATANReader:
                     f"{active_node_numbers.size} active, {inactive_numbers.size} inactive"
                 )
 
+            # The file's temperatures balance with the constant of its run.
+            if "StefanBoltzmann" in analysis_group.attrs:
+                self._tmm.stefan_boltzmann = float(analysis_group.attrs["StefanBoltzmann"])
+
             # Temperatures are stored relative to the file's TAbs.
             t_abs = float(analysis_group.attrs.get("TAbs", control.TABS))
             self._add_tmd_nodes(

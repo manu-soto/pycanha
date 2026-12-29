@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import pycanha as pc
+from pycanha.solvers import Settings
 
 FIXTURE = Path(__file__).resolve().parents[1] / "data" / "esatan" / "DISC" / "DISCTR_TRANSIENT.TMD"
 
@@ -158,6 +159,45 @@ def test_python_engine_uses_file_tabs(tmp_path: Path) -> None:
     tmm = _read_python(path)
     assert tmm.nodes.get_T(1) == pytest.approx(300.0)
     assert tmm.nodes.get_T(2) == pytest.approx(3.15)
+
+
+@pytest.mark.parametrize("engine", ["cpp", "python"])
+def test_the_constant_of_the_run_comes_with_its_temperatures(tmp_path: Path, engine: str) -> None:
+    """A node that radiates 100 W to a cold boundary balances where the file says."""
+    sigma, power, conductance, space = 5.6686e-8, 100.0, 0.25, 3.0
+    balance = (power / (sigma * conductance) + space**4) ** 0.25
+    path = tmp_path / "sigma.TMD"
+    _write_tmd(
+        path,
+        nodes=[1, 2, 99],
+        types="DDB",
+        columns={
+            "Temperature": [balance - 273.15, balance - 273.15, space - 273.15],
+            "Total_Internal_Heat_Source": [power, 0.0, 0.0],
+        },
+        gl=[(1, 2, 1, 1.0)],
+        gr=[(1, 3, 1, conductance)],
+    )
+    with h5py.File(path, "a") as handle:
+        handle["AnalysisSet1"].attrs["StefanBoltzmann"] = sigma
+    tm = pc.ThermalModel("constant")
+    pc.io.ESATANReader(tm.tmm).read_tmd(str(path), engine=engine, verbose=False)
+    assert tm.tmm.stefan_boltzmann == sigma
+
+    solver = tm.solvers.steady.steady_state
+    solver.set_settings(Settings(tolerance=1e-10, max_iterations=200))
+    solver.initialize()
+    solver.solve()
+    assert tm.tmm.nodes.get_T(1) == pytest.approx(balance, abs=1e-6)
+
+
+def test_a_file_without_the_constant_leaves_that_of_the_model(tmp_path: Path) -> None:
+    path = tmp_path / "plain.TMD"
+    _write_tmd(path, [1, 2], "DB", {"Temperature": [20.0, 0.0]}, [(1, 2, 1, 1.0)], None)
+    tm = pc.ThermalModel("plain")
+    tm.tmm.stefan_boltzmann = 5.5e-8
+    pc.io.ESATANReader(tm.tmm).read_tmd(str(path))
+    assert tm.tmm.stefan_boltzmann == 5.5e-8
 
 
 def test_python_engine_reads_partial_node_dump(tmp_path: Path) -> None:
