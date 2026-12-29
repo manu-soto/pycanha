@@ -26,6 +26,7 @@ __all__ = [
     "column_labels",
     "columns",
     "coupling_keys",
+    "coupling_values",
     "diffusive",
     "get",
     "get_values",
@@ -176,6 +177,13 @@ def coupling_keys(couplings: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Every coupling of ``couplings`` as (key_1, key_2, values) arrays, in internal order."""
     first, second, values, sub_1, sub_2 = couplings.to_arrays_sm()
     return _keys_of(first, sub_1), _keys_of(second, sub_2), np.asarray(values, dtype=np.float64)
+
+
+def coupling_values(couplings: Any) -> NDArray[np.float64]:
+    """The value of every coupling of ``couplings`` in the order of :func:`coupling_keys`,
+    without going through their nodes."""
+    matrices, block = couplings.matrices(), pcc.tmm.CouplingBlock
+    return np.concatenate([matrices.sparse(b).data for b in (block.DD, block.DB, block.BB)])
 
 
 def columns(data_model: Any) -> np.ndarray:

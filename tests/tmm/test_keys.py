@@ -67,6 +67,32 @@ def test_coupling_keys() -> None:
     assert pairs[frozenset((1, keys.key(1, panel)))] == pytest.approx(0.25)
 
 
+def test_coupling_values_come_in_the_order_of_the_coupling_keys() -> None:
+    """With conductors of the three kinds (between two diffusive nodes, to a boundary one,
+    between two boundary ones), put in one at a time and in another order."""
+    model, panel = _model()
+    for number in (7, 8):
+        node = pcc.tmm.Node(number)
+        node.type = pcc.tmm.NodeType.BOUNDARY
+        model.add_node(node)
+    couplings = model.conductive_couplings
+    couplings.add_coupling(8, 7, 0.125)
+    couplings.add_coupling(8, 2, 4.0, submodel_1=keys.ROOT, submodel_2=panel)
+    couplings.add_coupling(1, 7, 2.0)
+
+    def check(expected: set[float]) -> None:
+        values = keys.coupling_values(couplings)
+        assert values.tolist() == keys.coupling_keys(couplings)[2].tolist()
+        assert set(values.tolist()) == expected
+
+    check({0.5, 0.25, 0.125, 4.0, 2.0})
+    couplings.set_coupling_value(1, 7, 3.0)
+    check({0.5, 0.25, 0.125, 4.0, 3.0})
+    model.nodes.set_type(1, pcc.tmm.NodeType.BOUNDARY)
+    check({0.5, 0.25, 0.125, 4.0, 3.0})
+    assert keys.coupling_values(model.radiative_couplings).tolist() == []
+
+
 def test_columns_of_a_transient_output() -> None:
     model, _panel = _model()
     solver = pcc.solvers.transient.CrankNicolson(model)

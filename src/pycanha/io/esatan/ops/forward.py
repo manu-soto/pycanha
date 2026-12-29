@@ -20,12 +20,15 @@ Crank-Nicolson solver takes it as its first iterate; the step's start stays
 what the solver stored before.  The layout of the network (node order, which
 nodes move, the conductors' ends) is read again only when its structure
 changes, and the conductors of each node without capacitance are looked up
-again only when the layout or the set of those nodes does.
+again only when the layout or the set of those nodes does.  The values of the
+conductors are read at every step, and their sums taken some thousands at a
+time, which the processor holds in its cache.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -43,31 +46,35 @@ __all__ = ["ForwardStep"]
 _LOADS = ("QS", "QA", "QE", "QR", "QI")
 _TABS = 273.15
 _STEFAN = 5.6686e-8
-# Every key at or above this one is a node of a submodel (pycanha-core, submodels.hpp).
-_FIRST_SUBMODEL_KEY = 2**48
+#: How many conductors are summed at a time.
+_TOGETHER = 8192
 
 
 @dataclass(frozen=True)
 class _Layout:
+    """The nodes and the ends of every conductor, the ``linear`` conductive ones first."""
+
     numbers: NDArray[np.int64]
     moving: NDArray[np.bool_]
-    conductive: tuple[NDArray[np.intp], NDArray[np.intp]]
-    radiative: tuple[NDArray[np.intp], NDArray[np.intp]]
+    i: NDArray[np.intp]
+    j: NDArray[np.intp]
+    linear: int
 
 
 @dataclass(frozen=True)
 class _Balances:
     """The conductors of the nodes without capacitance, grouped by node.
 
-    The group of ``nodes[n]`` is ``starts[n]:starts[n + 1]`` of ``conductors``
-    (positions in the network's list, the conductive ones first) and of
-    ``others`` (the node at the other end of each).
+    ``groups`` has, for each of ``nodes`` in their order, the node, its part of
+    ``conductances`` (a view) and the nodes at the other ends.  ``conductances``
+    is what each step fills with the values of the conductors ``conductors``
+    (positions in the network's list, the conductive ones first).
     """
 
     nodes: NDArray[np.intp]
-    starts: NDArray[np.intp]
     conductors: NDArray[np.intp]
-    others: NDArray[np.intp]
+    conductances: NDArray[np.float64]
+    groups: list[tuple[int, NDArray[np.float64], NDArray[np.intp]]]
 
     @classmethod
     def of(
@@ -81,19 +88,45 @@ class _Balances:
         starts = np.append(np.searchsorted(owners[order], nodes), len(owners))
         conductors = np.concatenate((from_i, from_j))[order]
         others = np.concatenate((j[from_i], i[from_j]))[order]
-        return cls(nodes, starts, conductors, others)
+        conductances = np.empty(len(conductors))
+        groups = [
+            (node, conductances[start:end], others[start:end])
+            for node, (start, end) in zip(nodes.tolist(), pairwise(starts.tolist()), strict=True)
+        ]
+        return cls(nodes, conductors, conductances, groups)
 
 
-def _values(nodes: Any, attribute: str, numbers: NDArray[np.int64]) -> NDArray[np.float64]:
-    name = attribute if attribute in {"T", "C"} else attribute.lower()
-    if numbers.size and int(numbers.max()) >= _FIRST_SUBMODEL_KEY:
-        # Nodes of submodels, by key (pycanha.tmm.keys): one by one.
-        return np.array([node_keys.get(nodes, name, int(k)) for k in numbers], dtype=np.float64)
-    if hasattr(nodes, "get_values"):
-        kind = getattr(pcc.tmm.NodeAttribute, attribute)
-        return np.asarray(nodes.get_values(kind, numbers), dtype=np.float64)
-    getter = getattr(nodes, f"get_{name}")  # pragma: no cover - older cores
-    return np.array([float(getter(int(n))) for n in numbers], dtype=np.float64)  # pragma: no cover
+def _sums(
+    layout: _Layout,
+    g: NDArray[np.float64],
+    temps: NDArray[np.float64],
+    absolute: NDArray[np.float64],
+    stefan: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """At each node, the sum of its conductances and that of each times the
+    temperature at the other end.
+
+    ``g`` holds the values of the conductors, and of the radiative ones their
+    conductances at the ``absolute`` temperatures when this returns.
+    """
+    size, count, linear = len(layout.numbers), len(g), layout.linear
+    # The conductors that have the node first, and those that have it second.
+    total, weighted = np.zeros((2, size)), np.zeros((2, size))
+    cuts = [*range(0, linear, _TOGETHER), *range(linear, count, _TOGETHER), count]
+    for start, end in pairwise(cuts):
+        i, j, part = layout.i[start:end], layout.j[start:end], g[start:end]
+        if start >= linear:
+            t_i, t_j = absolute[i], absolute[j]
+            part *= stefan
+            part *= t_i * t_i + t_j * t_j
+            part *= t_i + t_j
+        from_j, from_i = part * temps[j], part * temps[i]
+        with np.errstate(all="ignore"):  # a diverged step is told by its temperatures
+            np.add.at(total[0], i, part)
+            np.add.at(total[1], j, part)
+            np.add.at(weighted[0], i, from_j)
+            np.add.at(weighted[1], j, from_i)
+    return total[0] + total[1], weighted[0] + weighted[1]
 
 
 class ForwardStep:
@@ -115,20 +148,21 @@ class ForwardStep:
         moving = np.array(
             [node_keys.node_type(tmm, int(n)) != boundary for n in numbers], dtype=bool
         )
-        ends = []
-        for couplings in (tmm.conductive_couplings, tmm.radiative_couplings):
-            a, b, _ = node_keys.coupling_keys(couplings)
-            ends.append((np.searchsorted(numbers, np.asarray(a)), np.searchsorted(numbers, b)))
-        self._key, self._layout = key, _Layout(numbers, moving, ends[0], ends[1])
+        linear, radiative = (
+            node_keys.coupling_keys(couplings)[:2]
+            for couplings in (tmm.conductive_couplings, tmm.radiative_couplings)
+        )
+        i, j = (
+            np.searchsorted(numbers, np.concatenate(k)) for k in zip(linear, radiative, strict=True)
+        )
+        self._key, self._layout = key, _Layout(numbers, moving, i, j, len(linear[0]))
         self._balances = None
         return self._layout
 
-    def _balances_of(
-        self, nodes: NDArray[np.intp], i: NDArray[np.intp], j: NDArray[np.intp], size: int
-    ) -> _Balances:
+    def _balances_of(self, nodes: NDArray[np.intp], layout: _Layout) -> _Balances:
         """The conductors of ``nodes``, kept until the layout or the nodes change."""
         if self._balances is None or not np.array_equal(self._balances.nodes, nodes):
-            self._balances = _Balances.of(nodes, i, j, size)
+            self._balances = _Balances.of(nodes, layout.i, layout.j, len(layout.numbers))
         return self._balances
 
     def predict(
@@ -141,32 +175,32 @@ class ForwardStep:
         deck's ``TABS`` and ``STEFAN``.
         """
         layout = self._layout_of(tmm)
-        nodes, numbers, size = tmm.nodes, layout.numbers, len(layout.numbers)
-        temps = _values(nodes, "T", numbers)
-        capacity = _values(nodes, "C", numbers) / step
-        loads = np.sum([_values(nodes, name, numbers) for name in _LOADS], axis=0)
-        absolute = temps - offset + tabs
-        i_l, j_l = layout.conductive
-        i_r, j_r = layout.radiative
-        g_l = node_keys.coupling_keys(tmm.conductive_couplings)[2]
-        g_r = node_keys.coupling_keys(tmm.radiative_couplings)[2]
-        t_i, t_j = absolute[i_r], absolute[j_r]
-        g_r = g_r * stefan * (t_i * t_i + t_j * t_j) * (t_i + t_j)
-        i, j, g = np.concatenate((i_l, i_r)), np.concatenate((j_l, j_r)), np.concatenate((g_l, g_r))
-        total = np.bincount(i, g, size) + np.bincount(j, g, size)
-        weighted = np.bincount(i, g * temps[j], size) + np.bincount(j, g * temps[i], size)
+        numbers, kind = layout.numbers, pcc.tmm.NodeAttribute
+        temps = node_keys.get_values(tmm, kind.T, numbers)
+        capacity = node_keys.get_values(tmm, kind.C, numbers) / step
+        loads = np.sum(
+            [node_keys.get_values(tmm, getattr(kind, name), numbers) for name in _LOADS], axis=0
+        )
+        g = np.concatenate(
+            [
+                node_keys.coupling_values(couplings)
+                for couplings in (tmm.conductive_couplings, tmm.radiative_couplings)
+            ]
+        )
+        if len(g) != len(layout.i):
+            raise ValueError("A ForwardStep serves one model: this one has other conductors.")
+        total, weighted = _sums(layout, g, temps, temps - offset + tabs, stefan)
         result = temps.copy()
         diffusive = layout.moving & (capacity > 0.0)
         result[diffusive] = ((capacity * temps + loads + weighted) / (capacity + total))[diffusive]
-        balances = self._balances_of(np.flatnonzero(layout.moving & (capacity <= 0.0)), i, j, size)
-        conductances = g[balances.conductors]
-        ends = zip(balances.starts[:-1], balances.starts[1:], strict=True)
-        for k, (start, end) in zip(balances.nodes, ends, strict=True):  # in node order
-            weights = conductances[start:end]
-            weight = weights.sum()
+        balances = self._balances_of(np.flatnonzero(layout.moving & (capacity <= 0.0)), layout)
+        # "clip" because "raise" fills a copy first; every position is one of g.
+        np.take(g, balances.conductors, out=balances.conductances, mode="clip")
+        for node, conductances, others in balances.groups:  # in node order
+            weight = np.add.reduce(conductances)
             if weight > 0.0:
-                near = result[balances.others[start:end]]
-                result[k] = (loads[k] + float(weights @ near)) / weight
+                near = result[others]
+                result[node] = (loads[node] + float(conductances @ near)) / weight
         return numbers[layout.moving], result[layout.moving]
 
     def apply(self, model: Any, view: ThermalModelView, step: float) -> None:
@@ -177,13 +211,4 @@ class ForwardStep:
         stefan = float(control.get("STEFAN", _STEFAN))
         offset = view.temperature_offset
         numbers, temps = self.predict(tmm, step, offset=offset, tabs=tabs, stefan=stefan)
-        nodes = tmm.nodes
-        if numbers.size and int(numbers.max()) >= _FIRST_SUBMODEL_KEY:
-            for key, value in zip(numbers, temps, strict=True):
-                node_keys.set_value(nodes, "T", int(key), float(value))
-            return
-        if hasattr(nodes, "set_values"):
-            nodes.set_values(pcc.tmm.NodeAttribute.T, numbers, temps)
-            return
-        for number, value in zip(numbers, temps, strict=True):  # pragma: no cover - older cores
-            nodes.set_T(int(number), float(value))
+        node_keys.set_values(tmm, pcc.tmm.NodeAttribute.T, numbers, temps)
