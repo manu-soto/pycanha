@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from pycanha.io.esatan import DeckNotSupportedError, DeckRun, run
+from pycanha.io.esatan.ops import OpsRuntimeError
 
 from .ops.blocks import fixed_form
 
@@ -71,6 +72,138 @@ KTAB(2) = 1, 2;"""
 def _deg_c(result: DeckRun, solution: str = "steady") -> np.ndarray:
     values: np.ndarray = np.asarray(result.solutions[solution].T.values) - TABS
     return values
+
+
+def _ends(start: float, loads: list[tuple[float, float]], sink: float = 0.0) -> list[float]:
+    """The ends of 60 s Crank-Nicolson steps with the loads of their two ends."""
+    found = [start]
+    for before, after in loads:
+        rate, flow = 100.0 / 60.0, 0.5 * (before + after) + 0.5 * sink
+        found.append(((rate - 0.25) * found[-1] + flow) / (rate + 0.25))
+    return found
+
+
+def test_the_expressions_are_evaluated_in_the_order_of_the_file(tmp_path: Path) -> None:
+    """One that reads another above it has its new value; one below it, the value before."""
+    given: dict[str, Any] = {
+        "execution": TRANSIENT,
+        "variables2": ("QLD = QLD + 1.0D0",),
+        "iteration": "esatan",
+    }
+    each = [5.0, 6.0, 7.0]
+    result = _run(tmp_path, two="T = 20.0, C = 100.0, QI = QI1 * 3.0", **given)
+    found = _deg_c(result, "transient")
+    assert found[:, 0] == pytest.approx(_ends(20.0, [(q, q) for q in each]))
+    assert found[:, 1] == pytest.approx(_ends(20.0, [(3 * q, 3 * q) for q in each]))
+    result = _run(
+        tmp_path,
+        hot="T = 20.0, C = 100.0, QI = QI2 * 3.0",
+        two="T = 20.0, C = 100.0, QI = QLD",
+        **given,
+    )
+    late = [(3 * before, 3 * after) for before, after in zip([5.0, *each], each, strict=False)]
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(_ends(20.0, late))
+
+
+@pytest.mark.parametrize("variables1", [("CONTINUE",), ("QI2 = 40.0D0",)])
+def test_a_load_that_follows_another_is_the_same_load(
+    tmp_path: Path, variables1: tuple[str, ...]
+) -> None:
+    """Two equal nodes, the second with the first one's load: none of their data changes."""
+    result = _run(
+        tmp_path,
+        hot="T = 20.0, C = 100.0, QI = 60.0 - 1.5 * T1",
+        two="T = 20.0, C = 100.0, QI = QI1",
+        execution=TRANSIENT,
+        variables1=variables1,
+        iteration="esatan",
+    )
+    found = _deg_c(result, "transient")
+    assert found[:, 1] == pytest.approx(found[:, 0], abs=1e-9)
+    assert abs(found[-1, 0] - 20.0) > 1.0
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+@pytest.mark.parametrize("power", ["QLD", "QLD * 2.0 - 0.25 * T1"])
+def test_a_genmor_that_is_not_reached_leaves_the_values(
+    tmp_path: Path, iteration: str, power: str
+) -> None:
+    result = _run(
+        tmp_path,
+        hot=f"T = 20.0, C = 100.0, QI = {power}",
+        execution=TRANSIENT,
+        variables1=("IF (STEPCT .EQ. 0 .AND. LOOPCT .EQ. 0) THEN", "GENMOR", "ENDIF"),
+        variables2=("QLD = QLD + 1.0D0",),
+        iteration=iteration,
+    )
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(_ends(20.0, [(5.0, 5.0)] * 3))
+
+
+def test_a_solution_starts_with_what_the_one_before_left(tmp_path: Path) -> None:
+    """The first statements read the load of the last solution, though its data are others."""
+    result = _run(
+        tmp_path,
+        execution=("CALL SOLVFM", "QLD = 9.0D0", "NK = 4", "CALL SOLVFM"),
+        variables1=("IF (NK .EQ. 4) THEN", "QI2 = QI1", "NK = 5", "ENDIF"),
+    )
+    assert _deg_c(result)[-1] == pytest.approx([18.0, 10.0, 0.0])
+    result = _run(
+        tmp_path,
+        initial=("QI1 = 20.0D0",),
+        variables1=("IF (NK .EQ. 3) THEN", "QI2 = QI1", "NK = 5", "ENDIF"),
+    )
+    assert _deg_c(result)[-1] == pytest.approx([10.0, 40.0, 0.0])
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+def test_a_heater_measures_what_the_statements_of_the_block_would(
+    tmp_path: Path, iteration: str
+) -> None:
+    """A sink that goes 5, 10, 15 deg C, by its expression: the heater reads the one before."""
+    given: dict[str, Any] = {
+        "sink": "QLD",
+        "execution": TRANSIENT,
+        "variables2": ("QLD = QLD + 5.0D0",),
+        "iteration": iteration,
+    }
+    heater = (
+        "CALL HEATER_DEFINE('H1', 'SINK', 7.0D0, 8.0D0, 1, 'TWO', 0, 0, 10.0D0, 0, "
+        "1.0D0, 1.0D0, 1, 1, 1, 1.0D0, 1.0D0, 0.0D0)"
+    )
+    own = ("QI2 = 0.0D0", "IF (T9 .LT. 7.0D0) QI2 = 10.0D0")
+    found = _deg_c(_run(tmp_path, initial=(heater,), **given), "transient")
+    expected = _deg_c(_run(tmp_path, variables1=own, **given), "transient")
+    assert found == pytest.approx(expected, abs=1e-9)
+    late = [(12.5, 12.5), (15.0, 5.0), (7.5, 7.5)]
+    assert found[:, 1] == pytest.approx(_ends(20.0, late), abs=1e-7)
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+@pytest.mark.parametrize(
+    ("routine", "written"),
+    [
+        ("GETGL(CURRENT, D1, D9)", "GL(1, 9)"),
+        ("FLUXL(D9, D9, D1, D1)", "GL(1, 9) * (T1 - T9)"),
+        ("FLUXGL('SINK', CURRENT, 'HOT', CURRENT)", "GL(1, 9) * (T1 - T9)"),
+    ],
+)
+def test_a_library_routine_reads_what_the_statements_would(
+    tmp_path: Path, iteration: str, routine: str, written: str
+) -> None:
+    """A conductor and a sink that change with T1 and with time, as the block before left them."""
+    given: dict[str, Any] = {
+        "link": "0.5 + 0.01 * T1",
+        "sink": "QLD",
+        "execution": TRANSIENT,
+        "variables2": ("QLD = QLD + 5.0D0",),
+        "iteration": iteration,
+    }
+    found, expected = (
+        _deg_c(_run(tmp_path, variables1=(f"QI2 = 3.0D0 * {power}",), **given), "transient")
+        for power in (routine, written)
+    )
+    assert found == pytest.approx(expected, abs=1e-9)
+    assert abs(expected[-1, 1] - 20.0) > 1.0
 
 
 @pytest.mark.parametrize(
@@ -378,6 +511,25 @@ def test_the_initial_temperature_of_a_submodel_uses_its_own_constants(tmp_path: 
     assert 22.0 in start.round(9).tolist()
 
 
+def test_the_initial_temperature_of_a_submodel_is_computed_with_its_first_statements(
+    tmp_path: Path,
+) -> None:
+    """After what its own $VARIABLES1 changes, and before that of the model above runs."""
+    for blocks, start in (
+        ({"leaf_blocks": _blocks({"VARIABLES1": ("QLE = 12.0D0",)})}, 24.0),
+        ({"panel_blocks": _blocks({"VARIABLES1": ("LEAF:QLE = 12.0D0",)})}, 14.0),
+    ):
+        names = {"leaf_t": "QLE * 2.0", "leaf_q": "0.0", "panel_q": "0.0"}
+        names |= dict.fromkeys(
+            ("panel_link", "main_link", "leaf_blocks", "panel_blocks", "main_blocks"), ""
+        )
+        text = TREE.format(**names | blocks, execution=fixed_form(*TRANSIENT))
+        deck = tmp_path / "tree.d"
+        deck.write_text(text, encoding="latin-1")
+        found = np.asarray(run(deck).solutions["transient"].T.values)[0] - TABS
+        assert start in found.round(9).tolist()
+
+
 # -- what is said before solving ---------------------------------------------------------
 
 
@@ -456,6 +608,45 @@ def test_an_element_starts_a_routines_array(
         ),
     )
     assert _deg_c(result)[-1, 0] == pytest.approx(expected / 0.5)
+
+
+@pytest.mark.parametrize(
+    ("call", "routine", "expected"),
+    [
+        ("CALL PICK(QLD, X)", ("DOUBLE PRECISION A(1), X", "X = A(1)", "A(1) = 1.0D0"), 6.0),
+        ("CALL PICK(W, X)", ("DOUBLE PRECISION A, X", "X = A", "A = 1.0D0"), 5.0),
+        ("CALL PICK(W, X)", ("DOUBLE PRECISION A, X", "CALL INNER(A, X)"), 7.0),
+    ],
+)
+def test_a_value_and_an_array_are_passed_for_each_other(
+    tmp_path: Path, call: str, routine: tuple[str, ...], expected: float
+) -> None:
+    """A single value is an array's only element, and an array its first for a single value."""
+    inner = ("SUBROUTINE INNER(A, X)", "DOUBLE PRECISION A(2), X", "X = A(1) + A(2) - 1.0D0", "END")
+    result = _run(
+        tmp_path,
+        hot="T = 20.0, C = 100.0",
+        subroutines=("SUBROUTINE PICK(A, X)", *routine, "END", *inner),
+        variables1=(
+            *("DOUBLE PRECISION X, W(2)", "QLD = 5.0D0", "W(1) = 4.0D0", "W(2) = 4.0D0"),
+            *(call, "QI1 = X + (W(1) - 4.0D0) * 0.0D0"),
+            *("IF (W(1) .EQ. 1.0D0) QI1 = X + 1.0D0", "IF (QLD .EQ. 1.0D0) QI1 = X + 1.0D0"),
+        ),
+    )
+    assert _deg_c(result)[-1, 0] == pytest.approx(expected / 0.5)
+
+
+def test_a_single_value_has_no_second_element(tmp_path: Path) -> None:
+    routine = ("SUBROUTINE PICK(A, X)", "DOUBLE PRECISION A(2), X", "X = A(2)", "END")
+    block = ("DOUBLE PRECISION X", "CALL PICK(QLD, X)", "QI1 = X")
+    with pytest.raises(OpsRuntimeError, match=r"A\(2\) is past the end of .*QLD"):
+        _run(tmp_path, subroutines=routine, variables1=block, hot="T = 20.0, C = 100.0")
+
+
+def test_a_text_may_be_filled_part_by_part(tmp_path: Path) -> None:
+    block = ("CHARACTER*4 S", "S(1:2) = 'AB'", "S(3:4) = 'CD'", "GENMOR")
+    result = _run(tmp_path, variables1=(*block, "IF (S .EQ. 'ABCD') QI1 = 7.0D0"))
+    assert _deg_c(result)[-1, 0] == pytest.approx(14.0)
 
 
 def test_the_elements_of_an_array_of_the_model_passed_whole_are_refused(tmp_path: Path) -> None:

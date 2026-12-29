@@ -146,12 +146,14 @@ Expressions in the data blocks
 An entity that ``$NODES`` or ``$CONDUCTORS`` gives by an expression, as in
 ``QI = QLOAD * 2.0`` or ``GL(1, 2) = K1 * T1``, is evaluated when ESATAN-TMS
 does it: at the end of each ``$VARIABLES1`` of the model that defines it, or
-where that block says ``GENMOR``. So
+where that block says ``GENMOR``, and nowhere else. If the block does not come to
+its ``GENMOR``, in an ``IF`` for example, the entity keeps its value. So
 
 * the expression replaces a value that the same ``$VARIABLES1`` assigned to the
   entity. To change it, change the constants the expression reads, or assign it
   after ``GENMOR``;
-* the statements of ``$VARIABLES1`` read the value of the evaluation before;
+* the statements of ``$VARIABLES1`` and the heaters, which are evaluated before
+  them, read the value of the evaluation before, be it of an earlier solution;
 * the blocks of a submodel, with its expressions, run before those of the model
   that holds it, which has the last word;
 * a heater cannot give its power to a node whose ``QI`` (``QR``) is an
@@ -159,8 +161,8 @@ where that block says ``GENMOR``. So
 
 The temperature of a node that is not a boundary node is an initial value: its
 expression is evaluated once, when the first solution starts, with what
-``$INITIAL`` and that first ``$VARIABLES1`` have changed. A temperature assigned
-before stays. While ``STATST`` has made the node a boundary, its temperature is
+``$INITIAL`` and the first ``$VARIABLES1`` of its own model and of the submodels
+in it have changed. A temperature assigned before stays. While ``STATST`` has made the node a boundary, its temperature is
 the expression, as that of any boundary node; and the expression of a boundary
 node that ``STATST`` has made diffusive rests until it is a boundary again.
 
@@ -168,6 +170,25 @@ Expressions are evaluated in the order of the file, so one that reads an entity
 given by a later expression reads, in ESATAN-TMS, what the evaluation before
 gave. ``iteration="esatan"`` does the same; the converged steps of the default
 use the present value.
+
+
+Heaters
+-------
+
+``HEATER_DEFINE``, ``HEATER_QR_DEFINE``, ``HEATER_RESET`` and ``HEATER_STATUS``
+work as in ESATAN-TMS, which has some rules that are easy to miss:
+
+* defining a heater again gives it the initial state of the new call. Its totals
+  go on: only ``HEATER_RESET`` sets them to zero;
+* after ``SOLVFM`` every heater is on, whatever its initial state, for as long as
+  its sensor stays between its two temperatures. Define it again before the
+  transient to start from another state;
+* the duty cycle is the time on over the length of all the time steps, also when
+  ``TIMEO`` is set back between two solutions.
+
+``$VARIABLES1`` can define a heater, or define it again, but only in the first
+call of a time step (``LOOPCT = 0``) if its load array is new to it. Within the
+iterations of a step or of ``SOLVFM`` the run stops there with an error.
 
 
 Differences from ESATAN-TMS
@@ -178,7 +199,8 @@ Differences from ESATAN-TMS
   that depend on temperatures only in the first two iterations unless
   ``METHOD = 2``. pycanha gives the temperatures ESATAN-TMS approaches with a
   small ``RELXCA`` and ``METHOD = 2``; ``iteration="esatan"`` iterates as
-  ESATAN-TMS does.
+  ESATAN-TMS does. Where an iteration stops is not the same to the last one: with
+  a large ``RELXCA`` the results of that mode can differ by some times its value.
 * The power of a proportional heater, or of one whose load is a table of its
   node's temperature, stays in ESATAN-TMS that of the second iteration, so it
   depends on how the step is iterated. The transients of a model with such a

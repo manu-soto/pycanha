@@ -268,6 +268,11 @@ class OpsRun:
             id(block): any(isinstance(stmt, ir.Genmor) for stmt in block.statements())
             for block in self.blocks["$VARIABLES1"]
         }
+        self.formulas.placed_by_blocks(
+            block.submodel
+            for block in self.blocks["$VARIABLES1"]
+            if self._places_formulas[id(block)]
+        )
         self.defines_heaters = defines_heaters
         self._running = ""  # The submodel of the block that runs, for its GENMOR.
         self.stefan = stefan if stefan is not None else _stefan_setter(model)
@@ -278,7 +283,7 @@ class OpsRun:
         self._progress: _Progress | None = None
         self._forward = ForwardStep()
         self._point_iteration = False
-        self._heaters_held: Any = None
+        self._heaters = view.heater_states
         self._follows = False
         self._dampt_noted: set[float] = set()
         library = library if library is not None else default_library()
@@ -333,7 +338,7 @@ class OpsRun:
         self._set("SOLVER", "SSTH")
         self._set("MODULE", "SOLVFM")
         self._set("LOOPCT", 0)
-        self.formulas.evaluate_all()
+        self.formulas.start()
         self._heaters_now(steady=True, start=True)
         self._block("$VARIABLES1")
         callbacks = self.model.callbacks
@@ -346,12 +351,16 @@ class OpsRun:
             done += 1
             self._set("LOOPCT", done)
             self._block("$VARIABLES1")
+            if self._heaters.waiting:
+                raise _late_table(done)
 
         callbacks.solver_loop = iteration
         callbacks.active = True
+        self._heaters.locked = True
         try:
-            solver.initialize()
-            solver.solve()
+            with self.formulas.alone():
+                solver.initialize()
+                solver.solve()
             if not getattr(solver, "converged", True):
                 self._not_converged("SOLVFM", f"after {done} iterations")
             solver.deinitialize()
@@ -359,8 +368,10 @@ class OpsRun:
             # The registry takes no None: an empty callable stands for "none".
             callbacks.solver_loop = previous[0] if previous[0] is not None else _nothing
             callbacks.active = previous[1]
+            self._heaters.locked = False
         self._set("LOOPCT", done)
         self._heaters_now(steady=True, start=False)
+        self._heaters.after_steady()
         self._block("$VARIABLES1")
         self._set("STEPCT", self._integer("STEPCT") + 1)
         self._block("$VARIABLES2")
@@ -375,15 +386,14 @@ class OpsRun:
         itself: before a solution (``start``) and after a steady one, at
         ``TIMEM``.
         """
-        tmm = self.view.tmm
-        heaters = getattr(tmm, "heaters", None)
         read_arrays_again(self.view, solving=True)
-        if heaters is None or len(heaters) == 0:
+        if not len(self._heaters):
             return
+        tmm = self.view.tmm
         tmm.time = float(self.view.control.get("TIMEM", tmm.time))
         if start:
-            heaters.begin_solve(tmm, steady)
-        heaters.update(tmm)
+            self._heaters.begin(steady=steady)
+        self._heaters.update()
 
     def _iteration_settings(self, solver: Any) -> None:
         """``NLOOP`` and ``RELXCA`` of the deck, when it sets them."""
@@ -447,7 +457,7 @@ class OpsRun:
         self._set("TIMEO", start)
         self._set("TIMEN", first_end)
         self._set("TIMEM", start)
-        self.formulas.evaluate_all()
+        self.formulas.start()
         self._heaters_now(steady=False, start=True)
         self._block("$VARIABLES1")
         self._set("TIMEN", start)
@@ -458,9 +468,10 @@ class OpsRun:
             try:
                 self._solve_from(solver, grid, first, forward_done)
                 break
-            except _Restart as restart:  # a node status changed between two steps
+            except _Restart as restart:  # a node status or a heater's table changed
                 first, forward_done = restart.step, restart.forward_done
                 self.formulas.follow_statuses()
+                self._define_waiting_heaters()
             except OpsUnsupportedError as error:
                 # The solver's own refusal; one of a statement has its line.
                 error.partial = not error.line
@@ -469,6 +480,21 @@ class OpsRun:
             steps = f"in {self._unconverged} of its {grid.steps} time steps"
             self._not_converged("SLCRNC", steps)
         self._set("SOLVER", " ")
+
+    def _define_waiting_heaters(self) -> None:
+        """Those that waited for a solver to end; the PID ones cannot start again."""
+        if _has_pid_heaters(self.model):
+            raise OpsUnsupportedError(
+                "network changed between time steps with PID heaters",
+                "the solver starts again after the change, and with it the PID terms; ESATAN's "
+                "SLCRNC keeps them",
+            )
+        self._heaters.waiting = False
+        read_arrays_again(self.view, solving=True)
+
+    def _changed(self, progress: _Progress) -> bool:
+        """Whether the blocks changed what the solver at work cannot take as it runs."""
+        return self._heaters.waiting or _structure(self.model) != progress.structure
 
     def _not_converged(self, routine: str, where: str) -> None:
         control = self.view.control
@@ -513,11 +539,6 @@ class OpsRun:
             callbacks.after_timestep,
             callbacks.active,
         )
-        heaters = getattr(self.view.tmm, "heaters", None)
-        # The point iteration's core pauses them with the formulas.
-        # With DAMPT, a power that follows a temperature is the converged step's.
-        free = self._point_iteration or grid.every_iteration or self._follows
-        self._heaters_held = None if free else heaters
         progress = _Progress(grid, _structure(self.model), "start", first, skip=forward_done)
         self._progress = progress
         callbacks.solver_loop = self._on_loop
@@ -525,8 +546,9 @@ class OpsRun:
         callbacks.after_timestep = self._on_step_end
         callbacks.active = True
         try:
-            for low, high in pieces:
-                _solve_piece(solver, progress, low, high)
+            with self.formulas.alone(), self._heaters.alone():
+                for low, high in pieces:
+                    _solve_piece(solver, progress, low, high)
         except _Restart:
             raise
         except Exception:
@@ -539,8 +561,6 @@ class OpsRun:
             callbacks.time_change = saved[1] if saved[1] is not None else _nothing
             callbacks.after_timestep = saved[2] if saved[2] is not None else _nothing
             callbacks.active = saved[3]
-            if self._heaters_held is not None:
-                self._heaters_held.active = True
         if progress.moved:
             old, new = grid.times(progress.step)
             raise OpsUnsupportedError(
@@ -557,6 +577,8 @@ class OpsRun:
         progress = self._current()
         if progress.phase == "start":
             progress.phase = "between"
+            if not progress.skip:
+                self._heaters.update()  # The solver has started its PID terms.
         elif progress.phase == "between":
             progress.phase = "forward"
             if progress.skip:  # run before the restart
@@ -571,24 +593,26 @@ class OpsRun:
             ):
                 self._set(name, value)
             self._set("LOOPCT", 0)
+            self._heaters.update()
             self._block("$VARIABLES1")  # the forward step, at the start temperatures
-            if _structure(self.model) != progress.structure:
+            if self._changed(progress):
                 raise _Restart(progress.step, forward_done=True)
         elif progress.phase == "backward":
             progress.iterations += 1
             self._set("LOOPCT", progress.iterations)
             # The core's point iteration takes the forward step itself.
             if progress.iterations == 1 and self.forward_step and not self._point_iteration:
-                self.formulas.hold()  # As the $VARIABLES1 at the start of the step left them.
                 self._forward.apply(self.model, self.view, progress.grid.step)
-                self.formulas.temperatures_moved()
             if progress.grid.every_iteration or progress.iterations <= 2:
+                self._heaters.update()
                 self._block("$VARIABLES1")
-                progress.moved = progress.moved or _structure(self.model) != progress.structure
-            else:
-                self.formulas.hold()
-            if progress.iterations == 2 and self._heaters_held is not None:
-                self._heaters_held.active = False  # Until the step ends, as ESATAN's.
+                if self._heaters.waiting:
+                    raise _late_table(progress.iterations)
+                progress.moved = progress.moved or self._changed(progress)
+            elif not self._point_iteration:
+                if self._follows:  # With DAMPT, the power is the converged step's.
+                    self._heaters.update()
+                self.formulas.refresh()
 
     def _on_time_change(self, context: Any) -> None:
         progress = self._current()
@@ -600,24 +624,24 @@ class OpsRun:
 
     def _on_step_end(self, context: object) -> None:
         progress = self._current()
-        if self._heaters_held is not None:
-            self._heaters_held.active = True
         step = progress.step
-        end = progress.grid.times(step)[1]
+        start, end = progress.grid.times(step)
         reached = getattr(context, "time", None)
         if reached is not None and abs(float(reached) - end) > _STEP_TOLERANCE * progress.grid.step:
             raise OpsUnsupportedError(
                 "transient solver with other time steps",
                 f"the solver's step {step + 1} ended at {float(reached)!r}, ESATAN's at {end!r}",
             )
-        self.formulas.hold()
+        if not self._point_iteration and not progress.grid.every_iteration:
+            self.formulas.refresh()
+        self._heaters.end_step(end - start)
         self._set("LOOPCT", progress.iterations)
         self._set("STEPCT", self._integer("STEPCT") + 1)
         self._block("$VARIABLES2")
         if progress.grid.output_after(step):
             self._outputs()
         progress.step, progress.phase = step + 1, "between"
-        if _structure(self.model) != progress.structure and step + 1 < progress.grid.steps:
+        if self._changed(progress) and step + 1 < progress.grid.steps:
             raise _Restart(step + 1, forward_done=False)
 
     def _outputs(self) -> None:
@@ -795,6 +819,16 @@ def _solve_piece(solver: Any, progress: _Progress, low: int, high: int) -> None:
     if progress.step != high:  # pragma: no cover - every core so far calls back
         msg = "the transient solver did not report every step"
         raise OpsRuntimeError(msg, code="OPS_SOLVER")
+
+
+def _late_table(iteration: int) -> OpsUnsupportedError:
+    """The refusal of a heater whose table the solver would need between two iterations."""
+    return OpsUnsupportedError(
+        "heater defined with another load array during the iterations of a solution",
+        "HEATER_DEFINE in $VARIABLES1 gives a heater a load array for the first time, or one of "
+        f"another kind or length, with LOOPCT = {iteration}; it can with LOOPCT = 0, or in "
+        "another block",
+    )
 
 
 def _has_pid_heaters(model: Any) -> bool:

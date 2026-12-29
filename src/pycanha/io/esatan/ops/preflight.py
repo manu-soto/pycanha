@@ -146,13 +146,24 @@ def reached_routines(
     return list(reached.values())
 
 
+#: What a library routine reads of the model without being given its name.
+_READ_BY = {
+    "GETGL": ("GL",),
+    "GETGR": ("GR",),
+    **dict.fromkeys(("FLUXGL", "FLUXL"), ("T", "GL")),
+    **dict.fromkeys(("FLUXGR", "FLUXR"), ("T", "GR")),
+    **dict.fromkeys(("FLUXGT", "FLUXT"), ("T", "GL", "GR")),
+}
+
+
 def read_places(
     blocks: Iterable[ir.Block], routines: Sequence[UserRoutine], view: ThermalModelView
 ) -> set[Place]:
     """The node entities and conductors ``blocks`` and the routines they reach name.
 
     ``("QI", 3)``; and the kind alone, ``("QI",)``, where the text does not say
-    which: ``GL(N, 9)``, or the ``'QI'`` a library routine is given.
+    which: ``GL(N, 9)``, the ``'QI'`` a library routine is given, or what the
+    routine reads by itself (:data:`_READ_BY`).
     """
     blocks = list(blocks)
     found: set[Place] = set()
@@ -161,8 +172,12 @@ def read_places(
             for expr in (*_expressions(stmt), *([stmt] if isinstance(stmt, ir.Call) else [])):
                 args = () if isinstance(expr, ir.Name) else expr.args
                 found.update(
-                    (arg.value.strip().upper(),) for arg in args if isinstance(arg, ir.CharConst)
+                    (word,)
+                    for arg in args
+                    if isinstance(arg, ir.CharConst)
+                    for word in re.findall(r"\w+", arg.value.upper())
                 )
+                found.update((kind,) for kind in _READ_BY.get(expr.name.upper(), ()))
                 try:
                     given = _constants(args)
                     ref = view.lookup(expr.name)

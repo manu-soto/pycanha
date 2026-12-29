@@ -263,6 +263,10 @@ def test_several_solver_runs_with_pid_heaters_are_refused(monkeypatch: pytest.Mo
     with pytest.raises(OpsUnsupportedError) as caught:
         _run({}, *steps, "OUTINT = 150.0D0", "CALL SLCRNC")
     assert caught.value.construct == "SLCRNC in several runs of the solver with PID heaters"
+    switch = ("CALL STATST('N1', 'B')",)  # A run up to the change, and one after.
+    with pytest.raises(OpsUnsupportedError) as caught:
+        _run({}, *steps, "OUTINT = 200.0D0", "CALL SLCRNC", VARIABLES2=switch)
+    assert caught.value.construct == "network changed between time steps with PID heaters"
     _, records = _run({}, *steps, "OUTINT = 200.0D0", "CALL SLCRNC")  # one run
     assert sum(r[0] == "V2" for r in records) == 6
 

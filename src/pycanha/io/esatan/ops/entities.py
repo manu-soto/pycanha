@@ -47,6 +47,7 @@ from pycanha.tmm import keys as node_keys
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
+from .heater_states import HeaterStates
 from .network import CouplingIndex
 from .nodes import internal_number
 from .storage import Constant, FArray, Ref
@@ -462,6 +463,7 @@ class ThermalModelView:
         #: The heaters defined with arrays, by name (:mod:`.heaters`).
         self.heater_arrays: dict[str, Any] = {}
         self.heater_tables: dict[str, Any] = {}
+        self.heater_states = HeaterStates(self.tmm)
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
         for node, deck in (deck_temperatures or {}).items():
             key = self._key_of(node)

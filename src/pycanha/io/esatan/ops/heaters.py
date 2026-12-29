@@ -1,13 +1,10 @@
 """ESATAN's thermostatic heaters as pycanha-core's native heaters.
 
 ``HEATER_DEFINE`` and ``HEATER_QR_DEFINE`` define a heater in the model's
-:attr:`pycanha_core.tmm.ThermalMathematicalModel.heaters`; from then on the
-solvers evaluate it themselves, with no callback of an operations block, as
-ESATAN's generated calls at the start of ``$VARIABLES1`` and ``$VARIABLES2``
-do: each evaluation measures the sensor nodes, sets the state and overwrites
-the QI (QR) of the load nodes, and each time step's end adds the step to the
-heater's totals.  ``HEATER_STATUS`` reads them, ``HEATER_RESET`` zeroes the
-totals (a blank name: every heater).
+:attr:`pycanha_core.tmm.ThermalMathematicalModel.heaters`.  Each evaluation
+measures the sensor nodes, sets the state and overwrites the QI (QR) of the load
+nodes; :mod:`.heater_states` says when, and keeps the totals that
+``HEATER_STATUS`` reads and ``HEATER_RESET`` zeroes (a blank name: every heater).
 
 Arguments as ESATAN-TMS takes them: temperatures in the deck's units (the
 model's offset is added, as for every temperature of the view); a node list
@@ -21,7 +18,8 @@ period, 3 and 7 read each load node's own temperature.  Each array becomes a
 table of the model's parameters, ``HEATER_TABLE_<name>`` (with a number after
 the name when two heaters' names differ only in characters a table's name does
 not take).  An array may get its last values after the call: the heater is
-defined once it has them, at the latest when a solution starts.
+defined once it has them, at the latest when a solution starts.  A table that a
+running solver does not know waits for the time step to be started again.
 
 Refused by name: a heater on a node whose QI (QR) the data blocks give by an
 expression, dependence 4 and 8 (a table of time and temperature), mode
@@ -146,6 +144,10 @@ class _Table:
     points: int
 
 
+class _TableLater(Exception):  # noqa: N818 - control flow, not an error
+    """A solver at work lets no table of the model come or go."""
+
+
 def _table_name(view: Any, heater: str) -> str:
     """The name of a heater's table, no other heater's: a table's has letters, digits and _."""
     taken = {table.name for other, table in view.heater_tables.items() if other != heater}
@@ -184,6 +186,8 @@ def _load_table(
             parameters.set_table_x(now.name, x)
             parameters.set_table_values(now.name, loads)
             return now.name
+        if view.heater_states.locked:
+            raise _TableLater
         if parameters.has_table(now.name):
             parameters.remove_table(now.name)
         parameters.add_table(now.name, table)
@@ -198,13 +202,19 @@ def _load_table(
 class _Arrays:
     """The arrays a heater is defined with, their values then, and how to define it."""
 
+    view: Any
     arrays: tuple[FArray, ...]
     define: Callable[[], None]
     values: list[list[Value | None]] | None = None
     """``None`` until the heater is defined."""
 
     def define_now(self) -> None:
-        self.define()
+        """Define it, or have the run stop its solver first when its table is another."""
+        try:
+            self.define()
+        except _TableLater:
+            self.view.heater_states.waiting = True
+            return
         self.values = [list(array.values) for array in self.arrays]
 
     def complete(self) -> bool:
@@ -332,10 +342,11 @@ def _define(context: CallContext, args: Sequence[Ref | FArray | CName], load: st
         except ValueError as exc:
             raise OpsRuntimeError(f"{context.name}: {exc}", code="OPS_HEATER") from exc
 
-    arrays = _Arrays(_model_arrays(context, args[6], args[9] if depend else None), define)
+    arrays = _Arrays(view, _model_arrays(context, args[6], args[9] if depend else None), define)
     if arrays.complete():
         arrays.define_now()
     view.heater_arrays[name] = arrays
+    view.heater_states.defined(name, initially_on=heater.initially_on)
 
 
 def _heater_define(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
@@ -347,35 +358,26 @@ def _heater_qr_define(context: CallContext, args: Sequence[Ref | FArray | CName]
 
 
 def _known(context: CallContext, view: Any, name: str) -> None:
-    if name not in view.tmm.heaters:
+    if name not in view.tmm.heaters and name not in view.heater_arrays:
         msg = f"{context.name}: no heater {name!r}"
         raise OpsRuntimeError(msg, code="OPS_HEATER")
-
-
-def _time(view: Any) -> float:
-    control = getattr(view, "control", {}) or {}
-    return float(control.get("TIMEN", view.tmm.time))
 
 
 def _heater_reset(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     view = _view(context)
     name = _text(args[0])
-    if not name.strip():
-        view.tmm.heaters.reset_all(_time(view))
-        return
-    _known(context, view, name)
-    view.tmm.heaters.reset(name, _time(view))
+    if name.strip():
+        _known(context, view, name)
+    for one in [name] if name.strip() else {*view.tmm.heaters.names, *view.heater_arrays}:
+        view.heater_states.reset(one)
 
 
 def _heater_status(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     view = _view(context)
     name = _text(args[0])
     _known(context, view, name)
-    status = view.tmm.heaters.status(name)
-    measured = (
-        status.measured_temperature - float(view.temperature_offset) if status.evaluated else 0.0
-    )
-    _ref(args[2]).set(measured)
+    status = view.heater_states.status(name)
+    _ref(args[2]).set(status.measured - float(view.temperature_offset) if status.evaluated else 0.0)
     _ref(args[3]).set(1 if status.on else 0)
     _ref(args[4]).set(status.power)
     _ref(args[5]).set(status.switch_ons)

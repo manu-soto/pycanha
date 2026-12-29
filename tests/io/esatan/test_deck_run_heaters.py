@@ -39,11 +39,12 @@ def _heater(
     band: tuple[str, str] = ("500.0D0", "501.0D0"),
     transient: int = 1,
     depends: int = 0,
+    state: int = 1,
 ) -> str:
     """HEATER_DEFINE on the nodes HOT, always on by default."""
     return (
         f"CALL HEATER_DEFINE('{name}', '{on}', {band[0]}, {band[1]}, 1, '{on}', {shares}, "
-        f"{depends}, {power}, {load}, 1.0D0, 1.0D0, {transient}, 1, 1, 1.0D0, 1.0D0, 0.0D0)"
+        f"{depends}, {power}, {load}, 1.0D0, 1.0D0, {transient}, {state}, 1, 1.0D0, 1.0D0, 0.0D0)"
     )
 
 
@@ -288,6 +289,89 @@ def test_a_load_array_may_be_named_again_during_a_transient(tmp_path: Path) -> N
     for _ in range(4):
         expected.append(_step(expected[-1], 20.0, 20.0))
     assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-7)
+
+
+@pytest.mark.parametrize("iteration", ITERATIONS)
+def test_a_heater_takes_another_load_array_with_the_step(
+    tmp_path: Path, iteration: Literal["direct", "esatan"]
+) -> None:
+    """Defined again in $VARIABLES1, it has already given its load for the start of the step."""
+    arrays = (
+        "PWR(2, 2) = 0.0, 10.0, 10000.0, 10.0;\nPWS(2, 3) = 0.0, 20.0, 9.0, 20.0, 10.0, 20.0;\n"
+    )
+    given: dict[str, Any] = {
+        "arrays": arrays,
+        "initial": (_heater(load="PWR", depends=1),),
+        "execution": TRANSIENT,
+        "iteration": iteration,
+    }
+    other = "IF (TIMEN .GT. 100.0D0 .AND. LOOPCT .EQ. {}) THEN"
+    block = (_heater(load="PWS", depends=1), "ENDIF")
+    result = _run(tmp_path, variables1=(other.format(0), *block), **given)
+    expected = [20.0]
+    for before, after in ((10.0, 10.0), (10.0, 20.0), *[(20.0, 20.0)] * 3):
+        expected.append(_step(expected[-1], before, after))
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-7)
+    with pytest.raises(OpsUnsupportedError, match="LOOPCT = 1") as caught:
+        _run(tmp_path, variables1=(other.format(1), *block), **given)
+    assert caught.value.construct.startswith("heater defined with another load array")
+
+
+#: A heater of 10 W whose sensor stays between its two temperatures.
+BETWEEN = ("0.0D0", "100.0D0")
+
+
+@pytest.mark.parametrize("iteration", ITERATIONS)
+@pytest.mark.parametrize(("again", "power"), [(None, 10.0), (0, 0.0), (1, 10.0)])
+def test_a_steady_state_leaves_a_heater_on(
+    tmp_path: Path, iteration: Literal["direct", "esatan"], again: int | None, power: float
+) -> None:
+    """Whatever its initial state, until it is defined again."""
+    redefined = () if again is None else (_heater(band=BETWEEN, state=again),)
+    result = _run(
+        tmp_path,
+        initial=(_heater(band=BETWEEN, state=0),),
+        execution=("CALL SOLVFM", *redefined, *TRANSIENT),
+        iteration=iteration,
+    )
+    expected = [10.0 / GL]
+    for _ in range(5):
+        expected.append(_step(expected[-1], power, power))
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-7)
+
+
+@pytest.mark.parametrize(("first", "then"), [(1, 0), (0, 1)])
+def test_a_heater_defined_again_starts_from_its_initial_state(
+    tmp_path: Path, first: int, then: int
+) -> None:
+    result = _run(
+        tmp_path,
+        initial=(_heater(band=BETWEEN, state=first),),
+        execution=TRANSIENT,
+        variables2=(
+            *("IF (TIMEN .GT. 100.0D0 .AND. TIMEN .LT. 130.0D0) THEN",),
+            *(_heater(band=BETWEEN, state=then), "ENDIF"),
+        ),
+    )
+    expected = [20.0]
+    for power in (10.0 * first,) * 2 + (10.0 * then,) * 3:
+        expected.append(_step(expected[-1], power, power))
+    assert _deg_c(result, "transient")[:, 0] == pytest.approx(expected, abs=1e-7)
+
+
+def test_the_totals_are_of_all_the_steps_though_the_time_is_set_back(tmp_path: Path) -> None:
+    """On for the 300 s of a solution, and off for those of the next, which starts at 0 again."""
+    status = "CALL HEATER_STATUS('H1', CURRENT, X, I, X, NS, TON, DC)"
+    result = _run(
+        tmp_path,
+        initial=(_heater(band=BETWEEN, state=1),),
+        execution=(
+            *TRANSIENT,
+            *("TIMEO = 0.0D0", _heater(band=BETWEEN, state=0)),
+            *("CALL SLCRNC", status, "T9 = 100.0D0 * DC + TON / 300.0D0", "CALL SOLVFM"),
+        ),
+    )
+    assert _deg_c(result, "steady")[-1, -1] == pytest.approx(51.0)
 
 
 def test_a_damped_step_ends_with_the_power_at_its_own_temperature(tmp_path: Path) -> None:
