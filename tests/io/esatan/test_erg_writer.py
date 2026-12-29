@@ -198,6 +198,59 @@ def test_a_sector_keeps_its_opening_angle(tmp_path: Path) -> None:
     assert cylinder.surface_area() == pytest.approx(math.pi / 2, rel=FORMAT_PRECISION)
 
 
+def node_centres(model: GeometryModel) -> dict[int, tuple[float, np.ndarray]]:
+    """Each side-1 node's area and centre in the model's frame, from the cut mesh."""
+    mesh = model.mesh
+    corners = np.asarray(mesh.vertices, dtype=float)[np.asarray(mesh.triangles, dtype=np.int64)]
+    area = 0.5 * np.linalg.norm(
+        np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1
+    )
+    faces = np.asarray(mesh.face_ids, dtype=np.int64)
+    owner = np.asarray(mesh.node_numbers, dtype=np.int64)[faces - faces % 2]
+    centres = corners.mean(axis=1)
+    return {
+        int(node): (
+            float(area[owner == node].sum()),
+            np.average(centres[owner == node], axis=0, weights=area[owner == node]),
+        )
+        for node in np.unique(owner)
+    }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "SHELL_SCS_CYLINDER(radius = 1.0, hmax = 1.0",
+        "SHELL_SCS_DISC(rmax = 1.0, rmin = 0.2",
+        "SHELL_SCS_CONE(semi_ang = 25.0, hmin = 0.2, hmax = 1.0",
+        "SHELL_SCS_SPHERE(radius = 0.7, lat_min = -40.0, lat_max = 55.0",
+        "SHELL_SCS_PARABOLOID(flength = 0.3, hmax = 0.9",
+    ],
+)
+@pytest.mark.parametrize("sweep", [(60.0, 90.0), (-30.0, 250.0), (90.0, 450.0)])
+def test_a_sector_is_written_from_the_angle_it_starts_at(
+    tmp_path: Path, source: str, sweep: tuple[float, float]
+) -> None:
+    """The datum was written as the start of the sweep: 60 to 90 degrees came back as 0 to 90.
+
+    The nodes are compared where they are, so that a full turn which starts elsewhere keeps its
+    divisions in place too.
+    """
+    angle = "long_" if "SPHERE" in source else "ang"
+    body = (
+        f"GEOMETRY S;\nS = {source}, {angle}min = {sweep[0]}, {angle}max = {sweep[1]}, "
+        f"nodes1 = 3, nodes2 = 3, nbase1 = 1, nbase2 = 101, opt1 = Paint, opt2 = Paint);\n"
+        "M = S;\n"
+    )
+    first, second = round_trip(tmp_path, body)
+    before, after = node_centres(first), node_centres(second)
+    assert len(before) == 9
+    assert before.keys() == after.keys()
+    for node, (area, centre) in before.items():
+        assert after[node][0] == pytest.approx(area, rel=1e-4)
+        np.testing.assert_allclose(after[node][1], centre, atol=1e-4)
+
+
 def test_a_shell_coordinate_primitive_keeps_its_radius(tmp_path: Path) -> None:
     """These carry a unit datum and a separate radius; measuring the frame is wrong."""
     body = (
