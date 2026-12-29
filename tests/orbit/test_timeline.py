@@ -178,6 +178,33 @@ def test_event_step_and_rows_are_checked() -> None:
         dataclasses.replace(tl, position=np.zeros((5, 3)))
 
 
+def test_an_ephemeris_in_kilometres_is_refused() -> None:
+    """Its positions would lie inside the planet, and with no sunlight at any of them."""
+    metres = np.array([[7.0e6, 0.0, 0.0], [7.0e6, 1.0e5, 0.0]])
+    velocity = np.array([[0.0, 7.5e3, 0.0], [0.0, 7.5e3, 0.0]])
+
+    def craft(position: np.ndarray) -> orb.Mission:
+        orbit = orb.Ephemeris(time=np.array([0.0, 13.0]), position=position, velocity=velocity)
+        return orb.Mission(planet=PLANET, sun=orb.Sun(), orbit=orbit, attitude=NADIR)
+
+    assert len(craft(metres).timeline()) == 2
+    with pytest.raises(ValueError, match=r"position 0 is 7000 m from .* in metres"):
+        craft(metres / 1.0e3).timeline()
+
+
+def test_positions_on_the_ground_are_taken() -> None:
+    """Rounding, or the planet's flattening, leaves them a little inside its sphere."""
+    angle = np.linspace(0.0, 1.5, 40)
+    unit = np.stack([np.cos(angle), np.zeros(40), np.sin(angle)], axis=-1)
+    flat = 1.0 - np.sin(angle) ** 2 / 298.257
+    for ground in (PLANET.radius * unit, PLANET.radius * flat[:, None] * unit):
+        orbit = orb.Ephemeris(
+            time=np.arange(40.0), position=ground, velocity=np.gradient(ground, axis=0)
+        )
+        craft = orb.Mission(planet=PLANET, sun=orb.Sun(), orbit=orbit, attitude=NADIR)
+        assert len(craft.timeline()) == 40
+
+
 def test_argument_checks() -> None:
     m = mission()
     with pytest.raises(ValueError, match="exactly one"):
@@ -188,6 +215,8 @@ def test_argument_checks() -> None:
         m.timeline(anomalies=[10.0, 5.0])
     with pytest.raises(ValueError, match="empty"):
         m.timeline(times=[])
+    with pytest.raises(ValueError, match="times must be finite, and entry 1"):
+        m.timeline(times=[0.0, np.nan, 600.0])
     names: dict[str, object] = {"eclipse": "umbral"}
     with pytest.raises(ValueError, match="umbral"):
         orb.Mission(planet=PLANET, sun=orb.Sun(), orbit=ORBIT, attitude=NADIR, **names)  # type: ignore[arg-type]

@@ -341,6 +341,13 @@ class Ephemeris:
         if not (t.size == r.shape[0] == v.shape[0]) or t.size < 2:
             msg = "an ephemeris needs at least two rows of time, position and velocity"
             raise ValueError(msg)
+        whole = np.isfinite(np.column_stack((t, r, v))).all(axis=1)
+        if not whole.all():
+            msg = (
+                f"the time, position or velocity in row {np.argmin(whole)} of the ephemeris "
+                "is not finite"
+            )
+            raise ValueError(msg)
         if np.any(np.diff(t) <= 0.0):
             msg = "ephemeris times must increase strictly"
             raise ValueError(msg)

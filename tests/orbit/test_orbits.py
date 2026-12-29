@@ -183,6 +183,11 @@ def test_ephemeris_checks_and_copies() -> None:
     with pytest.raises(ValueError, match="increase"):
         orb.Ephemeris(time=np.zeros(2), position=np.ones((2, 3)), velocity=np.ones((2, 3)))
     five = np.ones((5, 3))
+    for name in ("time", "position", "velocity"):  # a row that was missing in a file
+        rows = {"time": np.arange(3.0), "position": np.ones((3, 3)), "velocity": np.ones((3, 3))}
+        rows[name][1] = np.nan
+        with pytest.raises(ValueError, match=r"row 1 .* not finite"):
+            orb.Ephemeris(**rows)
     with pytest.raises(ValueError, match=r"\(n, 3\)"):  # transposed input is refused
         orb.Ephemeris(time=np.arange(5.0), position=five.T, velocity=five)
     with pytest.raises(ValueError, match="7"):
