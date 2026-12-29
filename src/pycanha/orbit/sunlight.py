@@ -67,7 +67,9 @@ class SceneTracer:
     Each call traces one fresh snapshot at 1 W/m^2 with ``settings`` and sums
     the faces' total (direct plus reflected) power per node, in the order of
     :attr:`nodes`. ``settings`` is read at every call: change it only before a
-    :class:`Sunlight` starts its cache, so that all its traces share it.
+    :class:`Sunlight` starts its cache, so that all its traces share it. With
+    ``solar_diffuse`` at ``TALLY`` a trace leaves the light reflected
+    diffusely for ``absorb_diffuse_sources``, so a call is refused.
 
     Faces whose material names a solar absorptivity table (the scene's
     ``materials().absorptivity_solar_tables``) are also summed per node and
@@ -123,6 +125,12 @@ class SceneTracer:
                 "the scene's tabled solar absorptivities changed since this tracer was built "
                 "(update_materials): its loads would be scaled from the old ones. Build a new "
                 "SceneTracer, and a new Sunlight, for the new absorptivities"
+            )
+            raise ValueError(msg)
+        if self.settings.solar_diffuse == radiative.SolarDiffuse.TALLY:
+            msg = (
+                "settings.solar_diffuse is TALLY, which leaves the light reflected diffusely out "
+                "of the traced power: its loads would lack it. Set it to TRACE"
             )
             raise ValueError(msg)
         toward_craft = -np.asarray(direction, dtype=np.float64)
