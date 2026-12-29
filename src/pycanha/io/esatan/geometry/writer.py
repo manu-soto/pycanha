@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pycanha_core as pcc
 
-from ...shapes import Revolved, axis_of, full_turn, rim_of, rim_point, unit_rim
+from ...shapes import Revolved, axis_of, full_turn, rim_of, unit_rim
 from ..lang.diagnostics import DiagnosticCollector
 from .canonical import (
     BLOCKS,
@@ -597,12 +597,24 @@ def _quadrilateral(
     return "SHELL_QUADRILATERAL", _points(primitive, transform, ("1", "2", "3", "4"))
 
 
+def _start_of_sweep(primitive: Revolved) -> npt.NDArray[np.float64]:
+    """The unit radius direction at which the sweep starts.
+
+    The format has no start angle: a sweep starts at the third point it is
+    given.  That point is the primitive's datum turned by its start angle, for
+    a full turn too, because the divisions around it are counted from there.
+    """
+    return _rotated(unit_rim(primitive), axis_of(primitive), float(primitive.start_angle))
+
+
 def _revolved(primitive: Revolved, transform: Placement, radius: float) -> Arguments:
     """The frame shared by every surface of revolution, plus its sector limit."""
+    origin: npt.NDArray[np.float64] = np.asarray(primitive.p1, dtype=float)
+    start = origin + _start_of_sweep(primitive) * radius
     points = [
         ("point1", format_vector(_placed(primitive.p1, transform))),
         ("point2", format_vector(_placed(primitive.p2, transform))),
-        ("point3", format_vector(_placed(rim_point(primitive, radius), transform))),
+        ("point3", format_vector(_placed(start, transform))),
     ]
     points.extend(_sector_point(primitive, transform))
     return points
@@ -611,7 +623,8 @@ def _revolved(primitive: Revolved, transform: Placement, radius: float) -> Argum
 def _disc(primitive: pcc.gmm.Disc, transform: Placement, _d: DiagnosticCollector) -> Spelling:
     points = _revolved(primitive, transform, primitive.outer_radius)
     if primitive.inner_radius > 0.0:
-        inner = rim_point(primitive, primitive.inner_radius)
+        centre: npt.NDArray[np.float64] = np.asarray(primitive.p1, dtype=float)
+        inner = centre + _start_of_sweep(primitive) * primitive.inner_radius
         points.append(("point5", format_vector(_placed(inner, transform))))
     return "SHELL_DISC", points
 
@@ -791,7 +804,10 @@ def _cone_arguments(
     points = [
         ("point1", format_vector(_placed(apex, transform))),
         ("point2", format_vector(_placed(base, transform))),
-        ("point3", format_vector(_placed(base + unit_rim(primitive) * radius_base, transform))),
+        (
+            "point3",
+            format_vector(_placed(base + _start_of_sweep(primitive) * radius_base, transform)),
+        ),
     ]
     points.extend(_sector_point(primitive, transform))
     if radius_top > 0.0:
