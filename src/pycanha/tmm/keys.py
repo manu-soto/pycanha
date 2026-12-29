@@ -120,8 +120,10 @@ def set_value(nodes: Any, attribute: str, node_key: int, value: float) -> bool:
 
 def split_arrays(node_keys: ArrayLike) -> tuple[NDArray[np.int64], NDArray[np.uint16]]:
     """(numbers, submodels) of an array of keys."""
-    k = np.asarray(node_keys, dtype=np.int64).reshape(-1)
+    k = np.array(node_keys, dtype=np.int64).reshape(-1)
     named = k >= _SUBMODEL_BASE
+    if not named.any():
+        return k, np.full(len(k), ROOT, dtype=np.uint16)
     numbers = np.where(named, k % _SUBMODEL_BASE - _NUMBER_BIAS, k)
     submodels = np.where(named, k // _SUBMODEL_BASE, ROOT)
     return numbers.astype(np.int64), submodels.astype(np.uint16)

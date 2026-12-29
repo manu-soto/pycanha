@@ -32,9 +32,17 @@ if TYPE_CHECKING:
 
     from .ftypes import Value
     from .library import CallContext
+    from .model import ModelView
     from .storage import CName, FArray
 
-__all__ = ["ROUTINES", "internal_number", "node_table", "user_number"]
+__all__ = [
+    "ROUTINES",
+    "internal_number",
+    "node_entity",
+    "node_table",
+    "node_values",
+    "user_number",
+]
 
 
 def internal_number(numbers: Sequence[int], number: int) -> int:
@@ -78,6 +86,34 @@ def node_name(table: object, number: int) -> str:
     """A node as a report names it: its number, or ``panel:3`` for one of a submodel."""
     name: Callable[[int], str] = getattr(table, "node_name", str)
     return name(number)
+
+
+def node_entity(model: ModelView, entity: str, number: int) -> Ref:
+    """What the name ``T12`` is, for nodal entity ``T`` of node 12."""
+    found = model.lookup(f"{entity}{number}")
+    if not isinstance(found, Ref):
+        msg = f"{entity!r} is not a nodal entity of node {number}"
+        raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
+    return found
+
+
+def values_together(model: ModelView, entity: str, numbers: Sequence[int]) -> list[float] | None:
+    """The values of a nodal entity at the nodes ``numbers``, if the view reads them in one
+    go (:meth:`~.entities.ThermalModelView.node_values`).
+
+    ``None`` where it does not: read name by name, which says what is wrong with one.
+    """
+    read: Callable[[str, Sequence[int]], list[float] | None] | None
+    read = getattr(model, "node_values", None)
+    return None if read is None else read(entity, numbers)
+
+
+def node_values(model: ModelView, entity: str, numbers: Sequence[int]) -> list[float]:
+    """The values of a nodal entity at the nodes ``numbers``, together or name by name."""
+    values = values_together(model, entity, numbers)
+    if values is None:
+        values = [float(node_entity(model, entity, number).get()) for number in numbers]
+    return values
 
 
 def _integer(arg: Ref | FArray | CName) -> int:

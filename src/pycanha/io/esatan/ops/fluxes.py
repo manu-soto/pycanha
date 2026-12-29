@@ -36,8 +36,8 @@ from .ftypes import FType
 from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network, NodeTable
-from .network import conductors_between
-from .nodes import node_name, node_places
+from .network import joined_nodes
+from .nodes import node_name, node_places, node_values
 from .storage import Ref
 
 if TYPE_CHECKING:
@@ -97,22 +97,15 @@ def heat_flow(
     """The heat flowing into the nodes ``first`` from the nodes ``second``
     through the conductors of ``kinds`` (``"GL"``, ``"GR"``) of ``network``,
     with the temperatures, ``STEFAN`` and ``TABS`` of ``view``."""
-
-    def temperature(number: int) -> float:
-        ref = view.lookup(f"T{number}")
-        if not isinstance(ref, Ref):  # pragma: no cover - every node has a T
-            raise OpsRuntimeError(f"no temperature for node {number}")
-        return float(ref.get())
-
     flows: list[float] = []
     for kind in kinds:
-        i, j, value = conductors_between(network, kind, first, second)
-        nodes, place = np.unique(np.concatenate([i, j]), return_inverse=True)
-        t = np.array([temperature(n) for n in nodes.tolist()], dtype=np.float64)
+        joined, value = joined_nodes(network, kind, first, second)
+        nodes, at_first, at_second = joined.ends
+        t = np.array(node_values(view, "T", nodes), dtype=np.float64)
         if kind == "GR":
             tabs = control_value(view, "TABS", DEFAULT_TABS)
             t = control_value(view, "STEFAN", DEFAULT_STEFAN) * (t + tabs) ** 4
-        flows += (value * (t[place[len(i) :]] - t[place[: len(i)]])).tolist()
+        flows += (value * (t[at_second] - t[at_first])).tolist()
     return math.fsum(flows)
 
 

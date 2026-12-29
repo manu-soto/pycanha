@@ -34,7 +34,6 @@ by a data-block expression.
 
 from __future__ import annotations
 
-import math
 import re
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -48,7 +47,7 @@ from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
 from .heater_states import HeaterStates
-from .network import CouplingIndex
+from .network import CouplingIndex, Joined
 from .nodes import internal_number
 from .storage import Constant, FArray, Ref
 
@@ -143,6 +142,11 @@ _NOT_HELD = frozenset({"QAI", "QEI", "QSI"})
 #: Names a view keeps read (:meth:`ThermalModelView._of_node`): more than the blocks of a
 #: large deck name, and a bound for the reports, which ask for every entity of every node.
 KEPT_NAMES = 50_000
+#: The node attributes of the core by ESATAN's names, to read an entity of many nodes.
+_ATTRIBUTES = {
+    entity: getattr(pcc.tmm.NodeAttribute, attribute.upper())
+    for entity, attribute in ESATAN_NODE_ATTRS.items()
+}
 _COUPLINGS = {"GL": "conductive_couplings", "GR": "radiative_couplings"}
 _VERSIONS = {"GL": "conductive", "GR": "radiative"}  # of tmm.structure_versions()
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
@@ -194,14 +198,8 @@ class NodeEntity(Ref):
         return self.text
 
     def get(self) -> Value:
-        stored = float(self._get())
-        if self.written is not None:
-            # The deck's own value while the model still holds what it became:
-            # 25.3 + 273.15 - 273.15 is not 25.3 in floating point.
-            deck, held = self.written.get(self.number, (0.0, math.nan))
-            if held == stored:
-                return deck
-        return stored - self.offset
+        written = None if self.written is None else self.written.get(self.number)
+        return _in_deck(float(self._get()), self.offset, written)
 
     def _store(self, value: Value) -> None:
         self._set(float(value) + self.offset)
@@ -209,6 +207,23 @@ class NodeEntity(Ref):
             self.written[self.number] = (float(value), float(self._get()))
         if self.note is not None:
             self.note()
+
+
+def _in_deck(stored: float, offset: float, written: tuple[float, float] | None) -> float:
+    """What a block reads of a value the model holds as ``stored``.
+
+    ``written`` is a value of the deck and what it became in the model.  While
+    the model still holds that, the deck's own value is read: 25.3 + 273.15 -
+    273.15 is not 25.3 in floating point.
+    """
+    if written is not None and written[1] == stored:
+        return written[0]
+    return stored - offset
+
+
+def _is_identifier(found: Ref) -> bool:
+    """Whether ``found`` is an internal node number (``D12``), and not a label."""
+    return isinstance(found, Constant) and found.ftype is FType.INTEGER
 
 
 class UserNodeEntity(Ref):
@@ -475,7 +490,7 @@ class ThermalModelView:
         self._pairs: dict[str, set[tuple[int, int]]] = {}
         self._indices: dict[str, tuple[int, CouplingIndex]] = {}
         self._constant_names: dict[str, str] = {}
-        self._names: dict[str, NodeEntity | None] = {}
+        self._names: dict[str, Ref | None] = {}
         self._names_of: tuple[int | float, ...] | None = None
         self._given_names = 0  # How often follow() or refresh() changed what names are.
         self.refresh()
@@ -566,6 +581,27 @@ class ThermalModelView:
             return None
         return self.labels.get(number, "")
 
+    def node_values(self, entity: str, numbers: Sequence[int]) -> list[float] | None:
+        """The values of a nodal entity (``"T"``) at the nodes ``numbers``, read together.
+
+        ``None`` for an entity that is read name by name, if a node does not
+        exist, which its name says, and in a view with its own :meth:`lookup`.
+        """
+        attribute = _ATTRIBUTES.get(entity)
+        if attribute is None or type(self).lookup is not ThermalModelView.lookup:
+            return None
+        held = node_keys.get_values(self.tmm, attribute, numbers)
+        if np.isnan(held).any():
+            return None
+        values: list[float] = held.tolist()
+        if entity != "T":
+            return values
+        written, offset = self._deck_temperatures, self.temperature_offset
+        return [
+            _in_deck(stored, offset, written.get(number))
+            for number, stored in zip(numbers, values, strict=True)
+        ]
+
     # -- NodeStatus ----------------------------------------------------------
 
     def node_status(self, number: int) -> str:
@@ -618,6 +654,16 @@ class ThermalModelView:
         network (:class:`~.network.CouplingIndex`), so a request does not read
         them all.
         """
+        joined, values = self.joined_nodes(kind, first, second)
+        return joined.first, joined.second, values
+
+    def joined_nodes(
+        self, kind: str, first: Collection[int], second: Collection[int]
+    ) -> tuple[Joined, np.ndarray]:
+        """:meth:`conductors_between`, with the nodes as the index keeps them.
+
+        The routines ask this one: a view that shows other conductors overrides it.
+        """
         attribute = _COUPLINGS.get(kind.upper())
         if attribute is None:
             raise OpsUnsupportedError(f"{kind} conductor", f"{kind} conductors are not held")
@@ -627,12 +673,14 @@ class ThermalModelView:
         if held is None or held[0] != version:
             held = version, CouplingIndex(*node_keys.coupling_keys(couplings)[:2])
             self._indices[kind.upper()] = held
-        i, j, _ = held[1].between(first, second)
+        joined = held[1].joined(first, second)
+        i, j = joined.first, joined.second
         if len(i) and node_keys.submodel(int(max(i.max(), j.max()))) != node_keys.ROOT:
             # The bulk read takes node numbers; the nodes of ROOT have the lowest keys.
             pairs = zip(i.tolist(), j.tolist(), strict=True)
-            return i, j, np.array([Conductor(couplings, kind, a, b).get() for a, b in pairs])
-        return i, j, couplings.get_values(i, j)
+            values = [Conductor(couplings, kind, a, b).get() for a, b in pairs]
+            return joined, np.array(values)
+        return joined, couplings.get_values(i, j)
 
     # -- ModelView -----------------------------------------------------------
 
@@ -745,7 +793,7 @@ class ThermalModelView:
         if name in self._names:
             return self._names[name]
         found = self._read_of_node(name)
-        if found is None or isinstance(found, NodeEntity):
+        if found is None or isinstance(found, NodeEntity) or _is_identifier(found):
             self._names[name] = found
         return found
 

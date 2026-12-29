@@ -10,6 +10,7 @@ import pytest
 
 from pycanha import ThermalModel
 from pycanha.io.esatan.ops import OpsUnsupportedError, ThermalModelView, default_library
+from pycanha.io.esatan.ops import network as ops_network
 from pycanha.io.esatan.ops.network import CouplingIndex, conductors_between
 from pycanha.tmm import keys as node_keys
 
@@ -134,3 +135,71 @@ def test_heat_flows_do_not_read_every_conductor(
     linear = 0.25 * 10.0 + 0.2 * 20.0  # GL(20, 30) and GL(20, 40), T = 250 + number
     total = model.tmm.parameters.get_parameter("Q1")
     assert total == pytest.approx(20 * linear, rel=1e-14)
+
+
+def test_the_same_request_is_searched_once() -> None:
+    """In any order of its nodes, and the kept arrays cannot be written."""
+    index = CouplingIndex(np.array([5, 8, 5]), np.array([8, 11, 11]))
+    found = index.joined([5, 8], [11])
+    assert index.joined((8, 5), {11}) is found
+    assert index.joined([11], [5, 8]) is not found
+    assert _rows((found.first, found.second, found.conductor)) == [(5, 11, 2), (8, 11, 1)]
+    with pytest.raises(ValueError, match="read-only"):
+        found.first[0] = 0
+
+
+def test_the_ends_name_each_node_once() -> None:
+    found = CouplingIndex(np.array([5, 8, 5]), np.array([8, 11, 11])).joined({5, 8}, {8, 11})
+    nodes, at_first, at_second = found.ends
+    assert nodes == [5, 8, 11]
+    assert [nodes[k] for k in at_first] == found.first.tolist()
+    assert [nodes[k] for k in at_second] == found.second.tolist()
+
+
+def test_what_an_index_keeps_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ops_network, "KEPT", 7)
+    index = CouplingIndex(np.arange(1, 10), np.arange(2, 11))
+    small = index.joined({1}, {2})  # two nodes and a conductor: 3
+    assert index.joined({1}, {2}) is small
+    other = index.joined({2}, {3})
+    assert index.joined({1}, {2}) is small
+    index.joined({3}, {4})  # 9 in all: the others are let go
+    assert index.joined({1}, {2}) is not small
+    assert index.joined({2}, {3}) is not other
+    large = index.joined({1, 2, 3, 4}, {5, 6, 7, 8})  # more than is kept
+    again = index.joined({1, 2, 3, 4}, {5, 6, 7, 8})
+    assert again is not large
+    assert _rows((again.first, again.second, again.conductor)) == [(4, 5, 3)]
+
+
+def test_a_flow_asked_again_follows_the_network(model: ThermalModel) -> None:
+    """Values, temperatures and conductors changed between two requests of one flow."""
+    view, tmm = ThermalModelView(model), model.tmm
+    flow = "Q1 = FLUXL(D10, D20, D30, D40)"
+
+    def asked() -> float:
+        run_block(view, flow, library=default_library())
+        value: float = tmm.parameters.get_parameter("Q1")
+        return value
+
+    assert asked() == pytest.approx(0.25 * 10.0 + 0.2 * 20.0, rel=1e-14)
+    tmm.conductive_couplings.set_coupling_value(20, 30, 7.0)
+    assert asked() == pytest.approx(7.0 * 10.0 + 0.2 * 20.0, rel=1e-14)
+    tmm.nodes.set_T(40, 390.0)
+    assert asked() == pytest.approx(7.0 * 10.0 + 0.2 * 120.0, rel=1e-14)
+    tmm.add_conductive_coupling(10, 40, 0.5)
+    assert asked() == pytest.approx(7.0 * 10.0 + 0.2 * 120.0 + 0.5 * 130.0, rel=1e-14)
+
+
+def test_a_view_that_finds_conductors_its_own_way() -> None:
+    class Own:
+        def couplings(self, kind: str) -> Rows:
+            raise AssertionError(kind)
+
+        def conductors_between(
+            self, kind: str, first: Collection[int], second: Collection[int]
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            assert (kind, set(first), set(second)) == ("GL", {2}, {1, 3})
+            return np.array([2, 2]), np.array([1, 3]), np.array([0.5, 0.25])
+
+    assert _rows(conductors_between(Own(), "GL", {2}, {1, 3})) == [(2, 1, 0.5), (2, 3, 0.25)]

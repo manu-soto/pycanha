@@ -73,8 +73,7 @@ def fortran_number(value: float, kind: str, width: int, decimals: int = 0) -> st
 def _exponent(value: float, decimals: int, *, scientific: bool) -> str:
     """``d.dddE+xx`` (``ES``) or ``0.ddddE+xx`` (``E``), correctly rounded."""
     if scientific:
-        mantissa, exponent = f"{value:.{decimals}E}".split("E")
-        return f"{mantissa}E{int(exponent):+03d}"
+        return f"{value:.{decimals}E}"
     if value == 0.0 or decimals == 0:
         return f"0.{'0' * decimals}E+00"
     mantissa, exponent = f"{abs(value):.{decimals - 1}E}".split("E")

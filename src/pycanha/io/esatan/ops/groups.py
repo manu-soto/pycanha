@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING
 
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType
 from .library import Param, Routine
 from .model import NodeTable
+from .nodes import values_together
 from .storage import Ref
 
 if TYPE_CHECKING:
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
 
     from .ftypes import Value
     from .library import CallContext
+    from .model import ModelView
     from .storage import CName, FArray
 
 __all__ = ["ROUTINES", "group_nodes"]
@@ -65,7 +68,6 @@ def group_nodes(table: NodeTable, zlabel: str) -> list[int]:
 
 def _listed(numbers: Sequence[int], text: str, zlabel: str) -> list[int]:
     wanted: set[int] = set()
-    ranges: list[tuple[int, int]] = []
     for part in text.split(";"):
         if ":" in part:
             raise OpsUnsupportedError("submodel reference", f"group {zlabel!r} names a submodel")
@@ -78,10 +80,8 @@ def _listed(numbers: Sequence[int], text: str, zlabel: str) -> list[int]:
                 )
             first = int(match.group(1))
             last = int(match.group(2)) if match.group(2) else first
-            ranges.append((min(first, last), max(first, last)))
-    for number in numbers:
-        if any(low <= number <= high for low, high in ranges):
-            wanted.add(number)
+            low, high = min(first, last), max(first, last)
+            wanted.update(numbers[bisect_left(numbers, low) : bisect_right(numbers, high)])
     return sorted(wanted)
 
 
@@ -91,16 +91,19 @@ def _text(arg: Ref | FArray | CName) -> str:
     return str(arg.get())
 
 
-def _members(context: CallContext, zlabel: str, zent: str) -> list[Ref]:
+def _group(context: CallContext, zlabel: str) -> tuple[ModelView, list[int]]:
     model = context.model
-    if not isinstance(model, NodeTable):
+    if model is None or not isinstance(model, NodeTable):
         raise OpsUnsupportedError(
             "node groups without a node table",
             f"{context.name} needs a model view that lists its nodes",
         )
-    entity = zent.strip().upper()
+    return model, group_nodes(model, zlabel)
+
+
+def _members(context: CallContext, model: ModelView, entity: str, numbers: list[int]) -> list[Ref]:
     refs: list[Ref] = []
-    for number in group_nodes(model, zlabel):
+    for number in numbers:
         found = model.lookup(f"{entity}{number}")
         if not isinstance(found, Ref):
             msg = f"{context.name}: {entity!r} is not a node entity"
@@ -111,8 +114,12 @@ def _members(context: CallContext, zlabel: str, zent: str) -> list[Ref]:
 
 def _statistic(reduce: Callable[[list[float]], float]) -> Callable[..., Value]:
     def run(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value:
-        zlabel = _text(args[0])
-        values = [float(ref.get()) for ref in _members(context, zlabel, _text(args[1]))]
+        zlabel, entity = _text(args[0]), _text(args[1]).strip().upper()
+        model, numbers = _group(context, zlabel)
+        values = values_together(model, entity, numbers)
+        if values is None:
+            refs = _members(context, model, entity, numbers)
+            values = [float(ref.get()) for ref in refs]
         if not values:
             # ESATAN returns its undefined value, reports a failure and goes on.
             context.warn("OPS_EMPTY_GROUP", f"group {zlabel!r} selects no node: NaN")
@@ -123,11 +130,12 @@ def _statistic(reduce: Callable[[list[float]], float]) -> Callable[..., Value]:
 
 
 def _setndr(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
-    zlabel = _text(args[0])
-    value = args[2]
+    zlabel, value = _text(args[0]), args[2]
     if not isinstance(value, Ref):  # pragma: no cover - the parameter types are checked first
         raise OpsRuntimeError("SETNDR needs a value")
-    members = _members(context, zlabel, _text(args[1]))
+    entity = _text(args[1]).strip().upper()
+    model, numbers = _group(context, zlabel)
+    members = _members(context, model, entity, numbers)
     if not members:  # ESATAN sets nothing and says nothing
         context.note("OPS_EMPTY_GROUP", f"group {zlabel!r} selects no node")
     for ref in members:

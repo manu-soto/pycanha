@@ -124,3 +124,13 @@ def test_diffusive_nodes_come_in_internal_order() -> None:
 
 def test_label_of_a_submodel_the_model_lacks() -> None:
     assert keys.label(repeated_numbers(), keys.key(12, 7)) == "#7:12"
+
+
+def test_split_arrays_do_not_share_the_memory_of_the_keys() -> None:
+    given = np.array([4, 1, 9], dtype=np.int64)
+    numbers, submodels = keys.split_arrays(given)
+    assert (numbers.dtype, submodels.dtype) == (np.int64, np.uint16)
+    assert submodels.tolist() == [keys.ROOT] * 3
+    numbers[0] = 7
+    assert given.tolist() == [4, 1, 9]
+    assert [len(part) for part in keys.split_arrays([])] == [0, 0]

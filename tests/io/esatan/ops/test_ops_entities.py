@@ -6,6 +6,7 @@ import pycanha_core as pcc
 import pytest
 
 from pycanha import ThermalModel
+from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS
 from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError
 from pycanha.io.esatan.ops.entities import (
     CONTROL_CONSTANTS,
@@ -13,7 +14,9 @@ from pycanha.io.esatan.ops.entities import (
     ThermalModelView,
 )
 from pycanha.io.esatan.ops.ftypes import FType, Value, type_of
+from pycanha.io.esatan.ops.nodes import node_values
 from pycanha.io.esatan.ops.storage import FArray, Ref
+from pycanha.tmm import keys
 
 from .blocks import run_block
 
@@ -247,3 +250,80 @@ def test_a_kept_temperature_follows_the_deck_units(model: ThermalModel) -> None:
     run_block(view, "QI20 = T10")
     assert model.tmm.nodes.get_qi(10) == 300.0
     assert model.tmm.nodes.get_qi(20) == pytest.approx(300.0 - 273.15)
+
+
+def _by_name(view: ThermalModelView, entity: str, numbers: list[int]) -> list[Value]:
+    found = [view.lookup(f"{entity}{number}") for number in numbers]
+    return [ref.get() for ref in found if isinstance(ref, Ref)]
+
+
+@pytest.mark.parametrize("entity", sorted(ESATAN_NODE_ATTRS))
+def test_entities_read_together_are_those_read_by_name(model: ThermalModel, entity: str) -> None:
+    """In the deck's units, with a deck temperature still held and one that was changed."""
+    panel = model.tmm.add_submodel("panel")
+    model.tmm.add_node(pcc.tmm.Node(10), submodel=panel)
+    everyone = keys.keys(model.tmm)
+    for k, number in enumerate(everyone):
+        keys.set_value(model.tmm, ESATAN_NODE_ATTRS[entity], number, 298.45 + k / 7)
+    deck = {n: keys.get(model.tmm, "T", n) - 273.15 + 1e-14 for n in everyone[1:]}
+    view = ThermalModelView(model, temperature_offset=273.15, deck_temperatures=deck)
+    keys.set_value(model.tmm, "T", everyone[-1], 300.1)
+    for numbers in (everyone, [30, 10, 30], []):
+        together = view.node_values(entity, numbers)
+        assert together == _by_name(view, entity, numbers)
+        assert node_values(view, entity, numbers) == together
+    if entity == "T":
+        assert view.node_values("T", [everyone[1]]) == [deck[everyone[1]]]
+
+
+def test_values_the_view_does_not_read_together(model: ThermalModel) -> None:
+    """A user entity and a value that is not a number are read by name; so is a missing node."""
+    view = ThermalModelView(model, user_node_entities={"TMIN": FType.DOUBLE})
+    run_block(view, "TMIN20 = 1.5D0")
+    assert view.node_values("TMIN", [10, 20]) is None
+    assert node_values(view, "TMIN", [10, 20]) == [0.0, 1.5]
+    model.tmm.nodes.set_T(20, float("nan"))
+    assert str(node_values(view, "T", [10, 20])) == "[300.0, nan]"
+    with pytest.raises(OpsRuntimeError, match="node 25") as error:
+        node_values(view, "C", [10, 25])
+    assert error.value.code == "OPS_UNKNOWN_NODE"
+    with pytest.raises(OpsRuntimeError, match="not a nodal entity") as error:
+        node_values(view, "TMAX", [10])
+    assert error.value.code == "OPS_UNKNOWN_NAME"
+
+
+def test_a_view_with_its_own_names_is_read_by_name(model: ThermalModel) -> None:
+    class Own(ThermalModelView):
+        def lookup(self, name: str) -> Ref | FArray | None:
+            return super().lookup("T30" if name == "T10" else name)
+
+    view = Own(model)
+    assert view.node_values("T", [10, 20]) is None
+    assert node_values(view, "T", [10, 20]) == [280.0, 290.0]
+
+
+def test_a_kept_identifier_follows_the_nodes_of_the_model(model: ThermalModel) -> None:
+    view = ThermalModelView(model)
+    found = view.lookup("D20")
+    assert isinstance(found, Ref)
+    assert found.get() == 2
+    assert view.lookup("D20") is found
+    model.tmm.add_node(pcc.tmm.Node(15))
+    stale = view.lookup("D20")  # The view has not been told yet.
+    assert isinstance(stale, Ref)
+    assert stale.get() == 2
+    view.refresh()
+    moved = view.lookup("D20")
+    assert isinstance(moved, Ref)
+    assert moved.get() == 3
+
+
+def test_a_label_is_read_when_it_is_asked_for(model: ThermalModel) -> None:
+    view = ThermalModelView(model, labels={10: "PLATE"})
+    first = view.lookup("L10")
+    assert isinstance(first, Ref)
+    assert view.labels is not None
+    view.labels[10] = "BOX"
+    second = view.lookup("L10")
+    assert isinstance(second, Ref)
+    assert (first.get(), second.get()) == ("PLATE", "BOX")

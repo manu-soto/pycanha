@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pycanha_core as pcc
 import pytest
 
@@ -121,3 +122,44 @@ def test_group_errors(model: ThermalModel, statement: str, code: str) -> None:
     with pytest.raises(OpsRuntimeError) as caught:
         _run(ThermalModelView(model), statement)
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["QTOT = GRPSUM('#PANEL', ZENT, CURRENT)", "CALL SETNDR('#PANEL', ZENT, 1.0D0, CURRENT)"],
+)
+def test_the_arguments_are_read_before_the_group(model: ThermalModel, statement: str) -> None:
+    """An entity never given a value stops the run; the group would only be refused."""
+    lines = ("CHARACTER*4 ZENT", statement)
+    with pytest.raises(OpsRuntimeError, match="ZENT") as error:
+        run_block(ThermalModelView(model), *lines, library=default_library())
+    assert error.value.code == "OPS_UNDEFINED"
+
+
+def test_ranges_select_what_a_scan_of_every_node_selects() -> None:
+    """Ranges of one node, reversed, overlapping, and with ends that are no nodes."""
+    rng = np.random.default_rng(11)
+    tm = ThermalModel("ranges")
+    numbers = sorted(rng.choice(np.arange(1, 400), 90, replace=False).tolist())
+    for number in rng.permutation(numbers).tolist():
+        tm.tmm.add_node(pcc.tmm.Node(number))
+    view = ThermalModelView(tm)
+    for count in (1, 1, 2, 3, 8):
+        ranges = [*rng.integers(1, 420, (count, 2)).tolist(), [numbers[4], numbers[4]]]
+        zlabel = "#" + ", ".join(f"{low}-{high}" for low, high in ranges)
+        scan = [n for n in numbers if any(min(r) <= n <= max(r) for r in ranges)]
+        assert group_nodes(view, zlabel) == scan
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["QTOT = GRPSUM('#1-5', 'W', CURRENT)", "CALL SETNDR('#1-5', 'W', 1.0D0, CURRENT)"],
+)
+def test_an_entity_the_nodes_do_not_have(model: ThermalModel, statement: str) -> None:
+    """Looked up at every node before any is read: W1 is a text, and there is no W5."""
+    model.tmm.parameters.add_parameter("W1", "ab")
+    model.tmm.parameters.add_parameter("W2", 1.0)
+    name = "GRPSUM" if "GRPSUM" in statement else "SETNDR"
+    with pytest.raises(OpsRuntimeError, match=f"{name}: 'W' is not a node entity") as error:
+        run_block(ThermalModelView(model), statement, library=default_library())
+    assert error.value.code == "OPS_UNKNOWN_NAME"

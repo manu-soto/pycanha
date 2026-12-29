@@ -48,7 +48,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network, NodeStatus
 from .network import conductors_between
-from .nodes import node_table
+from .nodes import node_table, node_values
 from .storage import Ref
 
 if TYPE_CHECKING:
@@ -154,13 +154,10 @@ class _Snapshot:
         if "CONSTANTS" in blocks:
             self._constants()
 
-    def _value(self, entity: str, number: int) -> float:
+    def _values(self, entity: str, numbers: list[int]) -> list[float]:
         if entity in _NOT_HELD:
-            return 0.0
-        found = self.model.lookup(f"{entity}{number}")
-        if not isinstance(found, Ref):  # pragma: no cover - every node has these entities
-            raise OpsRuntimeError(f"DMPTMD: no {entity} for node {number}")
-        return float(found.get())
+            return [0.0] * len(numbers)
+        return node_values(self.model, entity, numbers)
 
     def _nodes(self, numbers: list[int], listed: list[str] | None) -> None:
         known = dict(REAL_ATTRIBUTES)
@@ -180,8 +177,9 @@ class _Snapshot:
         self.static["thermalNodes"] = np.array([[n, place[s]] for n, s in nodes], dtype="<i4")
         self.static["thermalNodesRealAttributes"] = _bytes([known[e] for e in real], 32)
         self.static["thermalNodesStringAttributes"] = _bytes(strings, 32)
-        self.data["thermalNodesRealData"] = np.array(
-            [[self._value(e, n) for e in real] for n in numbers], dtype="<f8"
+        columns = [self._values(entity, numbers) for entity in real]
+        self.data["thermalNodesRealData"] = (
+            np.array(columns, dtype="<f8").reshape(len(real), len(numbers)).T
         )
         rows = []
         for n in numbers:
