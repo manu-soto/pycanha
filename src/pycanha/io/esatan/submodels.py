@@ -56,7 +56,7 @@ from .errors import EsatanParseError
 from .preprocessor import comment_start, is_fortran_comment_line, strip_data_comments
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 __all__ = [
     "Flattened",
@@ -219,7 +219,7 @@ class Flattened:
     for the main one."""
     shared_conductors: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
     """The parallel conductors that more than one model defines, numbered like
-    those, -> the model of each, in order."""
+    those, -> the model of each, in the order of the text."""
 
 
 def model_count(text: str) -> int:
@@ -1282,12 +1282,17 @@ class _Writer:
     def collect(self) -> None:
         for model in self.main.walk():
             if model is not self.main:
-                self._collect_network(model)
+                self._collect_network(model, "$NODES", self.joiner.nodes_text)
+                self._collect_network(model, "$ALIAS", self.joiner.alias_text)
+                self._collect_locals(model)
                 self._collect_blocks(model)
         places = {model: i for i, model in enumerate(self.main.walk())}
         for model in self.main.post_order():
             if model is self.main:
                 continue
+            # ESATAN-TMS numbers the conductors of a pair in file order, and a
+            # submodel is written before the conductors of the model that holds it.
+            self._collect_network(model, "$CONDUCTORS", self.joiner.conductors_text)
             for keyword, parts in self.operations.items():
                 blocks = [block for block in model.blocks if block.keyword == keyword]
                 if not blocks:
@@ -1299,17 +1304,15 @@ class _Writer:
                     text = self.joiner.rewrite(model, block.text, operations=True)
                     parts.append(_typed_functions(text) if keyword == "$SUBROUTINES" else text)
 
-    def _collect_network(self, model: _Model) -> None:
-        writers = {
-            "$NODES": self.joiner.nodes_text,
-            "$ALIAS": self.joiner.alias_text,
-            "$CONDUCTORS": self.joiner.conductors_text,
-        }
-        for keyword, writer in writers.items():
-            block = _last(model, keyword)
-            if block is not None:
-                text = self._stripped(block)
-                self.added[keyword].append(f"# {model.label}\n{writer(model, text)}")
+    def _collect_network(
+        self, model: _Model, keyword: str, writer: Callable[[_Model, str], str]
+    ) -> None:
+        block = _last(model, keyword)
+        if block is not None:
+            text = self._stripped(block)
+            self.added[keyword].append(f"# {model.label}\n{writer(model, text)}")
+
+    def _collect_locals(self, model: _Model) -> None:
         block = _last(model, "$LOCALS")
         if block is not None:
             untyped, typed = _locals_parts(self.joiner.data_text(model, block))
@@ -1411,9 +1414,12 @@ class _Writer:
         if keyword == "$LOCALS":
             untyped, typed = _locals_parts(text)
             return untyped + "".join(self.locals_untyped) + typed + "".join(self.locals_typed)
-        if self.added.get(keyword):
-            return text + "\n" + "\n".join(self.added[keyword])
-        return text
+        if not self.added.get(keyword):
+            return text
+        parts = [text, *self.added[keyword]]
+        if keyword == "$CONDUCTORS":
+            parts = [*self.added[keyword], f"# {self.main.label}\n{text}"]
+        return "\n".join(parts)
 
     def _insert(self, keyword: str) -> None:
         """A block the main model lacks, holding only what the submodels add."""
@@ -1582,10 +1588,7 @@ def flatten(text: str, *, numbering: Numbering = "auto") -> Flattened:
         core_labels=core_labels,
         conductor_models=joiner.conductor_models,
         shared_conductors={
-            # The text has the conductors of the main model first.
-            pair: sorted(models, key=bool)
-            for pair, models in joiner.conductor_scopes.items()
-            if len(set(models)) > 1
+            pair: models for pair, models in joiner.conductor_scopes.items() if len(set(models)) > 1
         },
     )
 

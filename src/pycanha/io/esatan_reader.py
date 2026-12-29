@@ -275,6 +275,10 @@ _GV_RE = re.compile(r"\bGV\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*(.+)", re.DOTALL 
 # A geometric node entity in an expression (``A12``, ``EPS3``): the formula
 # engine has no entity for it, but in a deck its value is fixed data.
 _NODE_ATTR_REF_RE = re.compile(r"\b(ALP|EPS|FX|FY|FZ|A)(\d+)\b", re.IGNORECASE)
+# A conductor in an expression: GL(1, 2), or GL(1, 2, 3) for the third of the pair.
+_CONDUCTOR_REF_RE = re.compile(
+    r"\b(GL|GR|GF|GV)\s*\(\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)", re.IGNORECASE
+)
 # Any entity of a node in an expression (``T12``, ``QI3``), for inactive nodes.
 _INACTIVE_ENTITY_REF_RE = re.compile(
     r"\b(ALP|EPS|FX|FY|FZ|QA|QE|QI|QS|QR|A|C|T)(\d+)\b", re.IGNORECASE
@@ -534,6 +538,11 @@ class ESATANReader:
         # The conductors of each pair, in order: the value, None for an expression.
         # Keyed by node number; by the node's place ("panel:3") once placed in a submodel.
         self._conductor_parts: dict[tuple[str, int | str, int | str], list[float | None]] = {}
+        # The expressions of the conductors that are None there, in order.
+        self._conductor_expressions: dict[tuple[str, int, int], list[str]] = {}
+        # Of each pair, the numbers of the conductors an expression reads apart
+        # from the others.  Keyed as _conductor_parts.
+        self._conductors_read: dict[tuple[str, int | str, int | str], set[int]] = {}
         # How many of a pair's conductors come from the analysis case definition file.
         self._acd_parts: dict[tuple[str, int, int], int] = {}
         # Tables of the model made from an array for interpolation calls: array
@@ -711,6 +720,16 @@ class ESATANReader:
         (:class:`pycanha.io.esatan.ops.ThermalModelView`, ``conductor_parts``).
         """
         return {key: list(parts) for key, parts in self._conductor_parts.items() if len(parts) > 1}
+
+    @property
+    def conductors_read(self) -> dict[tuple[str, int | str, int | str], frozenset[int]]:
+        """Of each pair of :attr:`conductor_parts`, the conductors an expression reads by number.
+
+        ``GL(1, 2)`` in a data block is the first conductor of the pair.  The
+        model holds the pair's sum, so the formula takes the values of the
+        others from it, as numbers: the others must keep theirs.
+        """
+        return {key: frozenset(numbers) for key, numbers in self._conductors_read.items()}
 
     @property
     def folded_constants(self) -> frozenset[str]:
@@ -1114,6 +1133,10 @@ class ESATANReader:
         self._conductor_parts = {
             (kind, _placed(n1, labels), _placed(n2, labels)): parts
             for (kind, n1, n2), parts in self._conductor_parts.items()
+        }
+        self._conductors_read = {
+            (kind, _placed(n1, labels), _placed(n2, labels)): numbers
+            for (kind, n1, n2), numbers in self._conductors_read.items()
         }
         for texts in (self._block_texts, self._written_operations):
             for block in _OPERATIONS_BLOCKS:
@@ -2351,6 +2374,9 @@ class ESATANReader:
         if None in parts:
             msg = f"{statement!r}: another conductor of the pair is given by an expression"
             raise initial.InitialNotSupportedError(msg)
+        if self._conductors_read.get(key, set()) - {target.sequence}:
+            msg = f"{statement!r}: a data-block expression reads another conductor of the pair"
+            raise initial.InitialNotSupportedError(msg)
         new_parts = list(parts)
         new_parts[target.sequence - 1] = float(value)
         total = float(sum(part for part in new_parts if part is not None))
@@ -3301,12 +3327,14 @@ class ESATANReader:
         # in ESATAN-TMS, the file's conductors of a pair come before the deck's.
         parts = self._conductor_parts[key] = self._parts(key)
         part = None if expression else value
+        position = self._acd_parts.get(key, 0) if from_acd else len(parts)
+        if part is None:
+            text = clean_expr if value is None else repr(value)
+            before = parts[:position].count(None)
+            self._conductor_expressions.setdefault(key, []).insert(before, text)
+        parts.insert(position, part)
         if from_acd:
-            position = self._acd_parts.get(key, 0)
-            parts.insert(position, part)
             self._acd_parts[key] = position + 1
-        else:
-            parts.append(part)
 
         if value is not None:
             total = self._conductor_sums.get(key, 0.0) + value
@@ -3426,8 +3454,8 @@ class ESATANReader:
             if not self._argument_types_accepted(pending):
                 continue
             try:
-                expr = self._interpolations_in(pending.expr, pending)
-            except interpolation.InterpolationError as exc:
+                expr = self._interpolations_in(self._conductors_in(pending), pending)
+            except (interpolation.InterpolationError, _CircularConductorsError) as exc:
                 self._diagnostics.error(
                     "DECK_FORMULA_NOT_BUILT",
                     f"{pending.label} = {pending.expr!r}: no formula attached ({exc})",
@@ -3454,6 +3482,47 @@ class ESATANReader:
                     f"apply_formulas() failed after parsing ({exc}); call it manually "
                     "before solving",
                 )
+
+    def _conductors_in(self, pending: _PendingFormula) -> str:
+        """The expression of ``pending`` with each conductor of a parallel pair on its own.
+
+        ``GL(1, 2)`` is the first conductor of the pair and ``GL(1, 2, 2)`` the
+        second, as in ESATAN-TMS, and the model's coupling is their sum.  In a
+        pair of numbers one is that coupling less the others, so that it follows
+        what a block gives it.  No block changes a pair with an expression: its
+        numbers stand for themselves, and an expression for its text.
+        """
+
+        def alone(expr: str, inside: tuple[tuple[tuple[str, int, int], int], ...]) -> str:
+            """``inside`` has the conductors whose expression this text is part of."""
+
+            def one(match: re.Match[str]) -> str:
+                kind = match.group(1).upper()
+                key = (kind, *_pair(kind, int(match.group(2)), int(match.group(3))))
+                parts = self._parts(key)
+                number = int(match.group(4) or 1)
+                if not 1 <= number <= len(parts):
+                    return match.group(0)
+                if len(parts) == 1:
+                    return f"{kind}({match.group(2)},{match.group(3)})"
+                part = parts[number - 1]
+                if part is None:
+                    if (key, number) in inside:
+                        msg = f"{match.group(0)} is computed from itself"
+                        raise _CircularConductorsError(msg)
+                    text = self._conductor_expressions[key][parts[:number].count(None) - 1]
+                    text = alone(text, (*inside, (key, number)))
+                    # Its interpolations read the temperatures of its own nodes.
+                    return f"({self._interpolations_in(text, _PendingFormula(text, *key))})"
+                if None in parts:
+                    return f"({part!r})"
+                self._conductors_read.setdefault(key, set()).add(number)
+                others = sum(p for k, p in enumerate(parts, start=1) if k != number and p)
+                return f"({kind}({match.group(2)},{match.group(3)}) - ({float(others)!r}))"
+
+            return _CONDUCTOR_REF_RE.sub(one, expr)
+
+        return alone(pending.expr, ())
 
     def _inline_node_attributes(self, expr: str) -> str:
         """Replace ``A``/``ALP``/``EPS``/``FX``/``FY``/``FZ`` of a node by its value.
@@ -4169,6 +4238,10 @@ def _is_closed(text: str) -> bool:
         if "'" in text or '"' in text:
             return False
     return text.count("(") == text.count(")")
+
+
+class _CircularConductorsError(ValueError):
+    """A conductor of a parallel pair whose expression reads itself."""
 
 
 def _pair(kind: str, n1: int, n2: int) -> tuple[int, int]:

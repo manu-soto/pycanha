@@ -298,6 +298,8 @@ class ConductorPart(Conductor):
     reference to the pair, holds the value of each conductor in the deck's
     order (``None`` for one given by a data-block expression); a store sets
     its own and writes their sum, added in that order, to the coupling.
+    ``read`` has the numbers of those a data-block expression reads: the
+    formula holds the values of the others, which may not change.
     """
 
     def __init__(
@@ -309,10 +311,13 @@ class ConductorPart(Conductor):
         parts: list[float | None],
         sequence: int,
         text: str | None = None,
+        read: Collection[int] = (),
+        note: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__(couplings, kind, first, second, text)
+        super().__init__(couplings, kind, first, second, text, note)
         self.parts = parts
         self.sequence = sequence
+        self.read = read
 
     def describe(self) -> str:
         return f"{self.text[:-1]}, {self.sequence})"
@@ -322,6 +327,12 @@ class ConductorPart(Conductor):
 
     def _store(self, value: Value) -> None:
         parts = self._literal_parts()
+        if parts[self.sequence - 1] != float(value) and set(self.read) - {self.sequence}:
+            raise OpsUnsupportedError(
+                "parallel conductor beside one an expression reads",
+                f"{self.describe()} is given another value, and a data-block expression reads "
+                "another conductor of the pair; its formula holds the value this one had",
+            )
         parts[self.sequence - 1] = float(value)
         self.parts[self.sequence - 1] = float(value)
         Conductor._store(self, _in_order(parts))
@@ -398,6 +409,9 @@ class ThermalModelView:
     keeps their sum; a block reads and writes each by its sequence number,
     as in ESATAN-TMS.  ``parallel`` lists such pairs whose values the view is
     not given: a block reading or writing one of them is refused.
+    ``conductors_read`` gives the numbers of those conductors that a data-block
+    expression reads (:attr:`~pycanha.io.ESATANReader.conductors_read`): a
+    block that changes another of the pair is refused.
     ``labels`` gives the node labels of the deck, which node
     groups may select by and ``L12`` reads; pycanha's nodes do not hold them.
 
@@ -438,6 +452,7 @@ class ThermalModelView:
         | Mapping[tuple[str, int | str, int | str], Sequence[float | None]]
         | None = None,
         inactive: Iterable[int | str] = (),
+        conductors_read: Mapping[tuple[str, int | str, int | str], Collection[int]] | None = None,
     ) -> None:
         self.tmm = model.tmm if hasattr(model, "tmm") else model
         self.name = name if name is not None else str(getattr(self.tmm, "name", ""))
@@ -463,6 +478,10 @@ class ThermalModelView:
             self.conductor_parts[(kind.upper(), min(key_a, key_b), max(key_a, key_b))] = [
                 None if v is None else float(v) for v in values
             ]
+        self._conductors_read: dict[tuple[str, int, int], frozenset[int]] = {}
+        for (kind, a, b), numbers in (conductors_read or {}).items():
+            low, high = sorted((self._key_of(a), self._key_of(b)))
+            self._conductors_read[(kind.upper(), low, high)] = frozenset(numbers)
         # Labels and deck temperatures by node: a number (ROOT) or a node of a
         # submodel as pycanha-core writes it ("panel:3"), as the reader keys them.
         self.labels = (
@@ -880,7 +899,9 @@ class ThermalModelView:
                 msg = f"{text[:-1]}, {sequence}): the pair has {len(parts)} conductors"
                 raise OpsRuntimeError(msg, code="OPS_UNKNOWN_CONDUCTOR")
             couplings = getattr(self.tmm, _COUPLINGS[kind])
-            return ConductorPart(couplings, kind, first, second, parts, sequence, text)
+            read = self._conductors_read.get((kind, *pair), frozenset())
+            note = self._note(kind, *pair)
+            return ConductorPart(couplings, kind, first, second, parts, sequence, text, read, note)
         if sequence < 1:
             msg = f"{text[:-1]}, {sequence}): a sequence number starts at 1"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_CONDUCTOR")
