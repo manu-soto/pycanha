@@ -49,6 +49,7 @@ from .storage import (
     Constant,
     FArray,
     Ref,
+    SingleValue,
     Substring,
     Variable,
 )
@@ -224,6 +225,28 @@ class _Frame:
         self.dimensioned: set[str] = set()
 
 
+def _first_elements(body: ir.Block, bindings: dict[str, Ref | FArray]) -> dict[str, Ref | FArray]:
+    """What each dummy argument is: of a local array passed to one that is none, its first element.
+
+    ESATAN takes an array of the model without subscripts only for one.
+    """
+    if not any(isinstance(place, FArray) and not place.linear for place in bindings.values()):
+        return dict(bindings)
+    arrays = {
+        item.name.upper()
+        for stmt in body.statements()
+        if isinstance(stmt, ir.Declaration)
+        for item in stmt.items
+        if item.dims
+    }
+    return {
+        key: place.element([lower for lower, _ in place.bounds])
+        if isinstance(place, FArray) and not place.linear and key not in arrays
+        else place
+        for key, place in bindings.items()
+    }
+
+
 class _Converted(Ref):
     """An argument of another type than the parameter, converted both ways."""
 
@@ -326,7 +349,7 @@ class Interpreter:
         ``result`` is a FUNCTION's result variable, whose value is returned.
         """
         frame = _Frame(body)
-        frame.names.update(bindings)
+        frame.names.update(_first_elements(body, bindings))
         frame.bound.update(bindings)
         if result is not None:
             frame.names[result.name] = result
@@ -611,10 +634,7 @@ class Interpreter:
         elif isinstance(passed, ArrayElement):
             frame.names[key] = ArraySection(key, passed.array, passed.offset, bounds)
         else:
-            what = passed.describe()
-            raise OpsUnsupportedError(
-                "a single value passed to an array", f"{key} is an array, and is passed {what}"
-            )
+            frame.names[key] = ArraySection(key, SingleValue(passed), 0, bounds)
 
     def _is_model_name(self, name: str) -> bool:
         """True when the model holds ``name``; a form it refuses (``T99`` with no

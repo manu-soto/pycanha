@@ -70,6 +70,9 @@ _DIGITS = frozenset("0123456789")
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _DOT_WORD_RE = re.compile(r"\.([A-Za-z]+)\.")
 _NUMBER_RE = re.compile(r"([0-9]+\.?[0-9]*|\.[0-9]+)([EeDd][+-]?[0-9]+)?")
+_SPLIT_RE = re.compile(
+    r"([0-9]+(?: +[0-9]+)* *\.(?: *[0-9]+)*|\.(?: *[0-9]+)+)( *[EeDd] *[+-]? *[0-9]+)?"
+)
 _DIGITS_RE = re.compile(r"[0-9]+")
 
 
@@ -138,21 +141,23 @@ def _number(text: str, i: int, tokens: list[Token]) -> int:
     # before the dot.
     digits = _DIGITS_RE.match(text, i)
     if digits is not None:
-        word = _DOT_WORD_RE.match(text, digits.end())
+        after = len(text) - len(text[digits.end() :].lstrip(" "))
+        word = _DOT_WORD_RE.match(text, after)
         if word is not None and f".{word.group(1).upper()}." in DOT_OPERATORS | _LOGICAL_CONSTANTS:
             tokens.append(Token(TokenKind.INTEGER, digits.group(), i))
             return digits.end()
-    match = _NUMBER_RE.match(text, i)
+    # Fortran's blanks count for nothing, those inside a number neither.
+    match = _SPLIT_RE.match(text, i) or _NUMBER_RE.match(text, i)
     if match is None:  # pragma: no cover - a digit or ".digit" always starts a number
         raise OpsSyntaxError(f"cannot read a number in {text!r}")
-    mantissa, exponent = match.group(1), match.group(2)
+    mantissa, exponent = match.group(1), (match.group(2) or "").strip()
     if exponent and exponent[0] in "Dd":
         kind = TokenKind.DOUBLE
     elif exponent or "." in mantissa:
         kind = TokenKind.REAL
     else:
         kind = TokenKind.INTEGER
-    tokens.append(Token(kind, match.group(), i))
+    tokens.append(Token(kind, match.group().replace(" ", ""), i))
     return match.end()
 
 

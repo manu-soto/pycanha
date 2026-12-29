@@ -156,7 +156,7 @@ class FArray:
             stride *= upper - lower + 1
         return offset
 
-    def element(self, indices: Sequence[int]) -> ArrayElement:
+    def element(self, indices: Sequence[int]) -> Ref:
         """The element at ``indices`` (Fortran subscripts)."""
         return ArrayElement(self, self.offset(indices), tuple(indices))
 
@@ -188,6 +188,14 @@ class FArray:
         return out
 
 
+class SingleValue(FArray):
+    """A place that is no array, passed to a routine's array: its only element."""
+
+    def __init__(self, place: Ref) -> None:
+        super().__init__(place.describe(), place.ftype, [(1, 1)], length=place.length)
+        self.place = place
+
+
 class ArraySection(FArray):
     """``base`` from one of its elements on, as an array of its own with other bounds.
 
@@ -204,12 +212,15 @@ class ArraySection(FArray):
         self.start = start
         self.values = []  # They are those of the base.
 
-    def element(self, indices: Sequence[int]) -> ArrayElement:
+    def element(self, indices: Sequence[int]) -> Ref:
         offset = self.start + self.offset(indices)
         if offset >= self.base.size:
             text = f"{self.name}({', '.join(map(str, indices))})"
-            msg = f"{text} is past the end of the array {self.base.name}, which it is passed"
+            what = "" if isinstance(self.base, SingleValue) else "the array "
+            msg = f"{text} is past the end of {what}{self.base.name}, which it is passed"
             raise OpsRuntimeError(msg, code="OPS_ARRAY_BOUNDS")
+        if isinstance(self.base, SingleValue):
+            return self.base.place
         return ArrayElement(self.base, offset, tuple(indices), self.name)
 
 
@@ -264,5 +275,10 @@ class Substring(Ref):
         return str(self.base.get())[self.lower - 1 : self.upper]
 
     def _store(self, value: Value) -> None:
-        text = str(self.base.get())
+        try:
+            text = str(self.base.get())
+        except OpsRuntimeError as error:
+            if error.code != "OPS_UNDEFINED":
+                raise
+            text = " " * (self.base.length or self.upper)  # A text filled part by part.
         self.base.set(text[: self.lower - 1] + str(value) + text[self.upper :])
