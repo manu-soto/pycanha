@@ -22,6 +22,7 @@ import pytest
 
 from pycanha.gmm import (
     ActiveSide,
+    CutSense,
     GeometryGroup,
     GeometryGroupCutted,
     GeometryItem,
@@ -346,8 +347,28 @@ def test_a_cut_with_several_targets_survives_as_one_expression(tmp_path: Path) -
     )
 
 
+def test_a_cut_that_keeps_the_inside_is_written_as_one(tmp_path: Path) -> None:
+    """Every cutter was written as one that cuts a hole, so a disc came back as a drilled plate."""
+    body = (
+        "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmin = -2.0, xmax = 2.0, ymin = -2.0, "
+        "ymax = 2.0, opt1 = Paint, opt2 = Paint);\n"
+        "GEOMETRY C;\nC = SHELL_SCS_CYLINDER(radius = 0.5, hmin = -1.0, hmax = 1.0, "
+        "sense = 1, opt1 = Paint, opt2 = Paint);\n"
+        "GEOMETRY D;\nD = SHELL_SCS_CYLINDER(radius = 0.2, hmin = -1.0, hmax = 1.0, "
+        "sense = -1, opt1 = Paint, opt2 = Paint);\n"
+        "GEOMETRY X;\nX = P - C - D;\nM = X;\n"
+    )
+    for model in round_trip(tmp_path, body):
+        cut = next(iter(model.children))
+        assert isinstance(cut, GeometryGroupCutted)
+        assert [cutter.name for cutter in cut.cutters] == ["C", "D"]
+        assert list(cut.cut_senses) == [CutSense.KEEP_INSIDE, CutSense.KEEP_OUTSIDE]
+        area = float(mesh_ops.compute_areas(cut.mesh).sum())
+        assert area == pytest.approx(math.pi * (0.5**2 - 0.2**2), rel=2e-2)
+
+
 def test_a_cutter_is_written_with_the_sense_that_removes_material(tmp_path: Path) -> None:
-    """The format's default keeps what the cutter encloses, which is refused here."""
+    """The format's default keeps what the cutter encloses, so a hole has to say it is one."""
     body = (
         "GEOMETRY P;\nP = SHELL_SCS_RECTANGLE(xmin = -2.0, xmax = 2.0, ymin = -2.0, "
         "ymax = 2.0, opt1 = Paint, opt2 = Paint);\n"
