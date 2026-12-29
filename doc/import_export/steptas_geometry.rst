@@ -190,6 +190,11 @@ Report codes on writing
    A radiative active side names no thermo-optical properties. The format has
    no such surface, so the side is written inactive.
 
+``TAS_WRITE_FACE_OPTICAL_DROPPED``
+   Some faces of a surface have an optical material that is not their side's.
+   The format gives one to a whole side, so those faces are written with the
+   side's. The message states how many there are.
+
 ``TAS_CONDUCTIVE_ONLY_DROPPED``
    A side conducts without radiating. ``active_side`` names only the sides that
    radiate, so the conductive activity has nowhere to go and is not written.

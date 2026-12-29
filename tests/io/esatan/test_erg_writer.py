@@ -437,6 +437,27 @@ def test_node_numbering_survives(tmp_path: Path) -> None:
     ]
 
 
+def test_the_optical_set_of_a_face_survives(tmp_path: Path) -> None:
+    """Only the side's was written, and the face came back painted like the rest."""
+    body = (
+        "OPTICAL Gold;\nDEFINE_OPTICAL (optical = Gold, ir_emiss = 0.03, solar_absorb = 0.25);\n"
+        "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 0.9, ymax = 0.4, nodes1 = 3, nodes2 = 2, "
+        "nbase1 = 1, nbase2 = 11, opt1 = Paint, opt2 = Paint);\n"
+        "DEFINE_GEOMETRY_ATTRIBUTES(geometry = R, faces = {2, 5, 11}, optical = Gold);\nM = R;\n"
+    )
+    gold = {(0, 2), (2, 1), (5, 1)}
+    for model in round_trip(tmp_path, body):
+        mesh = items(model)["R"].thermal_mesh
+        for face_pair in range(6):
+            for side in (1, 2):
+                optical = mesh.get_face_optical(face_pair, side)
+                assert optical is not None
+                assert optical.name == ("Gold" if (face_pair, side) in gold else "Paint")
+        gold_set = mesh.get_face_optical(0, 2)
+        assert gold_set is not None
+        assert gold_set.th_optical_properties[0] == pytest.approx(0.03)
+
+
 def test_a_non_uniform_mesh_survives_as_explicit_positions(tmp_path: Path) -> None:
     body = (
         "GEOMETRY R;\nR = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, "
