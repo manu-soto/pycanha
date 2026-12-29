@@ -375,16 +375,23 @@ class _Writer:
                 f"lumped solid '{solid.name}' is written as the shells of its surface: its volume "
                 "nodes and their conductors are not in the file",
             )
-        for name in sorted(self.bulks):
-            bulk = self.bulks[name]
-            tables = [
-                table for table in (bulk.conductivity_table, bulk.specific_heat_table) if table
-            ]
-            if tables:
+        followed = [
+            (f"bulk '{name}'", (bulk.conductivity_table, bulk.specific_heat_table))
+            for name, bulk in sorted(self.bulks.items())
+        ]
+        followed += [
+            (
+                f"optical '{name}'",
+                (optical.emissivity_ir_table, optical.absorptivity_solar_table),
+            )
+            for name, optical in sorted(self.opticals.items())
+        ]
+        for material, tables in followed:
+            if any(tables):
                 self.diagnostics.warning(
                     "ERG_WRITE_TABLE",
-                    f"bulk '{name}' is written with its numbers: its temperature tables "
-                    f"({', '.join(tables)}) are not in the file",
+                    f"{material} is written with its numbers: its temperature tables "
+                    f"({', '.join(table for table in tables if table)}) are not in the file",
                 )
 
     def _attributes(self, item: pcc.gmm.GeometryItem) -> list[tuple[str, str]]:

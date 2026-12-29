@@ -28,7 +28,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import pycanha_core as pcc
 
@@ -75,6 +75,9 @@ _CONFORMANCE: Final = "2;1"
 
 #: The one material property environment a written file declares.
 _DEFAULT_ENVIRONMENT: Final = "DEFAULT"
+
+#: How many of the objects left out a report names.
+_NAMED: Final = 5
 
 #: How many cut positions a mesh direction that is not divided at all has.
 _UNDIVIDED_CUTS: Final = 2
@@ -173,7 +176,36 @@ class _Writer:
         self._model(model_id, root)
         self._network(network_id)
         self._stamp()
+        self._report_not_written()
         return list(self.instances.written())
+
+    def _report_not_written(self) -> None:
+        """Name what the model holds beside its shells and this file does not carry."""
+        for code, what, objects in (
+            ("TAS_WRITE_EDGE_INTERFACE", "edge interface(s)", self.model.edge_interfaces),
+            (
+                "TAS_WRITE_LUMPED_SOLID",
+                "the volume nodes and conductors of lumped solid(s)",
+                self.model.lumped_solids,
+            ),
+        ):
+            if objects:
+                self.diagnostics.unsupported(
+                    code, f"{len(objects)} {what} were not written: {_names(objects)}"
+                )
+        for name in self.materials.names():
+            optical, bulk = self.materials.optical.get(name), self.materials.bulk.get(name)
+            tables: list[str] = []
+            if optical is not None:
+                tables += [optical.emissivity_ir_table, optical.absorptivity_solar_table]
+            if bulk is not None:
+                tables += [bulk.conductivity_table, bulk.specific_heat_table]
+            if any(tables):
+                self.diagnostics.warning(
+                    "TAS_WRITE_TABLE",
+                    f"material '{name}' is written with its numbers: its temperature tables "
+                    f"({', '.join(table for table in tables if table)}) are not in the file",
+                )
 
     def _root(self, roots: Sequence[int | None]) -> int | None:
         """The one item the model as a whole is.
@@ -390,6 +422,7 @@ class _Writer:
         counts, grids = self._mesh(mesh, swapped=swapped)
         optical = [self._material(getattr(mesh, f"side{side}_optical")) for side in _SIDES]
         composition = [self._composition(mesh, name, side) for side in _SIDES]
+        self._report_conduction(mesh, name, [bulk is not None for _, bulk in composition])
         return (
             Enumeration(self._activity(mesh, name, optical)),
             *(thickness for thickness, _ in composition),
@@ -457,6 +490,43 @@ class _Writer:
             for side in unstated:
                 active[side - 1] = False
         return mappings.activity_name(side1=active[0], side2=active[1])
+
+    def _report_conduction(
+        self, mesh: pcc.gmm.ThermalMesh, name: str, stated: Sequence[bool]
+    ) -> None:
+        """Say where the file conducts otherwise than the surface does.
+
+        *stated* tells the sides written with a bulk material and a thickness.
+        The format has nothing else about conduction, so those sides conduct,
+        and are joined to each other through the thickness.
+        """
+        off = [
+            str(side)
+            for side, conducts in zip(_SIDES, stated, strict=True)
+            if conducts and not mesh.is_conductive_active(side)
+        ]
+        if off:
+            self.diagnostics.warning(
+                "TAS_WRITE_CONDUCTION_OFF",
+                f"'{name}' does not conduct on side {' and '.join(off)}; the format cannot say "
+                "so, and a side with a bulk material and a thickness is read as conducting",
+            )
+        modes = pcc.gmm.ThroughThickness
+        mode = mesh.through_thickness
+        if mode == modes.EFFECTIVE:
+            joined = (
+                f"a conductance of {float(mesh.through_conductance):g} W/(m^2 K) and an "
+                f"emittance of {float(mesh.through_emittance):g}"
+            )
+        elif mode == modes.NONE and all(stated):
+            joined = "nothing"
+        else:
+            return
+        self.diagnostics.warning(
+            "TAS_WRITE_THROUGH_THICKNESS",
+            f"'{name}' has its two sides joined by {joined}; the format cannot say so, and "
+            "joins them through their bulk materials and thicknesses, if they have them",
+        )
 
     def _composition(
         self, mesh: pcc.gmm.ThermalMesh, name: str, side: int
@@ -753,6 +823,13 @@ def _header(name: str) -> tuple[Record, ...]:
     )
 
 
+def _names(objects: Sequence[Any]) -> str:
+    """The names of *objects*, or of the first few of many."""
+    return ", ".join(each.name for each in objects[:_NAMED]) + (
+        " ..." if len(objects) > _NAMED else ""
+    )
+
+
 def write_steptas_from(
     model: pcc.gmm.GeometryModel,
     path: str | Path,
@@ -775,9 +852,7 @@ def write_steptas_from(
     if nodes:
         diagnostics.unsupported(
             "TAS_WRITE_NON_GEOMETRIC_NODE",
-            f"{len(nodes)} node(s) without geometry were not written: "
-            + ", ".join(node.name for node in nodes[:5])
-            + (" ..." if len(nodes) > 5 else ""),
+            f"{len(nodes)} node(s) without geometry were not written: {_names(nodes)}",
         )
     write_part21(target, header=_header(model_name), data=lines)
     diagnostics.report()

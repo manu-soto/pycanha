@@ -573,3 +573,17 @@ def test_what_the_file_cannot_carry_is_named(tmp_path: Path) -> None:
     notes = {note.code: note.message for note in model.io.write_esatan_erg(path)}
     assert "'BLOCK'" in notes["ERG_WRITE_LUMPED_SOLID"]
     assert "K_OF_T" in notes["ERG_WRITE_TABLE"]
+
+
+@pytest.mark.parametrize("table", ["emissivity_ir_table", "absorptivity_solar_table"])
+def test_the_temperature_table_of_an_optical_is_named(tmp_path: Path, table: str) -> None:
+    paint = pcc.gmm.OpticalMaterial("PAINT", 0.9, 0.2)
+    setattr(paint, table, "E_OF_T")
+    mesh = pcc.gmm.ThermalMesh()
+    mesh.side1_optical = paint
+    model = GeometryModel("M")
+    corners = [np.array(point) for point in ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])]
+    model.add(pcc.gmm.GeometryItem("PLATE", pcc.gmm.Rectangle(*corners), mesh))
+    notes = {note.code: note.message for note in model.io.write_esatan_erg(tmp_path / "out.erg")}
+    assert "'PAINT'" in notes["ERG_WRITE_TABLE"]
+    assert "E_OF_T" in notes["ERG_WRITE_TABLE"]
