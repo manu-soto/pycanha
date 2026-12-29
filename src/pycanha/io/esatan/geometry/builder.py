@@ -183,9 +183,92 @@ class _CutterShapes:
     half_spaces: set[str] = dataclasses.field(default_factory=set)
 
 
+#: The attributes an edit reads again with those it sets (see _Given).
+_KEPT_ATTRIBUTE = re.compile(
+    r"(?:nodes|ratio|meshtype|meshpositions)[1-4]|composition|(?:bulk|thick)[12]?"
+    r"|nbase[12]|ndelta[12](?:_[1-4])?"
+)
+_BULKS = frozenset({"bulk", "bulk1", "bulk2"})
+_COMPOSITION = _BULKS | {"composition", "thick", "thick1", "thick2"}
+
+
+@dataclasses.dataclass
+class _Given:
+    """The divisions, composition and node numbers a shell was given, as last set.
+
+    The format keeps every attribute as it was given, in use or not, and an edit
+    sets one of them: the shell is then what its definition would make with that
+    attribute in it.  A mesh holds only what the attributes result in (cuts, two
+    thicknesses, a start and its steps), so they are kept here to be read again.
+    """
+
+    directions: tuple[int, int] = (1, 2)
+    """The directions of the primitive that the shell's two are."""
+    values: dict[str, Value] = dataclasses.field(default_factory=dict)
+    bulks: dict[str, ast.Expr] = dataclasses.field(default_factory=dict)
+    """The bulks given by name, which are not values."""
+
+    def take(self, call: ast.Call, args: Arguments) -> set[str]:
+        """Keep the attributes *call* sets; their names."""
+        names = {name for name in args.names() if _KEPT_ATTRIBUTE.fullmatch(name)}
+        for side in _BOTH_SIDES:
+            # One step for a side is its first direction's; the second keeps its own.
+            if f"ndelta{side}" in names:
+                self.values.pop(f"ndelta{side}_1", None)
+        for name in names:
+            value = args.raw(name)
+            if value is not None:
+                self.values[name] = value
+            self.bulks.pop(name, None)
+        for name, expr in call.args.items():
+            if name in _BULKS and name not in names and isinstance(expr, ast.Ref):
+                self.bulks[name] = expr
+                self.values.pop(name, None)
+                names.add(name)
+        return names
+
+    def edit(
+        self, call: ast.Call, args: Arguments, *, renumber: bool
+    ) -> tuple[ast.Call, Arguments]:
+        """Keep the attributes *call* sets; the call with those that they are read with.
+
+        Divisions are read together for each direction, and with them the node
+        numbers, which run over them (unless not *renumber*); a thickness or a
+        bulk with the composition that says which of them count.
+        """
+        names = self.take(call, args)
+        needed: set[str] = set()
+        divisions = {name[-1] for name in names if name.startswith(("nodes", "ratio", "mesh"))}
+        for direction in divisions:
+            # A number of divisions makes them regular again, as ESATAN does.
+            if f"nodes{direction}" in names and f"meshtype{direction}" not in names:
+                self.values[f"meshtype{direction}"] = "regular"
+            needed |= {f"{key}{direction}" for key in ("nodes", "ratio", "meshtype")}
+            needed.add(f"meshpositions{direction}")
+        if names & _COMPOSITION:
+            needed |= _COMPOSITION if "composition" in names else {"composition"}
+        for side in _BOTH_SIDES:
+            numbers = (f"nbase{side}", f"ndelta{side}")
+            if (divisions and renumber) or any(name.startswith(numbers) for name in names):
+                needed |= {*numbers, *(f"ndelta{side}_{direction}" for direction in range(1, 5))}
+        bulks = {name: expr for name, expr in self.bulks.items() if name in needed}
+        values = {name: value for name, value in self.values.items() if name in needed}
+        for name in args.names():
+            value = args.raw(name)
+            if value is not None:
+                values[name] = value
+        return (
+            dataclasses.replace(call, args={**bulks, **call.args}),
+            Arguments(args.function, values),
+        )
+
+
 @dataclasses.dataclass
 class _SideRecords:
-    """What the side attributes leave for the reports at the end of a read."""
+    """What the side attributes leave for later edits and for the reports of a read."""
+
+    #: The attributes each item was given, by its name in the model.
+    given: dict[str, _Given] = dataclasses.field(default_factory=dict)
 
     #: Attributes with nowhere to go, by (code, file): the first line and
     #: every "'name' surface n = value", reported once per file.
@@ -194,8 +277,10 @@ class _SideRecords:
     )
     #: The sub-model each side of an item names, by item name and side.
     submodels: dict[str, dict[int, str]] = dataclasses.field(default_factory=dict)
-    #: Node numbers set by ``faces = {...}`` selections, by item.
+    #: Node numbers set by ``faces = {...}`` selections, by its name in the model.
     face_numbers: dict[str, _FaceNumbers] = dataclasses.field(default_factory=dict)
+    #: The faces of the solid that each face is one of, by the face's id().
+    solids: dict[int, list[GeometryItem]] = dataclasses.field(default_factory=dict)
 
 
 #: 0 °C in each temperature scale a property table may use.
@@ -289,7 +374,7 @@ _VALUE_PARTS: dict[str, dict[str, int]] = {
 #: any other one -- a shape parameter such as XMAX or POINT2 -- is not applied.
 _SHELL_ATTRIBUTE = re.compile(
     r"(?:nodes|ratio|meshtype|meshpositions)[123]|(?:side|opt|colour|label|model|criticality"
-    r"|insulation)[12]|(?:bulk|thick|nbase|ndelta)[12]?|ndelta[12]_[12]|composition"
+    r"|insulation)[12]|(?:bulk|thick|nbase|ndelta)[12]?|ndelta[12]_[123]|composition"
     r"|analysis_type|through_cond|conductance|emittance"
 )
 
@@ -1703,6 +1788,8 @@ class _Builder:
                 name, geometry.primitive, geometry.thermal_mesh, geometry.transform
             )
             renamed.mesh_options_override = geometry.mesh_options_override
+            _move_key(self._sides.given, geometry.name, name)
+            _move_key(self._sides.face_numbers, geometry.name, name)
             for bindings in self._language.bindings.values():
                 for binding in bindings:
                     if binding.item is geometry:
@@ -2382,6 +2469,7 @@ class _Builder:
         item = GeometryItem(self._core_name(name), primitive, ThermalMesh())
         _colour_unset_sides(item.thermal_mesh, args)
         self._apply_attributes(name, item, call, args, _BOTH_SIDES, line)
+        self._keep_given(item, call, args)
         self.senses[name] = args.integer("sense", 1)
         self._register(name, item)
         followed = self._followed_arguments(call)
@@ -2467,7 +2555,11 @@ class _Builder:
             )
             return False
         binding.item.primitive = primitive
-        if live & _FOLLOWED_THICKNESS:
+        followed = {key: values[key] for key in live & _FOLLOWED_THICKNESS if key in values}
+        if followed:
+            edit = ast.Call(binding.call.name, {}, line=line)
+            given = self._sides.given.setdefault(binding.item.name, _Given())
+            _, args = given.edit(edit, Arguments(edit.name, followed), renumber=False)
             self._apply_thickness(binding.item.thermal_mesh, args, _BOTH_SIDES, line)
         return True
 
@@ -2565,7 +2657,6 @@ class _Builder:
         makes the face ordering observable in the node numbers.
         """
         items: list[GeometryItem] = []
-        offsets = dict.fromkeys(_BOTH_SIDES, 0)
         for face in faces:
             item = GeometryItem(
                 self._core_name(f"{name}_{face.suffix}"), face.primitive, ThermalMesh()
@@ -2574,20 +2665,17 @@ class _Builder:
             self._apply_attributes(
                 item.name, item, call, args, _BOTH_SIDES, line, directions=face.directions
             )
-            # The faces of one solid share a node sequence in ESATAN; each face
-            # here starts after the previous one's rows (its direction-2 cells
-            # times its direction-2 step), in the order box_faces / prism_faces
-            # give them, which is ESATAN's.
-            mesh = item.thermal_mesh
-            for side in _BOTH_SIDES:
-                start = getattr(mesh, f"node{side}_start")
-                if start >= 0:
-                    setattr(mesh, f"node{side}_start", start + offsets[side])
-                    offsets[side] += (len(mesh.dir2_mesh) - 1) * _row_step(mesh, side)
+            self._keep_given(item, call, args, face.directions)
             items.append(item)
+        _number_on(items, _BOTH_SIDES)
         self._register(name, GeometryGroup(self._core_name(name), list(items)))
-        self._faces[name] = items
+        self._keep_solid(name, items)
         return any(item.thermal_mesh.num_face_pairs > 1 for item in items)
+
+    def _keep_solid(self, name: str, faces: list[GeometryItem]) -> None:
+        """Keep the *faces* of the solid *name*, which its attributes are set on together."""
+        self._faces[name] = faces
+        self._sides.solids.update((id(face), faces) for face in faces)
 
     def _core_name(self, name: str) -> str:
         """The name the model gives the object of symbol *name*.
@@ -2964,7 +3052,8 @@ class _Builder:
             setattr(mesh, f"node{side}_start", base)
             step, row_step = self._node_steps(name, mesh, args, side, line, directions)
             setattr(mesh, f"node{side}_step", step)
-            if row_step is not None:
+            # None too: an edit may put back numbers that continue after direction 1.
+            if hasattr(mesh, f"node{side}_dir2_step"):
                 setattr(mesh, f"node{side}_dir2_step", row_step)
 
     def _node_steps(
@@ -3741,9 +3830,13 @@ class _Builder:
         _copy_key(self.tools.prism_corners, source, name)
         _copy_key(self._boxes, source, name)
         _copy_key(self._prisms, source, name)
-        faces = self._faces.get(source)
-        if faces is not None and all(id(face) in parts for face in faces):
-            self._faces[name] = [parts[id(face)] for face in faces]
+        if faces := self._faces.get(source):
+            # A face taken out of the source is not in the copy either, but it
+            # still counts in the numbers of the others.
+            for face in faces:
+                if id(face) not in parts:
+                    self._copied_item(face, self._part_name(name, face), parts)
+            self._keep_solid(name, [parts[id(face)] for face in faces])
         for variable, bindings in self._language.bindings.items():
             # The copy does not follow the variables the original follows, so a
             # new value given to one of them is reported.
@@ -3784,13 +3877,25 @@ class _Builder:
             geometry.transform,
         )
 
-    @staticmethod
     def _copied_item(
-        item: pcc.gmm.GeometryItem, name: str, parts: dict[int, GeometryItem]
+        self, item: pcc.gmm.GeometryItem, name: str, parts: dict[int, GeometryItem]
     ) -> GeometryItem:
         # The mesh is held by value, so building the item copies it.
         copy = GeometryItem(name, item.primitive, item.thermal_mesh, item.transform)
         copy.mesh_options_override = item.mesh_options_override
+        given = self._sides.given.get(item.name)
+        if given is not None:
+            self._sides.given[name] = _Given(
+                given.directions, dict(given.values), dict(given.bulks)
+            )
+        numbers = self._sides.face_numbers.get(item.name)
+        if numbers is not None:
+            self._sides.face_numbers[name] = _FaceNumbers(
+                dict(numbers.base),
+                dict(numbers.given),
+                list(numbers.statements),
+                set(numbers.irregular),
+            )
         parts[id(item)] = copy
         return copy
 
@@ -3997,10 +4102,10 @@ class _Builder:
             base = self._arguments(call).integer("nbase")
         except (EvaluationError, TypeError, ValueError):
             return False
-        record = self._sides.face_numbers.get(name)
+        record = self._sides.face_numbers.get(item.name)
         if record is None:
             record = _FaceNumbers(base={side: _side_numbers(mesh, side) for side in _BOTH_SIDES})
-            self._sides.face_numbers[name] = record
+            self._sides.face_numbers[item.name] = record
         cell = (numbers[0] - 1) // 2
         touched = sorted({1 + (face - 1) % 2 for face in numbers})
         for side in touched:
@@ -4046,7 +4151,11 @@ class _Builder:
                 line=first.line,
                 source=first.source,
             )
-            self.deferred.face_attributes.extend(record.statements)
+            # A copy has the statements of its source.
+            kept = {id(statement) for statement in self.deferred.face_attributes}
+            self.deferred.face_attributes.extend(
+                statement for statement in record.statements if id(statement) not in kept
+            )
 
     def _report_submodel_clashes(self) -> None:
         """Node numbers that two sub-models use: one node once the names are dropped."""
@@ -4092,10 +4201,71 @@ class _Builder:
         sides: Sequence[int],
         line: int,
     ) -> None:
+        """Set the attributes of *call* on every shell and solid under *targets*."""
         args = self._arguments(call)
+        done: set[int] = set()
         for target in targets:
             for item in _items_of(target):
-                self._apply_attributes(item.name, item, call, args, sides, line)
+                if id(item) in done:
+                    continue
+                faces = self._sides.solids.get(id(item), [item])
+                done.update(id(face) for face in faces)
+                self._edit_attributes(faces, call, args, sides, line)
+
+    def _edit_attributes(
+        self,
+        faces: Sequence[GeometryItem],
+        call: ast.Call,
+        args: Arguments,
+        sides: Sequence[int],
+        line: int,
+    ) -> None:
+        """Set the attributes of *call* on one shell, or on all the *faces* of one solid.
+
+        A solid is edited whole, as it was defined: its three directions are
+        those of its faces two by two, and its numbers run over all of them.
+        """
+        numbered: list[int] = []
+        for item in faces:
+            given = self._sides.given.setdefault(item.name, _Given())
+            # Numbers set cell by cell are not what the shell was given.
+            renumber = item.name not in self._sides.face_numbers
+            full_call, full_args = given.edit(call, args, renumber=renumber)
+            self._apply_attributes(
+                item.name, item, full_call, full_args, sides, line, directions=given.directions
+            )
+            numbered = [side for side in sides if f"nbase{side}" in full_args]
+        if len(faces) > 1:
+            _number_on(faces, numbered)
+
+    def _keep_given(
+        self,
+        item: GeometryItem,
+        call: ast.Call,
+        args: Arguments,
+        directions: tuple[int, int] = (1, 2),
+    ) -> None:
+        """Keep the attributes *item* is defined with, for its later edits."""
+        given = _Given(directions)
+        given.take(call, args)
+        self._sides.given[item.name] = given
+
+
+def _number_on(faces: Sequence[GeometryItem], sides: Iterable[int]) -> None:
+    """Start each face of a solid, all given its first number, after the face before it.
+
+    The faces of one solid share a node sequence in ESATAN: each starts after
+    the rows of the previous one (its direction-2 cells times its direction-2
+    step), in the order box_faces / prism_faces give them, which is ESATAN's.
+    """
+    for side in sides:
+        offset = 0
+        for face in faces:
+            mesh = face.thermal_mesh
+            start = getattr(mesh, f"node{side}_start")
+            if start >= 0:
+                setattr(mesh, f"node{side}_start", start + offset)
+                offset += (len(mesh.dir2_mesh) - 1) * _row_step(mesh, side)
 
 
 def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
@@ -4105,11 +4275,10 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
     primitive writes ``opt1`` / ``opt2``, and ``mesh_type1`` /
     ``mesh_positions1`` where a primitive writes ``meshtype1`` /
     ``meshpositions1``; respelling it once here lets the one attribute path
-    serve both.
-    primitive writes ``opt1`` / ``opt2``; respelling it once here lets the one
-    attribute path serve both.  Its ``ndelta1`` / ``ndelta2`` are the steps
-    along each direction of every selected surface, which a primitive spells
-    ``ndelta1_1``, ``ndelta2_1`` and so on -- not the steps of surfaces 1 and 2.
+    serve both.  Its ``nbase`` and ``ndelta`` are those of every selected
+    surface, and ``ndelta1`` / ``ndelta2`` the steps along each direction, which
+    a primitive spells ``ndelta1_1``, ``ndelta2_1`` and so on -- not the steps
+    of surfaces 1 and 2.
     """
     args = {
         key.replace("mesh_type", "meshtype").replace("mesh_positions", "meshpositions"): expr
@@ -4127,6 +4296,12 @@ def _per_side(call: ast.Call, sides: Sequence[int]) -> ast.Call:
             continue
         for side in sides:
             args.setdefault(f"ndelta{side}_{direction}", expr)
+    for key in ("nbase", "ndelta"):
+        expr = args.pop(key, None)
+        if expr is None:
+            continue
+        for side in sides:
+            args.setdefault(f"{key}{side}", expr)
     return dataclasses.replace(call, args=args)
 
 
