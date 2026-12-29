@@ -227,6 +227,43 @@ def test_parameter_read_by_no_formula_falls_back_and_moves_nothing() -> None:
     np.testing.assert_allclose(sens.plus[0], 0.1 * QA * JACOBIAN[:, 0], atol=1e-6)
 
 
+def _chain_with_code(how: str) -> pc.ThermalModel:
+    """The chain, whose node 2 takes qa too, from Python code."""
+    model = chain()
+    tmm, params = model.tmm, model.parameters
+    tmm.formulas.remove_formula("QI2")
+
+    def heat(*_: object) -> float:
+        return QB + params.get_parameter("qa")
+
+    if how == "general formula":
+        tmm.formulas.add_general_formula("QI2", update=heat)
+    elif how == "callable formula":
+        tmm.formulas.add_callable_formula("QI2", heat)
+    else:
+        model.callbacks.solver_loop = lambda ctx: ctx.tmm.nodes.set_qi(2, heat())
+        model.callbacks.active = how == "callback"
+    tmm.formulas.apply_formulas()
+    return model
+
+
+@pytest.mark.parametrize("how", ["general formula", "callable formula", "callback"])
+def test_what_python_code_does_with_a_parameter_is_in_its_derivative(how: str) -> None:
+    """The core sees the formula of node 1 alone, and gave dT1/dqa = 1.5 for 2.5."""
+    study = steady(_chain_with_code(how), ten_percent("qa"))
+    sens = study.sensitivity()
+    assert sens.derivative_sources == {"qa": "finite-difference"}
+    np.testing.assert_allclose(sens.plus[0], 0.1 * QA * np.array([2.5, 2.0]), atol=1e-5)
+    with pytest.raises(RuntimeError, match="written in Python"):
+        study.sensitivity(derivatives="core")
+
+
+@pytest.mark.skipif(not HAS_CORE_JACOBIAN, reason="this pycanha-core has no SteadyState.jacobian")
+def test_callbacks_that_do_not_run_leave_the_derivatives_to_the_core() -> None:
+    sens = steady(_chain_with_code("idle callback"), ten_percent("qa")).sensitivity()
+    assert sens.derivative_sources == {"qa": "core"}
+
+
 @pytest.mark.skipif(HAS_CORE_JACOBIAN, reason="this pycanha-core derives steady states")
 def test_core_only_needs_the_core_jacobian() -> None:
     study = steady(chain(), ten_percent("qa"))

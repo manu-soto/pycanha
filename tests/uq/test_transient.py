@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -106,6 +107,23 @@ def test_parameter_read_by_no_formula_falls_back() -> None:
     np.testing.assert_allclose(sens.plus[1], 0.0, atol=1e-9)
     with pytest.raises(RuntimeError, match="unused"):
         uq.TransientStudy(model, params, **RUN).sensitivity(derivatives="core")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("callback", ["solver_loop", "time_change"])
+def test_what_a_callback_does_with_a_parameter_is_in_its_derivative(callback: str) -> None:
+    """The callback doubles the heat that the formula of node 1 takes from q."""
+    model = rc()
+
+    def heat(ctx: Any) -> None:
+        ctx.tmm.nodes.set_qa(1, model.parameters.get_parameter("q"))
+
+    setattr(model.callbacks, callback, heat)
+    model.callbacks.active = True
+    q = uq.UncertainParameter("q", 0.1, relative=True)
+    sens = uq.TransientStudy(model, [q], **RUN).sensitivity()  # type: ignore[arg-type]
+    assert sens.derivative_sources == {"q": "finite-difference"}
+    expected = 2.0 * derivatives_at(END)["q"] * 0.1 * Q
+    np.testing.assert_allclose(sens.plus[0][0], expected, rtol=2e-3)
 
 
 def test_the_model_is_left_as_it_was() -> None:
