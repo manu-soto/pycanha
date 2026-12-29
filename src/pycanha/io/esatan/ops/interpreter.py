@@ -264,6 +264,33 @@ class _Converted(Ref):
         self.place.set(value)
 
 
+class _Once[K, V]:
+    """What ``make`` gives for each object, made once and found by the object's identity.
+
+    For the blocks and their statement lists, whose hash would read all their statements.
+    """
+
+    def __init__(self, make: Callable[[K], V]) -> None:
+        self._make = make
+        self._made: dict[int, tuple[K, V]] = {}
+
+    def __call__(self, of: K) -> V:
+        found = self._made.get(id(of))
+        if found is None:  # The object is kept as well, so nothing else takes its identity.
+            found = self._made[id(of)] = (of, self._make(of))
+        return found[1]
+
+
+def _labels(body: tuple[ir.Stmt, ...]) -> dict[int, int]:
+    """The place of each label of a statement list."""
+    return {stmt.label: i for i, stmt in enumerate(body) if stmt.label is not None}
+
+
+def _refused_specification(block: ir.Block) -> ir.Refused | None:
+    """The first refused statement that keeps the whole block from running."""
+    return next((refused for refused in block.refused() if not refused.executable), None)
+
+
 class Interpreter:
     """Runs operations blocks.
 
@@ -301,7 +328,8 @@ class Interpreter:
         self.loop_limit = loop_limit
         self.output = output
         self.skip = None if skip is None else frozenset(name.upper() for name in skip)
-        self._labels: dict[int, tuple[tuple[ir.Stmt, ...], dict[int, int]]] = {}
+        self._label_index = _Once(_labels)
+        self._refused_specification = _Once(_refused_specification)
         self._warned: set[tuple[str, str, int, str]] = set()
         self._handlers: dict[type, Callable[[Any, _Frame], None]] = {
             ir.Assign: self._assign,
@@ -397,16 +425,16 @@ class Interpreter:
         return _Converted(place, ftype)
 
     def _run_frame(self, block: ir.Block, frame: _Frame) -> None:
-        for refused in block.refused():
-            if not refused.executable:
-                error = OpsUnsupportedError(
-                    refused.construct,
-                    f"{refused.construct}: the block {block.name} is not run",
-                    line=refused.line,
-                    source=block.source,
-                )
-                self._refuse(error, frame)
-                return
+        refused = self._refused_specification(block)
+        if refused is not None:
+            error = OpsUnsupportedError(
+                refused.construct,
+                f"{refused.construct}: the block {block.name} is not run",
+                line=refused.line,
+                source=block.source,
+            )
+            self._refuse(error, frame)
+            return
         try:
             self._body(block.body, frame)
         except _Return:
@@ -457,14 +485,6 @@ class Interpreter:
                 line=error.line,
                 source=frame.source,
             )
-
-    def _label_index(self, body: tuple[ir.Stmt, ...]) -> dict[int, int]:
-        cached = self._labels.get(id(body))
-        if cached is not None and cached[0] is body:
-            return cached[1]
-        index = {stmt.label: i for i, stmt in enumerate(body) if stmt.label is not None}
-        self._labels[id(body)] = (body, index)
-        return index
 
     def _warn(
         self,
