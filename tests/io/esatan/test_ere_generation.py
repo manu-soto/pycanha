@@ -314,6 +314,79 @@ def test_a_time_property_gives_a_table_in_kelvin(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("last", "kelvin"),
+    [
+        ("", (293.15, 303.15)),  # written again, with the argument it has
+        (", save_only = TRUE", (73.15, 123.15, 23.15)),  # no file: the first one stands
+    ],
+)
+def test_the_property_is_that_of_the_last_file_written(
+    tmp_path: Path, last: str, kelvin: tuple[float, ...]
+) -> None:
+    generate = "GENERATE_ANALYSIS_FILE(analysis_case = A, {}environment = 1, inactive = 2{});\n"
+    first = _PROPERTY.replace("{dependence}", "TIME").replace("{extra}", "")
+    result = read(
+        tmp_path,
+        first
+        + generate.format("environment_temperature = env, ", "")
+        + "REAL later[2, 2] = {0.0, 20.0, 100.0, 30.0};\n"
+        + 'env = DEFINE_PROPERTY(dependence = "TIME", data = later);\n'
+        + generate.format("", last),
+    )
+    options = result.session.analysis_case("A").generation
+    assert options is not None
+    assert isinstance(options.environment_temperature, EnvironmentTable)
+    assert options.environment_temperature.kelvin == pytest.approx(kelvin)
+
+
+def test_a_property_given_without_a_file_is_read_when_the_file_is_written(tmp_path: Path) -> None:
+    first = _PROPERTY.replace("{dependence}", "TIME").replace("{extra}", "")
+    result = read(
+        tmp_path,
+        first
+        + "GENERATE_ANALYSIS_FILE(analysis_case = A, environment_temperature = env, "
+        + "environment = 1, inactive = 2, save_only = TRUE);\n"
+        + "REAL later[2, 2] = {0.0, 20.0, 100.0, 30.0};\n"
+        + 'env = DEFINE_PROPERTY(dependence = "TIME", data = later);\n'
+        + "GENERATE_ANALYSIS_FILE(analysis_case = A);\n",
+    )
+    options = result.session.analysis_case("A").generation
+    assert options is not None
+    assert isinstance(options.environment_temperature, EnvironmentTable)
+    assert options.environment_temperature.kelvin == pytest.approx((293.15, 303.15))
+
+
+def test_each_case_keeps_the_property_as_it_was_when_its_file_was_written(tmp_path: Path) -> None:
+    """The property is defined again between two cases, and a third names a number."""
+    generate = (
+        "GENERATE_ANALYSIS_FILE(analysis_case = {}, environment_temperature = {}, "
+        "environment = 1, inactive = 2);\n"
+    )
+    first = _PROPERTY.replace("{dependence}", "TIME").replace("{extra}", "")
+    result = read(
+        tmp_path,
+        "ANALYSIS_CASE B;\nANALYSIS_CASE C;\n"
+        + first
+        + generate.format("A", "env")
+        + generate.format("C", "env")
+        + "REAL later[2, 2] = {0.0, 20.0, 100.0, 30.0};\n"
+        + 'env = DEFINE_PROPERTY(dependence = "TIME", data = later);\n'
+        + generate.format("B", "env")
+        + generate.format("C", "-250.0"),
+    )
+    given = {}
+    for name in ("A", "B", "C"):
+        options = result.session.analysis_case(name).generation
+        assert options is not None
+        given[name] = options.environment_temperature
+    assert isinstance(given["A"], EnvironmentTable)
+    assert isinstance(given["B"], EnvironmentTable)
+    assert given["A"].kelvin == pytest.approx((73.15, 123.15, 23.15))
+    assert given["B"].kelvin == pytest.approx((293.15, 303.15))
+    assert given["C"] == pytest.approx(23.15)
+
+
+@pytest.mark.parametrize(
     ("dependence", "extra", "code"),
     [
         ("TEMPERATURE", "", "ERE_ENVIRONMENT_PROPERTY"),

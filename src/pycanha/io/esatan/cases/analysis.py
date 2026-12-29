@@ -184,6 +184,10 @@ class RecordedAction:
     line: int = 0
 
 
+#: What a property holds: its dependence, rows, interpolation and period.
+type PropertyTable = tuple[str, list[tuple[float, float]], str, float | None]
+
+
 @dataclass(frozen=True, kw_only=True)
 class EnvironmentTable:
     """An environment temperature that follows a time property, in kelvin."""
@@ -383,6 +387,9 @@ class AnalysisCaseState:
     tabs: float = _CELSIUS_TABS
     """The template's ``TABS``, once the template has been looked at."""
     tabs_given: bool = False
+    environment_property: tuple[str, PropertyTable | None] | None = None
+    """The property given as the environment temperature, and what it held, when the case's file
+    was last written."""
     environment_table: EnvironmentTable | None = None
     """The environment temperature's table, once its property has been read."""
     model: str = ""
