@@ -219,6 +219,14 @@ yet, and an info diagnostic (``DECK_LITERAL_INTEGER_DIVISION``) says so. A
 definition may run over several lines. The arithmetic lives in
 :mod:`pycanha.io.esatan.fortran`.
 
+A constant given by an expression of others, ``K2 = K1 * 2.0``, is a number in
+the model: it does not follow a ``K1`` changed later with ``set_parameter``.
+ESATAN-TMS computes it again during the solution, and so do ``apply_initial=True``
+and :func:`pycanha.io.esatan.run`. ``reader.derived_constants`` has those
+constants with the names each reads, ``reader.computed_from("K1")`` the ones to
+compute again after a change of ``K1``, in order, and
+``reader.constant_by_expression("K2")`` the value of one with the constants of now.
+
 The control constants of ``$CONTROL`` are kept on ``reader.control_constants``,
 and those with a counterpart in pycanha's solvers on ``reader.solver_settings``
 (``RELXCA``, ``NLOOP``, ``TIMEO``, ``TIMEND``, ``DTIMEI``, ``OUTINT``, ``TABS``
@@ -268,7 +276,8 @@ data-block value is an expression keeps it, since the expression is evaluated
 again before the solution, while one given a literal takes the assignment;
 ``GL(1, 2) = v`` sets the first conductor of a parallel pair and
 ``GL(1, 2, 2) = v`` the second; a constant changed there reaches the formulas
-that read it. A block with anything else is not applied at all, with a
+that read it and the constants computed from it, whose expression also wins over
+an assignment. A block with anything else is not applied at all, with a
 warning. By default nothing of it is applied, as in earlier versions.
 
 A file whose model holds submodels -- ``$MODEL`` ... ``$ENDMODEL`` inside the

@@ -105,6 +105,56 @@ def test_a_changed_constant_reaches_the_formulas(tmp_path: Path) -> None:
     assert tm.tmm.nodes.get_qi(1) == pytest.approx(10.0)
 
 
+DERIVED = (
+    "$CONSTANTS\n$REAL\nQA = 3.0;\nQB = QA * 2.0;\nQC = QB + 1.0;\nQD = 4.0;\n"
+    "$INTEGER\nNA = 7;\nNB = NA / 2;\n"
+    "$NODES\nD1 = 'a', T = 0.0, C = 1.0, QI = QB;\nD2 = 'b', T = 0.0, C = 1.0, QI = QC * 2.0;\n"
+    "B9 = 'sink', T = 0.0;\n$CONDUCTORS\nGL(1, 9) = 0.5;\nGL(2, 9) = QD;\n"
+)
+
+
+def test_a_changed_constant_reaches_the_constants_computed_from_it(tmp_path: Path) -> None:
+    tm, reader, codes = _read_deck(tmp_path, f"{DERIVED}$INITIAL\n      QA = 5.0D0\n")
+    assert "DECK_INITIAL_APPLIED" in codes
+    assert [tm.tmm.parameters.get_parameter(name) for name in ("QB", "QC")] == [10.0, 11.0]
+    assert [tm.tmm.nodes.get_qi(1), tm.tmm.nodes.get_qi(2)] == [10.0, 22.0]
+    assert reader.derived_constants == {"QB": {"QA"}, "QC": {"QB"}, "NB": {"NA"}}
+    assert reader.computed_from("qa") == ["QB", "QC"]
+    assert reader.computed_from("NA") == ["NB"]
+    assert reader.computed_from("QD") == []
+
+
+def test_the_expression_of_a_constant_wins_over_an_assignment(tmp_path: Path) -> None:
+    initial = "      QA = 5.0D0\n      QB = 100.0D0\n"
+    tm, _, codes = _read_deck(tmp_path, f"{DERIVED}$INITIAL\n{initial}")
+    assert "DECK_INITIAL_OVERWRITTEN" in codes
+    assert [tm.tmm.nodes.get_qi(1), tm.tmm.nodes.get_qi(2)] == [10.0, 22.0]
+
+
+def test_a_constant_computed_again_keeps_its_type(tmp_path: Path) -> None:
+    tm, reader, _ = _read_deck(tmp_path, f"{DERIVED}$INITIAL\n      NA = 11\n")
+    found = tm.tmm.parameters.get_parameter("NB")
+    assert (found, type(found)) == (5, int)
+    # One changed after the reading is not followed, and can be asked for.
+    tm.tmm.parameters.set_parameter("QA", 1.0)
+    assert tm.tmm.parameters.get_parameter("QB") == pytest.approx(6.0)
+    assert reader.constant_by_expression("QB") == pytest.approx(2.0)
+
+
+def test_a_constant_that_can_no_longer_be_computed_is_reported(tmp_path: Path) -> None:
+    body = DERIVED.replace("QA * 2.0", "12.0 / (QA - 1.0)")
+    tm, _, codes = _read_deck(tmp_path, f"{body}$INITIAL\n      QA = 1.0D0\n")
+    assert "DECK_CONSTANT_NOT_COMPUTED" in codes
+    assert tm.tmm.nodes.get_qi(1) == pytest.approx(6.0)
+
+
+def test_an_integer_folded_through_another_is_not_changed(tmp_path: Path) -> None:
+    body = DERIVED.replace("QI = QB", "QI = NB / 2 * QA")
+    tm, _, codes = _read_deck(tmp_path, f"{body}$INITIAL\n      NA = 11\n")
+    assert "DECK_INITIAL_NOT_APPLIED" in codes
+    assert tm.tmm.nodes.get_qi(1) == pytest.approx(3.0)
+
+
 def test_single_precision_literals(tmp_path: Path) -> None:
     tm, _, _ = _read(tmp_path, "      QI2 = 0.1\n      T3 = 0.1D0\n")
     assert tm.tmm.nodes.get_qi(2) == float(np.float32(0.1))
