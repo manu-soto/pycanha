@@ -11,13 +11,13 @@ conductor by conductor.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
 import pytest
 
 from pycanha import ThermalModel
-from pycanha.io.esatan.ops import forward, parse_block
+from pycanha.io.esatan.ops import ThermalModelView, forward, parse_block
 from pycanha.io.esatan.ops.forward import ForwardStep
 from pycanha.io.esatan.ops.library import Routine
 from pycanha.io.esatan.ops.routines import default_library
@@ -89,10 +89,19 @@ def test_the_forward_step_with_radiation_and_an_arithmetic_node() -> None:
     assert temps - TABS == pytest.approx(RADIATIVE, abs=1e-12)
 
 
-def _mixed(size: int = 40) -> ThermalModel:
+def _mixed(size: int = 40, panel: int | None = None) -> ThermalModel:
     """Nodes 1 to ``size`` in a ring with chords, every third one without capacitance and some
-    of those next to each other, and a boundary node 99 that some of them radiate to."""
+    of those next to each other, and a boundary node 99 that some of them radiate to.
+    From ``panel`` on, the nodes of the ring are of a submodel."""
     tm = ThermalModel("mixed")
+    submodel = node_keys.ROOT if panel is None else tm.tmm.add_submodel("panel")
+
+    def owner(number: int) -> int:
+        return node_keys.ROOT if panel is None or not panel <= number <= size else submodel
+
+    def join(couplings: Any, a: int, b: int, value: float) -> None:
+        couplings.add_coupling(a, b, value, submodel_1=owner(a), submodel_2=owner(b))
+
     for number in (*range(1, size + 1), 99):
         node = pcc.tmm.Node(number)
         arithmetic = number % 3 == 0 or number % 10 == 1
@@ -101,13 +110,13 @@ def _mixed(size: int = 40) -> ThermalModel:
         node.qi = 0.25 * (number % 5)
         if number == 99:
             node.type = pcc.tmm.NodeType.BOUNDARY
-        tm.tmm.add_node(node)
+        tm.tmm.add_node(node, submodel=owner(number))
     for number in range(1, size + 1):
-        tm.tmm.add_conductive_coupling(number, number % size + 1, 0.1 + 0.01 * number)
+        join(tm.tmm.conductive_couplings, number, number % size + 1, 0.1 + 0.01 * number)
         if number + 7 <= size:
-            tm.tmm.add_radiative_coupling(number, number + 7, 0.002 * number)
+            join(tm.tmm.radiative_couplings, number, number + 7, 0.002 * number)
         if number % 4 == 0:
-            tm.tmm.add_radiative_coupling(number, 99, 0.03)
+            join(tm.tmm.radiative_couplings, number, 99, 0.03)
     return tm
 
 
@@ -148,6 +157,46 @@ def test_nodes_without_capacitance_next_to_each_other() -> None:
     assert dict(zip(numbers.tolist(), temps.tolist(), strict=True)) == pytest.approx(
         expected, abs=1e-10
     )
+
+
+@pytest.mark.parametrize("together", [1, 7, 40, 10**6])
+def test_the_step_does_not_depend_on_how_many_conductors_are_summed_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, together: int
+) -> None:
+    """To the last bit: the conductors are added in the same order."""
+    tm = _mixed()
+    expected = ForwardStep().predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)[1]
+    monkeypatch.setattr(forward, "_TOGETHER", together)
+    temps = ForwardStep().predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)[1]
+    assert temps.tolist() == expected.tolist()
+
+
+def test_a_step_reads_the_conductors_and_the_loads_again() -> None:
+    tm, step = _mixed(), ForwardStep()
+    step.predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)
+    tm.tmm.conductive_couplings.set_coupling_value(3, 4, 5.0)
+    tm.tmm.radiative_couplings.set_coupling_value(4, 11, 0.4)
+    tm.tmm.nodes.set_qi(6, 20.0)
+    numbers, temps = step.predict(tm.tmm, 30.0, offset=TABS, stefan=CODATA_STEFAN)
+    assert dict(zip(numbers.tolist(), temps.tolist(), strict=True)) == pytest.approx(
+        _by_conductor(tm, 30.0), abs=1e-10
+    )
+
+
+def test_the_forward_step_with_nodes_of_a_submodel() -> None:
+    """The nodes of a submodel come after the others, in the order they had: the same step."""
+    plain, tm = _mixed(), _mixed(panel=21)
+    for model in (plain, tm):
+        view = ThermalModelView(model, control={"STEFAN": CODATA_STEFAN}, temperature_offset=TABS)
+        ForwardStep().apply(model, view, 30.0)
+    panel = tm.tmm.submodel_id("panel")
+    assert panel is not None
+    for number in range(1, 41):
+        key = node_keys.key(number, panel if number > 20 else node_keys.ROOT)
+        expected = plain.tmm.nodes.get_T(number)
+        assert node_keys.get(tm.tmm, "T", key) == pytest.approx(expected, abs=1e-10)
+        assert expected != TABS + 7.3 * (number % 11)
+    assert tm.tmm.nodes.get_T(99) == TABS + 4.0
 
 
 def test_the_conductors_of_the_balanced_nodes_are_looked_up_once(
