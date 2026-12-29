@@ -75,6 +75,13 @@ Node numbers
 The faces of side Y are numbered from ``nbaseY``, stepping by ``ndeltaY``
 across the mesh.
 
+``SET_ATTRIBUTE_RECURSIVE`` and ``DEFINE_GEOMETRY_ATTRIBUTES`` number all the
+shells they give one ``nbaseY`` in a single sequence, as ESATAN-TMS does: in the
+order of the shells' names, each from where the one before ends, also those that
+another statement gave that number, on the other side or in another sub-model.
+``nbaseY = 0`` leaves the numbers as they are. In a definition and in an
+assignment (``X.NBASE1 = 1000;``) the shell starts from the number itself.
+
 ``ndeltaY_1`` and ``ndeltaY_2`` step each mesh direction on its own, and the
 thermal mesh keeps both.
 

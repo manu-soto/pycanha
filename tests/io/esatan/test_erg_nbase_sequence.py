@@ -92,6 +92,14 @@ _ON = [1000, 1001], [1002, 1003, 1004]
             [2000, 2001],
             [1000, 1001, 1002],
         ),
+        # But not by a number of its own, which the next statement on the sequence takes back.
+        (_SET + "P, nbase1 = 1000); P.NBASE1 = 2000;" + _SET + "Q, nbase1 = 1000);", *_ON),
+        # Two sub-models have one sequence, named before the number or after it.
+        (
+            _SET + 'P, model1 = "PA");' + _SET + 'Q, model1 = "PB");' + _SET + "G, nbase1 = 1000);",
+            *_ON,
+        ),
+        (_SET + "G, nbase1 = 1000);" + _SET + 'P, model1 = "PA");', *_ON),
         # No number leaves the numbers as they are.
         (_SET + "G, nbase1 = 0);", [10, 11], [100, 101, 102]),
     ],
