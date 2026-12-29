@@ -15,7 +15,8 @@ an interpreter's library, so ``CALL QCYCLC`` or ``X = TAV(A, B)`` runs them.
 Arguments are passed by reference; a dummy's type is the one declared in the
 routine or its implicit type, and an actual argument of another numeric type
 is refused by name (or converted, by the interpreter's ``argument_mismatch``).
-A function returns the value of the variable that has its name.
+A function returns the value of the variable that has its name, of the type
+before ``FUNCTION``, else of its declaration in the routine, else implicit.
 
 A routine written ``LANG = FORTRAN`` is passed to the compiler untouched by
 ESATAN -- its names are not the model's entities -- and is refused by name.
@@ -70,18 +71,32 @@ class UserRoutine:
     body: ir.Block
     function: bool
     result: FType | None
-    """A function's declared result type; ``None`` for the implicit one."""
+    """The type before ``FUNCTION``; ``None`` if the head states none."""
     fortran: bool = False
     line: int = 0
+    length: int | None = None
+    """The length of a string result: the 4 of ``CHARACTER*4 FUNCTION``."""
 
     def param_types(self) -> list[FType]:
         """Each dummy's type: as declared in the routine, or implicit."""
+        declared = self._declared()
+        return [declared.get(p, implicit_type(p)) for p in self.params]
+
+    def result_type(self) -> FType | None:
+        """A function's type: of its head, as declared in its body, or implicit."""
+        if not self.function:
+            return None
+        name = self.name.upper()
+        return self.result or self._declared().get(name, implicit_type(name))
+
+    def _declared(self) -> dict[str, FType]:
+        """The type of each name that the routine's own statements give one."""
         declared: dict[str, FType] = {}
         for stmt in self.body.body:
             if isinstance(stmt, ir.Declaration) and stmt.type is not None:
                 for item in stmt.items:
                     declared[item.name.upper()] = _TYPES[stmt.type.replace(" ", "")]
-        return [declared.get(p, implicit_type(p)) for p in self.params]
+        return declared
 
 
 def parse_subroutines(
@@ -107,7 +122,9 @@ def parse_subroutines(
             raise OpsSyntaxError(msg, line=lines[i].line, source=source)
         kind, name = head.group(2).upper(), head.group(3).upper()
         params = tuple(p.strip().upper() for p in (head.group(4) or "").split(",") if p.strip())
-        type_word = re.sub(r"\s|\*.*", "", (head.group(1) or "").upper())
+        type_word, _, length = re.sub(r"\s", "", (head.group(1) or "").upper()).partition("*")
+        if type_word == "CHARACTER" and not length:
+            length = "1"
         body = parse_lines(
             lines[i + 1 : end],
             name=name,
@@ -124,6 +141,7 @@ def parse_subroutines(
                 result=_TYPES.get(type_word),
                 fortran=(head.group(5) or "").upper() == "FORTRAN",
                 line=lines[i].line,
+                length=int(length) if length else None,
             )
         )
         i = end + 1
@@ -133,13 +151,12 @@ def parse_subroutines(
 def define(interpreter: Interpreter, routines: Sequence[UserRoutine]) -> None:
     """Add the model's routines to ``interpreter``'s library (they take precedence)."""
     for routine in routines:
-        result = (routine.result or implicit_type(routine.name)) if routine.function else None
         interpreter.library.register(
             Routine(
                 routine.name,
                 (Param.ANY,) * len(routine.params),
                 _runner(interpreter, routine),
-                result=result,
+                result=routine.result_type(),
                 doc="defined in $SUBROUTINES",
             ),
             replace=True,
@@ -149,7 +166,7 @@ def define(interpreter: Interpreter, routines: Sequence[UserRoutine]) -> None:
 def _runner(
     interpreter: Interpreter, routine: UserRoutine
 ) -> Callable[[CallContext, Sequence[Ref | FArray | CName]], Value | None]:
-    types = routine.param_types()
+    types, result_type = routine.param_types(), routine.result_type()
 
     def run(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value | None:
         if routine.fortran:
@@ -170,8 +187,8 @@ def _runner(
                     f"{routine.name} is passed a submodel designator",
                 )
         result = None
-        if routine.function:
-            result = Variable(routine.name, routine.result or implicit_type(routine.name))
+        if result_type is not None:
+            result = Variable(routine.name, result_type, routine.length)
         return interpreter.call_user(routine.body, bindings, result)
 
     return run
