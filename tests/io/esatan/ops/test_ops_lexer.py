@@ -33,6 +33,15 @@ def test_number_kinds(text: str, kind: TokenKind) -> None:
     assert _kinds(text) == [(kind, text)]
 
 
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [("2 .0D0", "2.0D0"), ("1 2. 5 E- 3", "12.5E-3"), ("0 .5", "0.5"), ("1.0 D0", "1.0D0")],
+)
+def test_the_blanks_inside_a_number_count_for_nothing(text: str, number: str) -> None:
+    assert [token.text for token in tokenize(f"X*{text} + Y")] == ["X", "*", number, "+", "Y"]
+    assert [token.text for token in tokenize("K .EQ. 2 .AND. L")][2:4] == ["2", ".AND."]
+
+
 def test_an_integer_before_a_dotted_operator() -> None:
     assert _kinds("1.EQ.2") == [
         (TokenKind.INTEGER, "1"),

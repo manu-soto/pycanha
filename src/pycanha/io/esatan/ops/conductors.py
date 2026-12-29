@@ -9,7 +9,7 @@ number that is not an internal node number, is not an error that stops the
 block: ``GETGL`` returns the undefined value (NaN) and ``SETGL`` sets
 nothing, each with a warning (ESATAN reports a failure and goes on).
 
-The submodel designator may be ``CURRENT`` or ``ONLY``.  Refused by name, as
+The submodel designator is that of :mod:`.groups`.  Refused by name, as
 the entities ``GL(n1, n2)`` and ``GR(n1, n2)`` are (:mod:`.entities`): a pair
 defined more than once (pycanha holds their sum).  The sequence-number forms
 (``GETGL2``...) and the other conductor kinds are not provided.
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from .errors import OpsRuntimeError
 from .ftypes import FType
 from .library import Param, Routine
-from .nodes import node_table, user_number
+from .nodes import node_places, node_table, user_number
 from .storage import Ref
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ def _integer(arg: Ref | FArray | CName) -> int:
 
 def _conductor(context: CallContext, kind: str, args: Sequence[Ref | FArray | CName]) -> Ref | None:
     """The conductor the call names, or ``None`` (with a warning) when there is none."""
-    numbers = node_table(context).node_numbers()
+    numbers = node_places(node_table(context))
     model = context.model
     if model is None:  # pragma: no cover - node_table() refuses a call without a model
         raise OpsRuntimeError(f"{context.name} needs a model")

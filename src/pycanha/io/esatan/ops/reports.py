@@ -41,7 +41,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
 from .network import conductors_between
-from .nodes import node_table
+from .nodes import node_name, node_table
 from .output import LINE_WIDTH, fortran_number, number_format
 from .storage import Ref
 
@@ -185,7 +185,8 @@ def _prndtb(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
             lines += ["", ""]
         lines += [("          NODE" + "".join(h for h, _ in columns)).ljust(LINE_WIDTH), ""]
         for row, number in enumerate(numbers):
-            lines.append(f"{number:13d}" + "".join(cells[row] for _, cells in columns))
+            name = node_name(table, number)
+            lines.append(f"{name:>13}" + "".join(cells[row] for _, cells in columns))
         lines.append("")
     output.report(lines, model, utilities.now())
 
@@ -265,7 +266,7 @@ def _prqnod(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
                 flow = g * (t(there) - t(here))
             else:
                 flow = g * sigma * ((t(there) + tabs) ** 4 - (t(here) + tabs) ** 4)
-            items.append((f"({here},{there})", flow))
+            items.append((f"({node_name(table, here)},{node_name(table, there)})", flow))
         if items:
             lines += ["", " " + title, *_flux_lines(items, (kind, width, decimals))]
     output.report(lines, model, utilities.now())

@@ -65,16 +65,15 @@ def test_a_constant_takes_its_declared_type(model: ThermalModel) -> None:
     assert parameters.get_parameter("STATE") == 2.0
 
 
-def test_a_model_array_element_takes_only_its_own_type(model: ThermalModel) -> None:
-    table = FArray("VALS", FType.DOUBLE, [(1, 2)], [1.0, 2.0])
-    view = _view(model, arrays={"VALS": table})
-    with pytest.raises(OpsUnsupportedError) as caught:
-        run_block(view, "VALS(1) = 0.1")
-    assert caught.value.construct == "REAL value assigned to a DOUBLE PRECISION model array"
-    run_block(
-        view, "VALS(1) = 0.1D0", "DOUBLE PRECISION LOC(2)", "LOC(1) = 0.1", "VALS(2) = LOC(1)"
-    )
-    assert table.values == [0.1, 0.10000000149011612]
+def test_a_model_array_element_converts_what_it_is_given(model: ThermalModel) -> None:
+    """As a Fortran assignment does: 0.1 is single precision, 2.7 becomes 2."""
+    table = FArray("VALS", FType.DOUBLE, [(1, 3)], [1.0, 2.0, 3.0])
+    counts = FArray("COUNTS", FType.INTEGER, [(1, 2)], [1, 2])
+    view = _view(model, arrays={"VALS": table, "COUNTS": counts})
+    run_block(view, "VALS(1) = 0.1D0", "VALS(2) = 0.1", "VALS(3) = 4")
+    run_block(view, "COUNTS(1) = 2.7", "COUNTS(2) = -2.7D0")
+    assert table.values == [0.1, 0.10000000149011612, 4.0]
+    assert counts.values == [2, -2]
 
 
 def test_the_manuals_thermostat_with_an_untyped_constant(model: ThermalModel) -> None:

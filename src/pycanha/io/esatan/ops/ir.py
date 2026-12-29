@@ -356,15 +356,20 @@ Stmt = (
 
 @dataclass(frozen=True, slots=True)
 class Block:
-    """One operations block: its keyword, its statements and where it came from."""
+    """One operations block: its keyword, its statements and where it came from.
+
+    ``submodel`` is the concatenated name of the submodel that holds it
+    (``"MID:LEAF"``), empty for the main model.
+    """
 
     name: str
     body: tuple[Stmt, ...]
     source: str = ""
+    submodel: str = ""
 
     def statements(self) -> Iterator[Stmt]:
         """Every statement, nested ones included, in source order."""
-        yield from _walk(self.body)
+        yield from walk(self.body)
 
     def refused(self) -> list[Refused]:
         """Every :class:`Refused` statement, nested ones included, in order."""
@@ -388,11 +393,12 @@ class Block:
         return counts
 
 
-def _walk(body: tuple[Stmt, ...]) -> Iterator[Stmt]:
+def walk(body: tuple[Stmt, ...]) -> Iterator[Stmt]:
+    """Every statement of ``body``, nested ones included, in source order."""
     for stmt in body:
         yield stmt
         for inner in _bodies(stmt):
-            yield from _walk(inner)
+            yield from walk(inner)
 
 
 def _bodies(stmt: Stmt) -> list[tuple[Stmt, ...]]:

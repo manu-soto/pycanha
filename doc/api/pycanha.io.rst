@@ -30,6 +30,24 @@ Results and analysis files
    :members:
    :exclude-members: __dict__, __weakref__, __module__
 
+Solving an analysis file
+------------------------
+
+.. currentmodule:: pycanha.io.esatan
+
+.. autofunction:: run
+
+.. autoclass:: DeckRun
+   :members:
+   :exclude-members: __dict__, __weakref__, __module__
+
+.. autoclass:: DeckNotSupportedError
+   :members:
+   :show-inheritance:
+   :exclude-members: __dict__, __weakref__, __module__
+
+:doc:`/import_export/esatan_run` shows how to use it.
+
 pycanha results (HDF5)
 ----------------------
 

@@ -28,8 +28,13 @@ into one network (:func:`flatten`):
   dropped, as in ESATAN-TMS;
 * the ``$SUBROUTINES``, ``$INITIAL``, ``$VARIABLES1`` and ``$VARIABLES2`` blocks
   of the submodels come before the main model's, in the order ESATAN-TMS calls
-  them (the innermost first); a submodel's ``$EXECUTION`` and ``$OUTPUTS`` are
-  ignored, as ESATAN-TMS ignores them;
+  them (the innermost first); ESATAN-TMS makes a subroutine of each, with its
+  own labels and local variables, and :func:`split_operations` gives them one by
+  one; a submodel's ``$EXECUTION`` and ``$OUTPUTS`` are ignored, as ESATAN-TMS
+  ignores them;
+* a routine of a submodel's ``$SUBROUTINES`` is written ``PATH__NAME`` too: two
+  models may each have their own ``HEAT``, and the main model calls that of a
+  submodel ``PANEL:HEAT``;
 * a submodel defined by ``$REPEAT name`` is a copy of that submodel.
 
 What ESATAN-TMS refuses is reported by name: a view factor between submodels,
@@ -44,15 +49,24 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import TYPE_CHECKING, Final, Literal
 
 from .errors import EsatanParseError
-from .preprocessor import is_fortran_comment_line, strip_data_comments
+from .preprocessor import comment_start, is_fortran_comment_line, strip_data_comments
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-__all__ = ["Flattened", "Message", "Numbering", "core_syntax", "flatten", "model_count"]
+__all__ = [
+    "Flattened",
+    "Message",
+    "Numbering",
+    "core_syntax",
+    "flatten",
+    "model_count",
+    "split_operations",
+]
 
 #: How the node numbers of the submodels are chosen: ``"auto"`` keeps them
 #: when no two nodes left in the model share a number and moves them up
@@ -135,7 +149,7 @@ _TEMP_RE = re.compile(r"^\s*TEMP\s*=\s*([A-Za-z])\s*$", re.IGNORECASE)
 # A type statement of an operations block, and the names it declares.
 _DECLARATION_RE = re.compile(
     r"^[ \t]*(?:INTEGER|REAL|DOUBLE[ \t]+PRECISION|LOGICAL|CHARACTER(?:[ \t]*\*[ \t]*\d+)?"
-    r"|EXTERNAL)\b([^\n]*)$",
+    r"|DIMENSION|EXTERNAL)\b([^\n]*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 # Words of a deck that are no user name (array sizes, the undefined value, the
@@ -143,6 +157,16 @@ _DECLARATION_RE = re.compile(
 _RESERVED: Final[frozenset[str]] = frozenset({"SIZE", "DEFERRED", "U", "CURRENT", "ONLY"})
 # Names a concatenation may end with that name a block or a designator, not an entity.
 _BLOCK_NAMES: Final[frozenset[str]] = frozenset({"VARIABLES1", "VARIABLES2", "INITIAL", "ONLY"})
+# The comment line before the operations of one model in a joined block: the
+# submodel's place in Flattened.submodels, from 1; 0 for the main model.
+_PART_MARK = "C ---- operations of model {} ----"
+_PART_RE = re.compile(r"^C ---- operations of model (\d+) ----$", re.MULTILINE)
+_ROUTINE_RE = re.compile(
+    r"^[ \t]*(?:(?:INTEGER|REAL|DOUBLE[ \t]*PRECISION|LOGICAL|CHARACTER(?:[ \t]*\*[ \t]*\d+)?)"
+    rf"[ \t]+)?(?:SUBROUTINE|FUNCTION)[ \t]+({_NAME})(?:\s*\(([^)\n]*)\))?",
+    re.IGNORECASE | re.MULTILINE,
+)
+_UNTYPED_FUNCTION_RE = re.compile(rf"^([ \t]*)(FUNCTION[ \t]+({_NAME}))", re.IGNORECASE)
 _MAX_NODE_NUMBER: Final[int] = 2**31 - 1
 _SEPARATOR = "__"
 
@@ -189,6 +213,13 @@ class Flattened:
     """``"PANEL:3"`` -> the node as pycanha-core writes it once the nodes are
     in their submodels: ``"panel:3"``, or the supernode it went into
     (``"1"`` for a supernode of the main model)."""
+    conductor_models: dict[tuple[str, int, int], str] = field(default_factory=dict)
+    """A conductor whose nodes are not both of the model that defines it, by
+    its numbers in the one-model text in ascending order -> that model, ``""``
+    for the main one."""
+    shared_conductors: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
+    """The parallel conductors that more than one model defines, numbered like
+    those, -> the model of each, in order."""
 
 
 def model_count(text: str) -> int:
@@ -228,6 +259,7 @@ class _Model:
     # Aliases by their name as written: ESATAN-TMS tells them apart by case.
     aliases: dict[str, int] = field(default_factory=dict)
     defined: dict[str, str] = field(default_factory=dict)
+    routines: set[str] = field(default_factory=set)
     integer_locals: dict[str, int] = field(default_factory=dict)
     declared: set[str] = field(default_factory=set)
     supernodes: dict[int, list[str]] = field(default_factory=dict)
@@ -489,6 +521,40 @@ def _matching_parenthesis(text: str, open_at: int) -> int:
     return -1
 
 
+def _statements(text: str) -> list[list[str]]:
+    """The lines of an operations block, each statement's together; a comment line is one."""
+    found: list[list[str]] = []
+    follows = False
+    for line in text.split("\n"):
+        if follows and _continuation(line)[1] is not None:
+            found[-1].append(line)
+        else:
+            found.append([line])
+            follows = not is_fortran_comment_line(line)
+    return found
+
+
+def _joined(lines: Sequence[str]) -> list[str]:
+    """What each line of a statement adds to its text: the first with its label, if any."""
+    first, *others = lines
+    bodies = (_continuation(line)[1] or "" for line in others)
+    return [_without_comment(first).rstrip(), *(body.rstrip() for body in bodies)]
+
+
+def _continuation(line: str) -> tuple[str, str | None]:
+    """A continuation line's first six columns and its statement text; ``None`` if it is none."""
+    line = line.replace("\t", " " * 8)
+    if is_fortran_comment_line(line) or line[:5].strip() or line[5:6] in ("", " ", "0", "#"):
+        return line, None
+    return line[:6], _without_comment(line[6:])
+
+
+def _without_comment(code: str) -> str:
+    """``code`` without its ``#`` comment."""
+    at = comment_start(code)
+    return code if at == -1 else code[:at]
+
+
 # ------------------------------------------------------------------ the join
 
 
@@ -516,6 +582,8 @@ class _Joiner:
         self.foreign: set[str] = set()
         self.main_unit = "C"
         self.internal_dropped = 0
+        self.conductor_models: dict[tuple[str, int, int], str] = {}
+        self.conductor_scopes: dict[tuple[str, int, int], list[str]] = {}
 
     # -- messages
 
@@ -548,6 +616,8 @@ class _Joiner:
             if model is not self.main:
                 for alias in model.aliases:
                     self.alias_mangled[model, alias] = _SEPARATOR.join((*model.path, alias))
+                for routine in model.routines - model.defined.keys():
+                    self.mangled[model, routine] = _SEPARATOR.join((*model.path, routine))
         self.foreign = {upper for model in self.main.walk() for upper in model.defined}
         self.main_unit = _temperature_unit(self.main.options) or "C"
 
@@ -564,21 +634,31 @@ class _Joiner:
         for block in model.blocks:
             keyword = block.keyword
             if keyword in _OPERATIONS:
-                for match in _DECLARATION_RE.finditer(block.text):
-                    for name in re.findall(rf"({_NAME})(?:\s*\([^)]*\))?", match.group(1)):
-                        model.declared.add(name.upper())
+                self._analyse_operations(model, block)
             elif keyword in ("$CONSTANTS", "$ARRAYS") or last.get(keyword) is block:
                 # Of $LOCALS, $NODES and $ALIAS, ESATAN-TMS reads the last one.
                 text = strip_data_comments(block.text)
                 if keyword == "$NODES":
                     self._analyse_nodes(model, text)
                 elif keyword == "$ALIAS":
-                    for definition in _split_top_level(text, ";"):
-                        alias = _ALIAS_RE.match(definition)
-                        if alias is not None:
-                            model.aliases[alias.group(1)] = int(alias.group(3))
+                    found = map(_ALIAS_RE.match, _split_top_level(text, ";"))
+                    model.aliases.update({m.group(1): int(m.group(3)) for m in found if m})
                 elif keyword in ("$LOCALS", "$CONSTANTS", "$ARRAYS"):
                     self._analyse_names(model, keyword, text)
+
+    @staticmethod
+    def _analyse_operations(model: _Model, block: _Block) -> None:
+        """The routines of the block, and the names its statements declare or are given."""
+        for lines in _statements(block.text):
+            statement = "".join(_joined(lines))
+            declared = [match.group(1) for match in _DECLARATION_RE.finditer(statement)]
+            if block.keyword == "$SUBROUTINES":
+                for match in _ROUTINE_RE.finditer(statement):
+                    model.routines.add(match.group(1).upper())
+                    declared += [match.group(2) or ""]
+            for names in declared:
+                found = re.findall(rf"({_NAME})(?:\s*\([^)]*\))?", names)
+                model.declared.update(name.upper() for name in found)
 
     @staticmethod
     def _analyse_names(model: _Model, keyword: str, text: str) -> None:
@@ -811,28 +891,60 @@ class _Joiner:
         """``text`` of ``scope`` with its references written for the joined model."""
         if not operations:
             return self._rewrite_code(scope, text)
-        lines = text.split("\n")
+        return "\n".join(self._rewrite_statement(scope, lines) for lines in _statements(text))
+
+    def _rewrite_statement(self, scope: _Model, lines: list[str]) -> str:
+        """A statement of an operations block, on as many lines as it has."""
+        if len(lines) == 1:
+            line = lines[0]
+            if is_fortran_comment_line(line):
+                return line
+            return self._rewrite_code(scope, line, operations=True)
+        parts = _joined(lines)
+        ends = list(accumulate(len(part) for part in parts))[:-1]
+        text = self._rewrite_code(scope, "".join(parts), operations=True, breaks=ends)
+        first, *others = text.split("\n")
+        heads = (_continuation(line)[0] for line in lines[1:])
         return "\n".join(
-            line if is_fortran_comment_line(line) else self._rewrite_code(scope, line)
-            for line in lines
+            [first, *(f"{head}{part}" for head, part in zip(heads, others, strict=True))]
         )
 
-    def _rewrite_code(self, scope: _Model, text: str) -> str:
-        if scope is self.main and ":" not in text:
+    def _rewrite_code(
+        self, scope: _Model, text: str, *, operations: bool = False, breaks: Sequence[int] = ()
+    ) -> str:
+        """``text`` rewritten, with a line break where ``breaks`` says one was.
+
+        A name or a reference that goes on from one line to the next is written
+        whole on the line it starts in.
+        """
+        if scope is self.main and ":" not in text and not breaks:
             return text
         out: list[str] = []
+        pending = list(breaks)
         position = 0
+
+        def as_written(end: int) -> None:
+            start = position
+            while pending and pending[0] <= end:
+                stop = max(start, pending.pop(0))
+                out.append(f"{text[start:stop]}\n")
+                start = stop
+            out.append(text[start:end])
+
         while True:
             match = _SCAN_RE.search(text, position)
             if match is None:
-                out.append(text[position:])
+                as_written(len(text))
                 return "".join(out)
-            out.append(text[position : match.start()])
-            position = match.end()
+            as_written(match.start())
+            position = match.start()
             if match.group("skip") is not None:
-                out.append(match.group(0))
-            elif match.group("cond") is not None:
-                replaced, end = self._conductor_reference(scope, text, match)
+                as_written(match.end())
+                position = match.end()
+                continue
+            position = match.end()
+            if match.group("cond") is not None:
+                replaced, end = self._conductor_reference(scope, text, match, operations)
                 out.append(replaced)
                 position = end
             elif match.group("chain") is not None:
@@ -840,10 +952,12 @@ class _Joiner:
             elif match.group("entity") is not None:
                 out.append(self._entity(scope, match))
             else:
-                out.append(self._name(scope, match.group("name")))
+                subscripted = text[position:].lstrip().startswith("(")
+                local = operations and not subscripted
+                out.append(self._name(scope, match.group("name"), local=local))
 
     def _conductor_reference(
-        self, scope: _Model, text: str, match: re.Match[str]
+        self, scope: _Model, text: str, match: re.Match[str], operations: bool
     ) -> tuple[str, int]:
         open_at = match.end() - 1
         close = _matching_parenthesis(text, open_at)
@@ -852,6 +966,8 @@ class _Joiner:
         args = _split_top_level(text[open_at + 1 : close], ",")
         if len(args) < 2 or not all(_REF_RE.match(arg) for arg in args[:2]):
             return match.group(0), match.end()
+        if operations and any(_is_variable(scope, arg.strip()) for arg in args[:2]):
+            return match.group(0), match.end()  # The block's reader says what it takes.
         where_model = scope
         if match.group("ccname"):
             names = [name.strip() for name in match.group("ccname").split(":")]
@@ -889,8 +1005,8 @@ class _Joiner:
         if mangled is None:
             self.error(
                 "DECK_SUBMODEL_NAME",
-                f"{self._where(scope)}: {chain}: {found[0].label} defines no constant, array or "
-                f"local named {last}",
+                f"{self._where(scope)}: {chain}: {found[0].label} defines no constant, array, "
+                f"local or routine named {last}",
             )
         return mangled or chain
 
@@ -916,14 +1032,22 @@ class _Joiner:
             return f"{match.group('ename')}{self.offsets[scope] + int(match.group('number'))}"
         return f"{match.group('ename')}{self.offsets[ref.model] + ref.number}"
 
-    def _name(self, scope: _Model, name: str) -> str:
+    def _name(self, scope: _Model, name: str, *, local: bool = False) -> str:
+        """A name of ``scope`` for the joined model.
+
+        ``local``: as a variable of an operations block, which ``scope`` need
+        not define.  One called as something of another model gets a name of
+        its own, with the same first letter, for that gives it its type.
+        """
         if scope is self.main:
             return name
         upper = name.upper()
-        if upper in scope.defined:
+        if upper in scope.defined or upper in scope.routines:
             return self.mangled[scope, upper]
-        if upper in scope.declared or upper in _RESERVED or upper not in self.foreign:
+        if upper in _RESERVED or upper not in self.foreign:
             return name
+        if local or upper in scope.declared:
+            return _SEPARATOR.join((name, *scope.path))
         self.error(
             "DECK_SUBMODEL_NAME",
             f"submodel {scope.label}: {name} is not defined there (a submodel sees only its own "
@@ -1033,9 +1157,23 @@ class _Joiner:
             ):
                 self.internal_dropped += 1
                 continue
+            self._note_conductor(scope, kind, first, second)
             value = self.rewrite(scope, definition[close + 1 :])
             out.append(f"\n{kind}({pair[0][0].strip()}, {pair[1][0].strip()}){value}")
         return ";".join(out) + (";" if out else "")
+
+    def _note_conductor(
+        self, scope: _Model, kind: str, first: _Ref | None, second: _Ref | None
+    ) -> None:
+        """Keep the model that defines a conductor, where its nodes do not tell it."""
+        if first is None or second is None:  # Aliases of the main model's nodes.
+            return
+        ends = sorted(self.global_number(end.model, end.number) for end in (first, second))
+        pair, path = (kind, ends[0], ends[1]), ":".join(scope.path)
+        self.conductor_scopes.setdefault(pair, []).append(path)
+        if all(end.model is scope and not end.merged for end in (first, second)):
+            return
+        self.conductor_models[pair] = path
 
     def alias_text(self, scope: _Model, text: str) -> str:
         out: list[str] = []
@@ -1146,14 +1284,20 @@ class _Writer:
             if model is not self.main:
                 self._collect_network(model)
                 self._collect_blocks(model)
+        places = {model: i for i, model in enumerate(self.main.walk())}
         for model in self.main.post_order():
             if model is self.main:
                 continue
-            for block in model.blocks:
-                if block.keyword in self.operations:
+            for keyword, parts in self.operations.items():
+                blocks = [block for block in model.blocks if block.keyword == keyword]
+                if not blocks:
+                    continue
+                parts.append(
+                    f"# {model.label}" if keyword == "$EVENTS" else _PART_MARK.format(places[model])
+                )
+                for block in blocks:
                     text = self.joiner.rewrite(model, block.text, operations=True)
-                    mark = "#" if block.keyword == "$EVENTS" else "C"
-                    self.operations[block.keyword].append(f"{mark} {model.label}\n{text}")
+                    parts.append(_typed_functions(text) if keyword == "$SUBROUTINES" else text)
 
     def _collect_network(self, model: _Model) -> None:
         writers = {
@@ -1245,8 +1389,11 @@ class _Writer:
             return block.text
         text = self.joiner.rewrite(self.main, block.text, operations=True)
         joined = self.operations.get(block.keyword)
+        if not joined or not first:
+            return text
         # The submodels' blocks run before the main model's, as in ESATAN-TMS.
-        return "\n".join(joined) + "\n" + text if joined and first else text
+        mark = "" if block.keyword == "$EVENTS" else _PART_MARK.format(0) + "\n"
+        return "\n".join(joined) + "\n" + mark + text
 
     def _main_network(self, block: _Block, *, last: bool) -> str:
         """A ``$LOCALS``, ``$NODES``, ``$ALIAS`` or ``$CONDUCTORS`` of the main model."""
@@ -1287,6 +1434,58 @@ class _Writer:
     def _after_data(self) -> None:
         for line, text in self.data_blocks:
             self.out.extend([line, text])
+
+
+def _is_variable(scope: _Model, written: str) -> bool:
+    """Whether a node reference of an operations block is a variable: no number, no known name."""
+    known = written in scope.aliases or written.upper() in scope.integer_locals
+    return written.isidentifier() and not known
+
+
+def _typed_functions(text: str) -> str:
+    """A submodel's rewritten routines, each function with its type written.
+
+    Without one it has the implicit type of its name in the deck, which the
+    name it has in the joined model no longer shows.
+    """
+
+    def typed(match: re.Match[str]) -> str:
+        name = match.group(3).rpartition(_SEPARATOR)[2]
+        ftype = "INTEGER" if name[0].upper() in "IJKLMN" else "DOUBLE PRECISION"
+        return f"{match.group(1)}{ftype} {match.group(2)}"
+
+    return "\n".join(_UNTYPED_FUNCTION_RE.sub(typed, line) for line in text.split("\n"))
+
+
+def calling_order(submodels: Iterable[str]) -> list[str]:
+    """The submodels of :attr:`Flattened.submodels` in the order ESATAN-TMS calls their blocks.
+
+    Each after those it holds: ``MID:LEAF``, ``MID``, ``ARM``.
+    """
+    order: list[str] = []
+    above: list[str] = []
+    for submodel in submodels:  # Each comes before those it holds.
+        while above and not submodel.startswith(f"{above[-1]}:"):
+            order.append(above.pop())
+        above.append(submodel)
+    return [*order, *reversed(above)]
+
+
+def split_operations(text: str) -> list[tuple[int, int, str]]:
+    """The operations each model has in a block of the joined text, in the order they run.
+
+    ``(model, first line, text)``: ``model`` is the submodel's place in
+    :attr:`Flattened.submodels` counted from 1, 0 for the main model; the
+    line is that of ``text`` in the block.
+    """
+    marks = list(_PART_RE.finditer(text))
+    if not marks:
+        return [(0, 1, text)]
+    ends = [mark.start() for mark in marks[1:]] + [len(text)]
+    return [
+        (int(mark.group(1)), text.count("\n", 0, mark.end()) + 2, text[mark.end() + 1 : end])
+        for mark, end in zip(marks, ends, strict=True)
+    ]
 
 
 def _report_options(joiner: _Joiner) -> None:
@@ -1381,6 +1580,13 @@ def flatten(text: str, *, numbering: Numbering = "auto") -> Flattened:
         placements=placements,
         flat_labels=flat_labels,
         core_labels=core_labels,
+        conductor_models=joiner.conductor_models,
+        shared_conductors={
+            # The text has the conductors of the main model first.
+            pair: sorted(models, key=bool)
+            for pair, models in joiner.conductor_scopes.items()
+            if len(set(models)) > 1
+        },
     )
 
 

@@ -141,5 +141,12 @@ _C, _I, _N = FType.CHARACTER, FType.INTEGER, Param.CNAME
 
 #: The sink-temperature routine, for :func:`~.routines.default_library`.
 ROUTINES = (
-    Routine("TSINK", (_C, _N, _C, _N, _I, _I), _tsink, result=FType.DOUBLE, doc="Sink temperature"),
+    Routine(
+        "TSINK",
+        (_C, _N, _C, _N, _I, _I),
+        _tsink,
+        result=FType.DOUBLE,
+        doc="Sink temperature",
+        outputs=(5,),
+    ),
 )

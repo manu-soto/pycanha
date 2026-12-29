@@ -28,6 +28,8 @@ from __future__ import annotations
 import struct
 from typing import TYPE_CHECKING
 
+from pycanha.tmm import keys as node_keys
+
 from . import utilities
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .fluxes import control_value
@@ -36,7 +38,7 @@ from .groups import group_nodes
 from .library import Param, Routine
 from .model import Network
 from .network import conductors_between
-from .nodes import node_table
+from .nodes import node_name, node_table
 from .output import fortran_number
 from .storage import Ref
 
@@ -80,12 +82,18 @@ def _model(context: CallContext) -> ModelView:
     return context.model
 
 
-def _entity(model: ModelView, entity: str, number: int) -> float:
+def _named_entity(model: ModelView, entity: str, number: int) -> tuple[str, float]:
+    """The name (``T12``; ``T:panel:12`` in a submodel) and the value of an entity of a node."""
     found = model.lookup(f"{entity}{number}")
     if not isinstance(found, Ref):
         msg = f"{entity!r} is not a nodal entity of node {number}"
         raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NAME")
-    return float(found.get())
+    in_submodel = node_keys.submodel(number) != node_keys.ROOT
+    return found.describe() if in_submodel else f"{entity}{number}", float(found.get())
+
+
+def _entity(model: ModelView, entity: str, number: int) -> float:
+    return _named_entity(model, entity, number)[1]
 
 
 # -- PRNCSV ------------------------------------------------------------------
@@ -105,18 +113,21 @@ def _columns(
         if any(e in _CONDUCTORS for e in entities):
             raise OpsUnsupportedError("PRNCSV of conductors by node", "use ORDER = 'ENTITY'")
         for number in numbers:
-            columns += [(f"{e}{number}", _entity(model, e, number)) for e in entities]
+            columns += [_named_entity(model, e, number) for e in entities]
         return columns
     group = set(numbers)
     for entity in entities:
         if entity not in _CONDUCTORS:
-            columns += [(f"{entity}{n}", _entity(model, entity, n)) for n in numbers]
+            columns += [_named_entity(model, entity, n) for n in numbers]
             continue
         if not isinstance(model, Network):
             raise OpsUnsupportedError("conductors without a network", "PRNCSV of conductors")
         attached = conductors_between(model, entity, group, everyone)
         rows = sorted(zip(*(array.tolist() for array in attached), strict=True))
-        columns += [(f"{entity}:({here};{there})", g) for here, there, g in rows]
+        columns += [
+            (f"{entity}:({node_name(model, here)};{node_name(model, there)})", g)
+            for here, there, g in rows
+        ]
     return columns
 
 
@@ -178,24 +189,27 @@ def read_temperatures(path: Path) -> list[float]:
     return list(struct.unpack_from(f"<{count}d", raw, start + 4))
 
 
-def _unf(context: CallContext) -> tuple[Path, ModelView, list[int]]:
-    output = _output(context)
+def _unf(context: CallContext) -> tuple[str, ModelView, list[int]]:
     model = _model(context)
     name = str(getattr(model, "name", "") or "")
-    return output.file(f"{name}.UNF", context.name), model, list(node_table(context).node_numbers())
+    return f"{name}.UNF", model, list(node_table(context).node_numbers())
 
 
 def _savet(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     del args
-    path, model, numbers = _unf(context)
+    output = _output(context)
+    name, model, numbers = _unf(context)
+    path = output.file(name, context.name)
     write_temperatures(path, [_entity(model, "T", n) for n in numbers])
 
 
 def _fetcht(context: CallContext, args: Sequence[Ref | FArray | CName]) -> None:
     del args
-    path, model, numbers = _unf(context)
-    if not path.exists():
-        context.warn("OPS_NO_FILE", f"{path.name} does not exist: temperatures unchanged")
+    output = _output(context)
+    name, model, numbers = _unf(context)
+    path = output.existing(name, context.name)
+    if path is None:
+        context.warn("OPS_NO_FILE", f"{name} does not exist: temperatures unchanged")
         return
     try:
         values = read_temperatures(path)

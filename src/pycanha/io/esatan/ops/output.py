@@ -7,7 +7,8 @@ ESATAN's output routines print reports to the run's listing (``PRNDTB``,
 place: ``directory`` holds the files, and the listing goes to ``listing`` (a
 text stream) or, when none is given, to ``<directory>/<model name>.out``;
 with neither, the listing is kept in :attr:`Output.lines`.  A routine that
-writes a file refuses to run without a directory.
+writes a file refuses to run without a directory.  A file a routine reads is
+taken from ``directory`` or, when it is not there, from ``read_from``.
 
 Each report starts a page, as in ESATAN's listing: a line ``1`` (Fortran
 carriage control), a title line with the page number, the date, time and
@@ -134,8 +135,10 @@ class Output:
         *,
         listing: TextIO | None = None,
         listing_name: str | None = None,
+        read_from: str | Path | None = None,
     ) -> None:
         self.directory = Path(directory) if directory is not None else None
+        self.read_from = Path(read_from) if read_from is not None else None
         self.listing_name = listing_name
         self.lines: list[str] = []
         self.page = 0
@@ -147,7 +150,7 @@ class Output:
         self._owned: TextIO | None = None
 
     def file(self, name: str, routine: str) -> Path:
-        """The path of a file ``routine`` writes or reads, in :attr:`directory`."""
+        """The path of a file ``routine`` writes, in :attr:`directory`."""
         if self.directory is None:
             raise OpsUnsupportedError(
                 "file output without a directory",
@@ -155,6 +158,12 @@ class Output:
             )
         self.directory.mkdir(parents=True, exist_ok=True)
         return self.directory / name
+
+    def existing(self, name: str, routine: str) -> Path | None:
+        """The path of a file ``routine`` reads; ``None`` when there is none."""
+        own = self.file(name, routine)
+        beside = None if self.read_from is None else self.read_from / name
+        return next((p for p in (own, beside) if p is not None and p.exists()), None)
 
     def report(self, lines: Sequence[str], view: ModelView | None, now: datetime) -> None:
         """Write one report on a new page of the listing."""

@@ -17,6 +17,8 @@ readers of TMD files (pycanha's among them) take it:
   when ``TIMEN`` has grown since the last one, and otherwise starts the next
   solution's file, ``<FNAME>.TMD2``, ``.TMD3``...  The entities must stay the
   same within a file.
+* A submodel is listed after the model, as a part of it; pycanha's submodels
+  hold no others (``MID:LEAF`` of a deck is one of them, under its own name).
 
 pycanha holds no incident fluxes (``QAI``, ``QEI``, ``QSI``): they are
 written as 0.  A control constant the run never set is written with
@@ -34,6 +36,8 @@ from typing import TYPE_CHECKING, Any
 
 import h5py
 import numpy as np
+
+from pycanha.tmm import keys as node_keys
 
 from . import utilities
 from .entities import CONTROL_DEFAULTS
@@ -138,6 +142,8 @@ class _Snapshot:
         if model is None:  # pragma: no cover - node_table() refuses a call without a model
             raise OpsRuntimeError("DMPTMD needs a model")
         self.model: ModelView = model
+        #: The submodels, listed after the model itself: each is a part of it.
+        self.submodels: dict[int, str] = getattr(model, "submodel_names", dict)()
         self.static: dict[str, Any] = {}
         self.data: dict[str, Any] = {}
         numbers = group_nodes(node_table(context), zlabel)
@@ -169,7 +175,9 @@ class _Snapshot:
             strings = ["Type", *(["Label"] if "L" in listed else [])]
         model = self.model
         status = model.node_status if isinstance(model, NodeStatus) else None
-        self.static["thermalNodes"] = np.array([[n, 1] for n in numbers], dtype="<i4")
+        place = {node_keys.ROOT: 1} | {submodel: i + 2 for i, submodel in enumerate(self.submodels)}
+        nodes = [node_keys.split(key) for key in numbers]
+        self.static["thermalNodes"] = np.array([[n, place[s]] for n, s in nodes], dtype="<i4")
         self.static["thermalNodesRealAttributes"] = _bytes([known[e] for e in real], 32)
         self.static["thermalNodesStringAttributes"] = _bytes(strings, 32)
         self.data["thermalNodesRealData"] = np.array(
@@ -274,12 +282,10 @@ def _create(path: Path, name: str, number: int, snap: _Snapshot, time: float) ->
         group.attrs["Description"] = _bytes([f"Solution number {number}"], 100)
         group.attrs["ESATAN_version"] = _bytes(["pycanha"], 20)
         group.attrs["Time"] = _bytes([now.strftime("%H:%M:%S")], 8)
-        analysis.create_dataset(
-            "models",
-            data=np.array([(name, 0, name)], dtype=_MODEL_TYPE),
-            maxshape=(1,),
-            chunks=(1,),
-        )
+        models = [(name, 0, name)]
+        models += [(sub, 1, f"{name}:{sub}") for sub in snap.submodels.values()]
+        table = np.array(models, dtype=_MODEL_TYPE)
+        analysis.create_dataset("models", data=table, maxshape=table.shape, chunks=table.shape)
         for key, table in snap.static.items():
             analysis.create_dataset(key, data=table, maxshape=table.shape, chunks=table.shape)
         group.create_dataset("times", data=np.array([time]), maxshape=(None,), chunks=(10,))

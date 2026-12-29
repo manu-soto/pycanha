@@ -34,9 +34,9 @@ by a data-block expression.
 
 from __future__ import annotations
 
-import bisect
 import math
 import re
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -47,12 +47,20 @@ from pycanha.tmm import keys as node_keys
 from ..attributes import ESATAN_NODE_ATTRS
 from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert, type_of
+from .heater_states import HeaterStates
 from .network import CouplingIndex
 from .nodes import internal_number
 from .storage import Constant, FArray, Ref
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
+    from collections.abc import (
+        Callable,
+        Collection,
+        Iterable,
+        Mapping,
+        MutableMapping,
+        Sequence,
+    )
 
 __all__ = ["CONTROL_CONSTANTS", "CONTROL_DEFAULTS", "ThermalModelView"]
 
@@ -140,6 +148,11 @@ _VERSIONS = {"GL": "conductive", "GR": "radiative"}  # of tmm.structure_versions
 _OTHER_CONDUCTORS = frozenset({"GF", "GV", "GP", "M"})
 
 
+#: A place of the model a view can follow: ``("QI", node key)``, ``("GL", key, key)`` with the
+#: lower key first, or ``("", "QLOAD")`` for a constant.
+Place = tuple[str | int, ...]
+
+
 class NodeEntity(Ref):
     """One attribute of one node, the node by its key (its number for a node of ROOT)."""
 
@@ -153,6 +166,7 @@ class NodeEntity(Ref):
         offset: float = 0.0,
         written: dict[int, tuple[float, float]] | None = None,
         text: str | None = None,
+        note: Callable[[], None] | None = None,
     ) -> None:
         attribute = ESATAN_NODE_ATTRS[entity]
         getter = getattr(nodes, f"get_{attribute}")
@@ -169,6 +183,11 @@ class NodeEntity(Ref):
         self.offset = offset
         self.written = written
         self.text = text if text is not None else f"{entity}{number}"
+        self.note = note
+
+    @property
+    def place(self) -> Place:
+        return (self.entity, self.number)
 
     def describe(self) -> str:
         return self.text
@@ -187,6 +206,8 @@ class NodeEntity(Ref):
         self._set(float(value) + self.offset)
         if self.written is not None:
             self.written[self.number] = (float(value), float(self._get()))
+        if self.note is not None:
+            self.note()
 
 
 class UserNodeEntity(Ref):
@@ -217,8 +238,15 @@ class Conductor(Ref):
     ftype = FType.DOUBLE
 
     def __init__(
-        self, couplings: Any, kind: str, first: int, second: int, text: str | None = None
+        self,
+        couplings: Any,
+        kind: str,
+        first: int,
+        second: int,
+        text: str | None = None,
+        note: Callable[[], None] | None = None,
     ) -> None:
+        self.note = note
         self.couplings = couplings
         self.kind = kind
         self.first = first
@@ -231,6 +259,10 @@ class Conductor(Ref):
         )
         self.text = text if text is not None else f"{kind}({first}, {second})"
 
+    @property
+    def place(self) -> Place:
+        return (self.kind, *sorted((self.first, self.second)))
+
     def describe(self) -> str:
         return self.text
 
@@ -239,6 +271,8 @@ class Conductor(Ref):
 
     def _store(self, value: Value) -> None:
         self.couplings.set_coupling_value(*self._pair, float(value), **self._submodels)
+        if self.note is not None:
+            self.note()
 
 
 class ConductorPart(Conductor):
@@ -320,6 +354,7 @@ class _Stored(Ref):
         self.length = length
         self._read = read
         self._write = write
+        self.note: Callable[[], None] | None = None
 
     def describe(self) -> str:
         return f"constant {self.name}"
@@ -333,6 +368,8 @@ class _Stored(Ref):
 
     def _store(self, value: Value) -> None:
         self._write(self.name, value)
+        if self.note is not None:
+            self.note()
 
 
 class ThermalModelView:
@@ -363,6 +400,9 @@ class ThermalModelView:
     their values: ``TMIN12`` is entity ``TMIN`` of node 12.  A REAL or INTEGER
     value starts at zero, as in ESATAN-TMS; a CHARACTER one starts blank (not
     measured).
+
+    ``inactive`` names the inactive nodes of the deck (type ``X``), which the
+    model does not hold: a block using one is refused by name.
     """
 
     def __init__(
@@ -381,6 +421,7 @@ class ThermalModelView:
         conductor_parts: Mapping[tuple[str, int, int], Sequence[float | None]]
         | Mapping[tuple[str, int | str, int | str], Sequence[float | None]]
         | None = None,
+        inactive: Iterable[int | str] = (),
     ) -> None:
         self.tmm = model.tmm if hasattr(model, "tmm") else model
         self.name = name if name is not None else str(getattr(self.tmm, "name", ""))
@@ -414,6 +455,15 @@ class ThermalModelView:
             else None
         )
         self.types = {name.upper(): ftype for name, ftype in (types or {}).items()}
+        self._inactive = frozenset(self._key_of(node) for node in inactive)
+        self._places: list[int] = []
+        self.by_expression: frozenset[Place] = frozenset()
+        self._followed: Collection[Place] = ()
+        self._on_assigned: Callable[[Place], None] | None = None
+        #: The heaters defined with arrays, by name (:mod:`.heaters`).
+        self.heater_arrays: dict[str, Any] = {}
+        self.heater_tables: dict[str, Any] = {}
+        self.heater_states = HeaterStates(self.tmm)
         self._deck_temperatures: dict[int, tuple[float, float]] = {}
         for node, deck in (deck_temperatures or {}).items():
             key = self._key_of(node)
@@ -427,6 +477,31 @@ class ThermalModelView:
         self._names: dict[str, NodeEntity | None] = {}
         self._names_of: tuple[int, float] | None = None
         self.refresh()
+
+    def follow(
+        self,
+        places: Collection[Place],
+        assigned: Callable[[Place], None],
+        *,
+        expressions: Collection[Place] = (),
+    ) -> None:
+        """Have ``assigned`` called with each of ``places`` a block gives a value, once it has.
+
+        ``("STATUS", key)`` is the status of a node.
+        ``expressions`` are the places the data blocks give by an expression.
+        """
+        self._followed, self._on_assigned = places, assigned
+        self.by_expression = frozenset(expressions)
+        self._names, self._names_of = {}, None
+
+    def _note(self, *place: str | int) -> Callable[[], None] | None:
+        if self._on_assigned is None or place not in self._followed:
+            return None
+        return partial(self._on_assigned, place)
+
+    def key_of(self, node: int | str) -> int:
+        """The key of a node, given as the reader gives it: ``3`` or ``"panel:3"``."""
+        return self._key_of(node)
 
     def _key_of(self, node: int | str) -> int:
         """The key of a node given by number or as ``"panel:3"`` (see :mod:`pycanha.tmm.keys`)."""
@@ -449,6 +524,7 @@ class ThermalModelView:
         (:mod:`pycanha.tmm.keys`), after every node of ROOT.
         """
         self._numbers = sorted(node_keys.keys(self.tmm))
+        self._places = sorted({*self._numbers, *self._inactive})
         self._pairs = {}
         for kind, attribute in _COUPLINGS.items():
             first, second, _ = node_keys.coupling_keys(getattr(self.tmm, attribute))
@@ -467,6 +543,19 @@ class ThermalModelView:
     def node_numbers(self) -> list[int]:
         """Every node of the model by key, ascending: the node numbers when it has no submodels."""
         return list(self._numbers)
+
+    def node_places(self) -> list[int]:
+        """Every node by key in the order of ESATAN's internal numbers, the inactive ones too."""
+        return list(self._places)
+
+    def node_name(self, number: int) -> str:
+        """A node by key as pycanha-core writes it: ``"12"``, ``"panel:12"``."""
+        return self._text(number)
+
+    def submodel_names(self) -> dict[int, str]:
+        """The name of each submodel that holds nodes, by its id in a node's key."""
+        ids = {node_keys.submodel(key) for key in self._numbers} - {node_keys.ROOT}
+        return {submodel: self.tmm.submodel_name(submodel) for submodel in sorted(ids)}
 
     def node_label(self, number: int) -> str | None:
         """The deck's label of a node (``""`` if it has none); ``None`` without labels."""
@@ -501,6 +590,9 @@ class ThermalModelView:
             self.tmm.nodes.set_type(node_number, kinds[status])
         else:
             self.tmm.nodes.set_type(node_number, kinds[status], submodel=submodel)
+        changed = self._note("STATUS", number)
+        if changed is not None:
+            changed()
 
     # -- Network -------------------------------------------------------------
 
@@ -551,7 +643,9 @@ class ThermalModelView:
             return self._control(key)
         constant = self._constant_names.get(name) or self._constant_names.get(key)
         if constant is not None:
-            return self._parameter(constant)
+            found = self._parameter(constant)
+            found.note = self._note("", key)
+            return found
         array = self._array_names.get(key)
         return self.arrays[name] if name in self.arrays else self.arrays.get(array or "")
 
@@ -574,22 +668,33 @@ class ThermalModelView:
         return self._offset_node(match.group(1).upper(), name, base, args)
 
     def _offset_node(self, entity: str, name: str, base: int, args: Sequence[Value]) -> Ref:
-        """``T10(5)``: the entity of the node ``args[0]`` places after node ``base`` (a key)."""
-        position = bisect.bisect_left(self._numbers, base)
-        if position == len(self._numbers) or self._numbers[position] != base:
+        """``T10(5)``: the entity of the node ``args[0]`` places after node ``base``.
+
+        Among all the nodes, as ESATAN counts them: the inactive ones too, and
+        those of the submodels after the main model's.
+        """
+        position = internal_number(self._places, base) - 1
+        if position < 0:
             raise OpsRuntimeError(f"node {base} does not exist", code="OPS_UNKNOWN_NODE")
         target = position + int(args[0])
-        if not 0 <= target < len(self._numbers):
+        if not 0 <= target < len(self._places):
             msg = f"{name}({args[0]}) is past the model's node numbers"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")
-        return self._node_entity(entity, self._numbers[target])
+        return self._node_entity(entity, self._places[target])
 
     # -- helpers -------------------------------------------------------------
 
     def _node_entity(self, entity: str, number: int) -> NodeEntity:
         if entity in _NOT_HELD:
+            text = self._entity_text(entity, number)
             raise OpsUnsupportedError(
-                f"node entity {entity}", f"{entity}{number}: pycanha holds no {entity} of a node"
+                f"node entity {entity}", f"{text}: pycanha holds no {entity} of a node"
+            )
+        if number in self._inactive:
+            raise OpsUnsupportedError(
+                "entity of an inactive node",
+                f"{self._entity_text(entity, number)}: the node is inactive in the deck, and "
+                "pycanha's model does not hold it",
             )
         if not node_keys.is_node(self.tmm, number):
             raise OpsRuntimeError(
@@ -597,7 +702,8 @@ class ThermalModelView:
             )
         text = self._entity_text(entity, number)
         if entity != "T":
-            return NodeEntity(self.tmm.nodes, number, entity, text=text)
+            note = self._note(entity, number)
+            return NodeEntity(self.tmm.nodes, number, entity, text=text, note=note)
         return NodeEntity(
             self.tmm.nodes,
             number,
@@ -605,6 +711,7 @@ class ThermalModelView:
             self.temperature_offset,
             self._deck_temperatures,
             text=text,
+            note=self._note("T", number),
         )
 
     def _entity_text(self, entity: str, key: int) -> str:
@@ -669,7 +776,7 @@ class ThermalModelView:
         return found[0] if found is not None else None
 
     def _node_id(self, name: str, number: int) -> Constant:
-        internal = internal_number(self._numbers, number)
+        internal = internal_number(self._places, number)
         if internal == 0:
             msg = f"{name}: node {number} does not exist"
             raise OpsRuntimeError(msg, code="OPS_UNKNOWN_NODE")
@@ -702,6 +809,12 @@ class ThermalModelView:
         sequence = int(args[2]) if len(args) == 3 else 1
         pair = (min(first, second), max(first, second))
         text = f"{kind}({self._text(first)}, {self._text(second)})"
+        if not self._inactive.isdisjoint(pair):
+            raise OpsUnsupportedError(
+                "conductor of an inactive node",
+                f"{text}: a node of it is inactive in the deck, and pycanha's model leaves out "
+                "such nodes and their conductors",
+            )
         parts = self.conductor_parts.get((kind, *pair))
         if parts is not None and pair in self._pairs[kind]:
             if not 1 <= sequence <= len(parts):
@@ -724,7 +837,8 @@ class ThermalModelView:
             )
         if pair not in self._pairs[kind]:
             raise OpsRuntimeError(f"{text} does not exist", code="OPS_UNKNOWN_CONDUCTOR")
-        return Conductor(getattr(self.tmm, _COUPLINGS[kind]), kind, first, second, text)
+        couplings, note = getattr(self.tmm, _COUPLINGS[kind]), self._note(kind, *pair)
+        return Conductor(couplings, kind, first, second, text, note)
 
     def _parameter(self, name: str) -> _Stored:
         parameters = self.tmm.parameters
