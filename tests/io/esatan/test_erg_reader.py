@@ -1907,6 +1907,30 @@ def test_an_environment_no_optical_has_is_reported(tmp_path: Path) -> None:
     assert "ERG_PROPERTY_ENVIRONMENT_MISSING" in diagnostics.codes()
 
 
+@pytest.mark.parametrize(
+    ("given", "emissivity", "absorptivity"),
+    [
+        ("ir_emiss = 0.8", 0.8, 1.0),
+        ("solar_absorb = 0.3", 1.0, 0.3),
+        ("ir_transm = 0.0", 1.0, 1.0),
+        ("ir_emiss = 0.0, solar_absorb = 0.0", 0.0, 0.0),
+    ],
+)
+def test_an_optical_is_black_where_it_is_not_given(
+    tmp_path: Path, given: str, emissivity: float, absorptivity: float
+) -> None:
+    """The format's defaults: 1 for what is absorbed, 0 for the rest."""
+    model, _ = _read_with(
+        tmp_path,
+        f"OPTICAL Paint;\nDEFINE_OPTICAL(optical = Paint, {given});\nGEOMETRY P;\n"
+        "P = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, opt1 = Paint, opt2 = Paint);\n",
+        None,
+    )
+    optical = model.get_item("P").thermal_mesh.side1_optical
+    assert optical.emissivity_ir == pytest.approx(emissivity)
+    assert optical.absorptivity_solar == pytest.approx(absorptivity)
+
+
 def test_an_optical_assigned_after_a_shell_uses_it_is_followed(tmp_path: Path) -> None:
     model, _ = _read_with(
         tmp_path,

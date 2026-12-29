@@ -2295,7 +2295,11 @@ class _Builder:
             return
         args = self._arguments(call)
         self._report_unread(call, args, OPTICAL_ROW)
-        row: dict[str, float] = {key: args.real(key, 0.0) for key in OPTICAL_ROW}
+        # What is not given is that of a black surface, as in the format.
+        black = {key for key in ("ir_emiss", "solar_absorb") if key not in call.args}
+        row: dict[str, float] = {
+            key: args.real(key, 1.0 if key in black else 0.0) for key in OPTICAL_ROW
+        }
         environment = args.text("prop_env", "") or None
         self._set_optical_row(name, environment, [row[key] for key in OPTICAL_PROPERTIES])
 
