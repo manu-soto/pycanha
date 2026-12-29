@@ -74,7 +74,19 @@ solver:
    times = output_model.T.times      # time samples [s]
    values = output_model.T.values    # (n_steps, n_nodes) [K]
 
-Its name is ``output_name`` (the solver type in lower case by default).
+Results you keep do not change. The next ``solve()`` writes to a new output
+model, so read ``solver.output_model`` again after it:
+
+.. code-block:: python
+
+   before = solver.output_model.T.values
+   tmm.nodes.set_T(1, 300.0)
+   solver.solve()
+   after = solver.output_model.T.values    # `before` is still the first run
+
+Its name is ``output_name`` (the solver type in lower case by default). Two
+solvers with the same name each keep their own ``output_model``; the thermal
+data hold the one that solved last under that name.
 Temperature columns are ordered by node index, not by node number. Map a node
 number to its column with
 :meth:`~pycanha_core.tmm.Nodes.get_idx_from_node_num`:
