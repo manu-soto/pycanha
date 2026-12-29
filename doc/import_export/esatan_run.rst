@@ -170,6 +170,16 @@ in it have changed. A temperature assigned before stays. While ``STATST`` has ma
 the expression, as that of any boundary node; and the expression of a boundary
 node that ``STATST`` has made diffusive rests until it is a boundary again.
 
+A constant that ``$CONSTANTS`` computes from others, ``K2 = K1 * 2.0``, is
+computed again in the same place, so it follows a ``K1`` that the blocks change,
+and a value they give to ``K2`` itself lasts until then. Two things are not as in
+ESATAN-TMS. There such a constant is 0 until the first ``$VARIABLES1`` has run,
+also in ``$INITIAL`` and in an initial temperature that reads it; here it has its
+value from the start. And a control constant given by an expression, ``DTIMEI = K1 *
+0.5``, keeps the value of the file: a run that changes what it reads is refused, as
+one that changes an ``$INTEGER`` constant which the data blocks read through
+another.
+
 Expressions are evaluated in the order of the file, so one that reads an entity
 given by a later expression reads, in ESATAN-TMS, what the evaluation before
 gave. ``iteration="esatan"`` does the same; the converged steps of the default

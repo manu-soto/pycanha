@@ -310,12 +310,12 @@ class OpsRun:
 
     # -- the schedule ----------------------------------------------------------
 
-    def _block(self, name: str) -> None:
+    def _block(self, name: str, *, step_starts: bool = False) -> None:
         if self.trace is not None:
             self.trace.append((name, self._integer("STEPCT"), self._integer("LOOPCT")))
         solving = name == "$VARIABLES1"
         if solving:
-            self.formulas.begin()
+            self.formulas.begin(step_starts=step_starts)
         for block in self.blocks.get(name, ()):
             self._set("OPBLOK", name.lstrip("$")[:10])
             self._running = block.submodel
@@ -596,7 +596,7 @@ class OpsRun:
                 self._set(name, value)
             self._set("LOOPCT", 0)
             self._heaters.update()
-            self._block("$VARIABLES1")  # the forward step, at the start temperatures
+            self._block("$VARIABLES1", step_starts=True)  # the forward step: start temperatures
             if self._changed(progress):
                 raise _Restart(progress.step, forward_done=True)
         elif progress.phase == "backward":

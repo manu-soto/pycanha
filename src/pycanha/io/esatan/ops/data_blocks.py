@@ -22,11 +22,19 @@ The temperature of a node that is not a boundary one is an initial value: its
 expression is computed with the first of those statements, unless a block has
 already given the node a temperature.  Which of the two an expression of ``T``
 is follows the status of the node, when a block changes it.
+
+A constant given by an expression of others (``K2 = K1 * 2.0;``) is computed
+again with those statements.  ESATAN does it after the entities, which read the
+value of the round before; so they do here where that value counts: in the round
+of the start of a time step, whose loads are the ones of that instant, and after
+a block has assigned the constant itself.  In the other rounds the constant goes
+first, and the entities have at once what ESATAN's iteration ends with.
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -39,10 +47,22 @@ if TYPE_CHECKING:
 
     from .entities import Place, ThermalModelView
 
-__all__ = ["DataBlockFormulas"]
+__all__ = ["DataBlockFormulas", "DerivedConstant"]
 
 #: What changes without a block: the temperatures, and the loads a heater gives.
 _MOVING = ("T", "QI", "QR")
+
+
+@dataclass(frozen=True)
+class DerivedConstant:
+    """A constant that the ``$CONSTANTS`` of ``submodel`` compute from ``reads``."""
+
+    name: str
+    submodel: str
+    #: The constants it reads, upper case.
+    reads: frozenset[str]
+    #: Its expression with the values of now.
+    compute: Callable[[], float]
 
 
 class DataBlockFormulas:
@@ -58,7 +78,8 @@ class DataBlockFormulas:
     others (``"MID:LEAF"``, or ``""`` for the main model).
     ``read`` holds the entities the ``$VARIABLES1`` may read, and the kind alone
     (``("QI",)``) of those it may read any of.  ``order`` has the nodes'
-    entities with an expression as the file gives them.
+    entities with an expression as the file gives them, and ``constants`` the
+    constants with one.
     """
 
     def __init__(
@@ -72,8 +93,14 @@ class DataBlockFormulas:
         models: Mapping[Place, str] | None = None,
         read: Collection[Place] = (),
         order: Iterable[Place] = (),
+        constants: Iterable[DerivedConstant] = (),
     ) -> None:
         self._view = view
+        self._constants = {one.name.upper(): one for one in constants}
+        # Of those, the ones to compute again, and the ones the running block has assigned.
+        self._outdated: set[str] = set()
+        self._chosen: set[str] = set()
+        self._step_starts = False
         self._fixed = dict(fixed or {})
         self._initial = initial
         self._compute = evaluate
@@ -120,7 +147,9 @@ class DataBlockFormulas:
         temperatures = {("T", key) for key in self._waiting}
         given = {*self._formulas, *self._fixed}
         statuses = {("STATUS", place[1]) for place in (*given, *temperatures) if place[0] == "T"}
-        followed = {*given, *self._readers, *temperatures, *statuses}
+        read_by_constants = {name for one in self._constants.values() for name in one.reads}
+        derived = {("", name) for name in (*self._constants, *read_by_constants)}
+        followed = {*given, *self._readers, *temperatures, *statuses, *derived}
         view.follow(followed, self._note, expressions=given)
 
     def placed_by_blocks(self, submodels: Iterable[str]) -> None:
@@ -147,13 +176,23 @@ class DataBlockFormulas:
             return
         if place in self._fixed or self._is_followed(place):
             self._assigned.add(place)
-        if place in self._readers:
-            for model in self._followers_of(place):
-                self._late.setdefault(model, set()).add(place)
+        if place[0] == "" and place[1] in self._constants:
+            self._outdated.add(str(place[1]))
+            if self._in_round:
+                self._chosen.add(str(place[1]))
+        self._data_changed(place)
         if self._left is not None and place in self._left:
             self._left[place] = self._value(place)
         if place[0] == "T" and place[1] in self._waiting:
             self._settled.add(int(place[1]))
+
+    def _data_changed(self, place: Place) -> None:
+        """The expressions that read ``place`` are to be evaluated again."""
+        if place in self._readers:
+            for model in self._followers_of(place):
+                self._late.setdefault(model, set()).add(place)
+        if place[0] == "":
+            self._outdated.update(n for n, one in self._constants.items() if place[1] in one.reads)
 
     def _note_status(self, key: int) -> None:
         if key not in self._starting:
@@ -210,14 +249,19 @@ class DataBlockFormulas:
         }
         given = [p for p in self._formulas if p in self._assigned or self._model(p) in self._ran]
         values = {place: self._value(place) for place in given}
+        self._compute_constants(self._constants)
         self._evaluate()
         self._give(values)
         self._set_initial()
         return frozenset(without)
 
-    def begin(self) -> None:
-        """Before a round of ``$VARIABLES1``: what the one before left is there to read."""
+    def begin(self, *, step_starts: bool = False) -> None:
+        """Before a round of ``$VARIABLES1``: what the one before left is there to read.
+
+        ``step_starts``: the round gives the loads at the start of a time step.
+        """
         self._in_round = True
+        self._step_starts = step_starts
         self._ran.clear()
         if self._left is not None:
             self._give(self._left)
@@ -227,6 +271,9 @@ class DataBlockFormulas:
         """The statements of one model, ``"MID:LEAF"`` or ``""`` for the main one."""
         model = _core_name(submodel)
         self._ran.add(model)
+        constants = [n for n, c in self._constants.items() if _core_name(c.submodel) == model]
+        if not self._step_starts:
+            self._compute_constants(self._without_the_chosen(constants))
         mine = {place for place in self._assigned if self._model(place) == model}
         self._assigned -= mine
         apart = self._without_formula(model)
@@ -240,6 +287,8 @@ class DataBlockFormulas:
             self._evaluate(apart)
             self._give(others)
         self._set_initial(model)
+        self._chosen.difference_update(constants)
+        self._compute_constants(constants)
 
     def statements_now(self, submodel: str) -> None:
         """The statements of one model where a block of it says ``GENMOR``."""
@@ -269,6 +318,29 @@ class DataBlockFormulas:
         self._give(stay)
 
     # -- helpers -------------------------------------------------------------------
+
+    def _without_the_chosen(self, names: Iterable[str]) -> list[str]:
+        """Those of the constants that do not read one the block has assigned, nor are it."""
+        found, chosen = [], set(self._chosen)
+        for name in names:  # Each after what it reads.
+            if name in chosen or not chosen.isdisjoint(self._constants[name].reads):
+                chosen.add(name)
+            else:
+                found.append(name)
+        return found
+
+    def _compute_constants(self, names: Iterable[str]) -> None:
+        """Those of the constants ``names`` whose data changed, in the order of the file."""
+        parameters = self._view.tmm.parameters
+        for name in names:
+            if name not in self._outdated:
+                continue
+            constant = self._constants[name]
+            self._outdated.discard(name)
+            value = constant.compute()
+            if value != parameters.get_parameter(constant.name):
+                parameters.set_parameter(constant.name, value)
+                self._data_changed(("", name))
 
     def _evaluate(self, apart: Mapping[Place, Callable[[], float]] | None = None) -> None:
         """Every formula, also while a solver keeps them from being evaluated.

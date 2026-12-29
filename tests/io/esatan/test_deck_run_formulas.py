@@ -40,6 +40,7 @@ def _run(
     link: str = "0.5",
     execution: tuple[str, ...] = STEADY,
     iteration: Any = "direct",
+    constants: str = "",
     **blocks: Any,
 ) -> DeckRun:
     text = f"""\
@@ -55,7 +56,7 @@ $CONSTANTS
 $REAL
 QLD = 5.0; COND = 0.5;
 $INTEGER
-NK = 3;
+NK = 3;{constants}
 $CONTROL
 RELXCA = 1.0D-10; NLOOP = 5000;
 $ARRAYS
@@ -523,12 +524,13 @@ def _tree(
 ) -> list[float]:
     """The last temperatures of HOT, PANEL:1, PANEL:2 and PANEL:LEAF:1, by $VARIABLES1."""
     names = {"leaf_t": "20.0", "leaf_q": "QLE", "panel_q": "QLD", "panel_link": "", "main_link": ""}
+    tree = TREE.replace("QLD = 5.0;", f"QLD = 5.0;{data.pop('panel_constants', '')}")
     names |= data
     blocks = {
         f"{name}_blocks": _blocks({"VARIABLES1": lines}) if lines else ""
         for name, lines in (("leaf", leaf), ("panel", panel), ("main", main))
     }
-    text = TREE.format(**names, **blocks, execution=fixed_form(*execution))
+    text = tree.format(**names, **blocks, execution=fixed_form(*execution))
     deck = folder / "tree.d"
     deck.write_text(text, encoding="latin-1")
     result = run(deck)
@@ -659,6 +661,91 @@ def test_the_initial_temperature_of_a_submodel_is_computed_with_its_first_statem
         deck.write_text(text, encoding="latin-1")
         found = np.asarray(run(deck).solutions["transient"].T.values)[0] - TABS
         assert start in found.round(9).tolist()
+
+
+# -- constants computed from others ------------------------------------------------------
+
+DERIVED = "\n$REAL\nQTW = QLD * 2.0; QPL = QTW + 1.0;"
+OF_DERIVED = {"constants": DERIVED, "hot": "T = 20.0, C = 100.0, QI = QTW"}
+OF_DERIVED["two"] = "T = 20.0, C = 100.0, QI = QPL"
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+def test_a_constant_computed_from_another_follows_it(tmp_path: Path, iteration: str) -> None:
+    """QTW = 2 QLD and QPL = QTW + 1, whatever block gives QLD its value."""
+    execution = (*STEADY, "QTW = 7.0D0", *STEADY, "QLD = 20.0D0", *STEADY)
+    result = _run(
+        tmp_path,
+        initial=("QLD = 10.0D0",),
+        execution=execution,
+        iteration=iteration,
+        **OF_DERIVED,
+    )
+    expected = [[40.0, 42.0, 0.0], [40.0, 42.0, 0.0], [80.0, 82.0, 0.0]]
+    assert _deg_c(result) == pytest.approx(np.array(expected), abs=1e-5)
+
+
+def test_a_constant_computed_from_one_that_variables1_changes(tmp_path: Path) -> None:
+    result = _run(tmp_path, variables1=("QLD = 10.0D0",), **OF_DERIVED)
+    assert _deg_c(result)[-1] == pytest.approx([40.0, 42.0, 0.0], abs=1e-5)
+    # From a temperature: QLD = 0.1 T1 gives 0.2 T1 of the 0.5 T1 the sink takes; with 9 W more, 30.
+    hot = "T = 20.0, C = 100.0, QI = QTW + 9.0"
+    result = _run(tmp_path, variables1=("QLD = 0.1D0 * T1",), **(OF_DERIVED | {"hot": hot}))
+    assert _deg_c(result)[-1] == pytest.approx([30.0, 14.0, 0.0], abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("variables1", "expected"),
+    [
+        # The entities are evaluated first and read what the block gave.
+        (("QTW = 50.0D0",), [100.0, 22.0]),
+        # Where the block says GENMOR, with the constant after them.
+        (("GENMOR", "QTW = 50.0D0"), [100.0, 22.0]),
+    ],
+)
+def test_a_value_given_to_a_constant_with_an_expression(
+    tmp_path: Path, variables1: tuple[str, ...], expected: list[float]
+) -> None:
+    result = _run(tmp_path, variables1=variables1, **OF_DERIVED)
+    assert _deg_c(result)[-1][:2] == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+def test_a_step_starts_with_the_load_the_constant_had(tmp_path: Path, iteration: str) -> None:
+    """10 W hold HOT at 20 deg C, and 30 W come in the second step of 60 s: the step takes the
+    mean of the two, 100 / 60 (T - 20) = 20 - 0.5 (20 + T) / 2, so T = 580 / 23.
+    """
+    variables1 = ("IF (TIMEN .GT. 90.0D0) QLD = 15.0D0",)
+    result = _run(
+        tmp_path, variables1=variables1, execution=TRANSIENT, iteration=iteration, **OF_DERIVED
+    )
+    found = _deg_c(result, "transient")[:3, 0]
+    assert found == pytest.approx([20.0, 20.0, 580.0 / 23.0], abs=1e-5)
+
+
+def test_the_constant_of_a_submodel_computed_from_another(tmp_path: Path) -> None:
+    data = {"panel_constants": " QTW = QLD * 2.0;", "panel_q": "QTW"}
+    assert _tree(tmp_path, **data) == pytest.approx([2.0, 20.0, 6.0, 14.0])
+    for block in ({"panel": ("QLD = 8.0D0",)}, {"main": ("PANEL:QLD = 8.0D0",)}):
+        assert _tree(tmp_path, **block, **data) == pytest.approx([2.0, 32.0, 6.0, 14.0])
+
+
+@pytest.mark.parametrize(
+    ("constants", "hot", "change", "stale"),
+    [
+        ("\nNTW = NK * 2;", "QI = NTW / 4 * QLD", "NK = 9", "NTW"),
+        ("\n$CONTROL\nDTIMEI = QLD * 2.0;", "QI = QLD", "QLD = 9.0D0", "DTIMEI"),
+        ("\n$REAL\nQST = STEFAN * 1.0D8;", "QI = QST", "STEFAN = 5.0D-8", "QST"),
+    ],
+)
+def test_a_constant_that_cannot_follow_is_refused(
+    tmp_path: Path, constants: str, hot: str, change: str, stale: str
+) -> None:
+    name = change.partition(" ")[0]
+    hot = f"T = 20.0, C = 100.0, {hot}"
+    _run(tmp_path, constants=constants, hot=hot)
+    with pytest.raises(DeckNotSupportedError, match=f"{name} is changed .* and {stale}"):
+        _run(tmp_path, constants=constants, hot=hot, execution=(change, *STEADY))
 
 
 # -- what is said before solving ---------------------------------------------------------

@@ -639,6 +639,8 @@ OTHER_CODES: dict[str, str] = {
     "DECK_ACD_UNKNOWN_NODE": "a conductor or flux of that file to a node the deck lacks",
     "DECK_ALIAS_NOT_READ": "an $ALIAS definition that is not 'name = D|F n'",
     "DECK_CONDUCTOR_TYPE_FILTER": "a conductor kind the caller left out with conductor_type",
+    "DECK_CONSTANT_NOT_COMPUTED": "a constant whose expression has no value once $INITIAL has "
+    "changed what it reads",
     "DECK_CONSTANT_NOT_READ": "a constant whose expression cannot be computed",
     "DECK_COUPLINGS_REJECTED": "couplings the model refuses (a node coupled to itself, a "
     "negative or non-finite value)",

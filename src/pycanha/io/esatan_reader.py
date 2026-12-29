@@ -490,6 +490,8 @@ class ESATANReader:
         self._inactive_conductors: list[tuple[str, int | str, int | str, float | str]] = []
         # INTEGER constants folded into a node or conductor expression.
         self._folded_constants: set[str] = set()
+        # The constants, those of $CONTROL too, that the file computes from others.
+        self._derived_constants: dict[str, str] = {}
         # The names that node expressions read, but those of initial temperatures.
         self._node_formula_names: set[str] = set()
         # TABS of the model: a temperature is stored as the written one plus
@@ -717,6 +719,47 @@ class ESATANReader:
         expressions here, as it does in ESATAN-TMS.
         """
         return frozenset(self._folded_constants)
+
+    @property
+    def derived_constants(self) -> dict[str, frozenset[str]]:
+        """The constants given by an expression of others, with the names each reads.
+
+        ``K2 = K1 * 2.0;`` -> ``{"K2": {"K1"}}``, in the order of the file.
+        ESATAN-TMS computes them again with every ``$VARIABLES1``, as the
+        expressions of the nodes and conductors; the model holds their value,
+        which does not follow the constants they read
+        (:meth:`constant_by_expression`).
+        """
+        known = {*self._tmm.parameters.data, *control.DEFAULTS}
+        return {
+            name: frozenset(known.intersection(fortran.names(expr)))
+            for name, expr in self._derived_constants.items()
+        }
+
+    def computed_from(self, name: str) -> list[str]:
+        """The :attr:`derived_constants` that read ``name`` (in any case), through others too."""
+        found = {name.upper(): name}
+        for one, read in self.derived_constants.items():  # Each after what it reads.
+            if not found.keys().isdisjoint(other.upper() for other in read):
+                found[one.upper()] = one
+        return list(found.values())[1:]
+
+    def constant_model(self, name: str) -> str:
+        """The submodel (``"MID:LEAF"``) that defines a constant; ``""`` for the main model."""
+        if self._joined is not None:
+            for written, joined in self._joined.names.items():
+                if joined == name:
+                    return written.rpartition(":")[0]
+        return ""
+
+    def constant_by_expression(self, name: str) -> float | int:
+        """The expression of one of :attr:`derived_constants`, with the constants of now."""
+        value = fortran.evaluate(
+            self._derived_constants[name], self._constant_value, self._element_value
+        )
+        # An assignment to an INTEGER truncates.
+        whole = isinstance(self._tmm.parameters.get_parameter(name), int)
+        return int(value.value) if whole else float(value)
 
     @property
     def node_formula_names(self) -> frozenset[str]:
@@ -2159,6 +2202,7 @@ class ESATANReader:
             return False
         for change in changes:
             change()
+        self._compute_constants()
         if changes and list(self._tmm.formulas.formulas):
             # Changed constants reach the formulas, as before the solution.
             self._tmm.formulas.apply_formulas()
@@ -2168,6 +2212,24 @@ class ESATANReader:
             f"$INITIAL applied to the model; statements that change it: {len(changes)}",
         )
         return True
+
+    def _compute_constants(self) -> None:
+        """Compute again the constants that others give, as the first ``$VARIABLES1`` does."""
+        params = self._tmm.parameters
+        for name in self._derived_constants:
+            try:
+                value = self.constant_by_expression(name)
+            except fortran.FortranError as exc:
+                self._diagnostics.warning(
+                    "DECK_CONSTANT_NOT_COMPUTED",
+                    f"$CONSTANTS '{name}': not computed again after $INITIAL ({exc}); it keeps "
+                    f"{params.get_parameter(name)}",
+                )
+                continue
+            if value != params.get_parameter(name):
+                params.set_parameter(name, value)
+                if name in self._control:
+                    self._control[name] = value
 
     def _initial_changes(self, text: str) -> list[Callable[[], object]]:
         """The model changes of a straight-line ``$INITIAL``, worked out before any is made.
@@ -2304,12 +2366,27 @@ class ESATANReader:
                 return partial(setattr, self._inactive_nodes[node], attr, number)
             msg = f"{statement!r}: node {node} is not in the model"
             raise initial.InitialNotSupportedError(msg)
+        return self._initial_constant(statement, target, value)
+
+    def _initial_constant(
+        self, statement: str, target: str, value: fortran.Value
+    ) -> Callable[[], object] | None:
+        """The change ``target = value`` makes to a constant, not made yet."""
+        params = self._tmm.parameters
         if target == "TABS":
             msg = f"{statement!r}: TABS would give the stored temperatures another meaning"
             raise initial.InitialNotSupportedError(msg)
-        if target in self._folded_constants:
-            msg = f"{statement!r}: {target} is folded into the expressions that read it"
+        folded = self._folded_constants.intersection([target, *self.computed_from(target)])
+        if folded:
+            msg = f"{statement!r}: {min(folded)} is folded into the expressions that read it"
             raise initial.InitialNotSupportedError(msg)
+        if target in self._derived_constants:
+            self._diagnostics.info(
+                "DECK_INITIAL_OVERWRITTEN",
+                f"{statement!r}: the constant's expression is evaluated again before the "
+                "solution and wins, as in ESATAN-TMS",
+            )
+            return None
         if target in self._control or target in control.CONTROL_NAMES:
             number = int(value.value) if value.kind == "I" else float(value)
 
@@ -2401,7 +2478,10 @@ class ESATANReader:
         try:
             if fortran.has_names(expr):
                 self._note_literal_division(f"$CONSTANTS '{name}'", expr)
-                return fortran.evaluate(expr, self._constant_value, self._element_value).value
+                value = fortran.evaluate(expr, self._constant_value, self._element_value).value
+                if name.upper() != "TABS":
+                    self._derived_constants[name] = expr
+                return value
             return safe_arithmetic(expr)
         except (SafeEvalError, fortran.FortranError) as exc:
             self._diagnostics.error(
