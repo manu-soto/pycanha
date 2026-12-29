@@ -583,7 +583,8 @@ def _sphere(args: Arguments, notes: list[Note]) -> Primitive:
 
     ESATAN defines the truncations by the *height along the axis* of the given
     points, which is exactly pycanha's signed axial truncation, so no latitude
-    conversion is involved in the by-points form.
+    conversion is involved in the by-points form.  A point beyond a pole
+    truncates nothing, which the rounding of a pole's own coordinates often gives.
     """
     _ = notes
     centre = args.point("point1")
@@ -596,7 +597,7 @@ def _sphere(args: Arguments, notes: list[Note]) -> Primitive:
         point = args.optional_point(name)
         if point is None:
             return fallback
-        return float(np.dot(point - centre, direction))
+        return min(max(float(np.dot(point - centre, direction)), -radius), radius)
 
     sector = args.optional_point("point4")
     end_angle = (
