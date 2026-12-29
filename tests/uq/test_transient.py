@@ -151,8 +151,12 @@ def test_the_same_number_in_a_submodel_is_another_output() -> None:
     np.testing.assert_allclose(both.plus[:, twin], 2.0 * alone.plus[:, 0], rtol=1e-4, atol=1e-8)
 
 
-def thermostat_model(*, native: bool) -> pc.ThermalModel:
-    """A node held between 293 and 300 K by a thermostat, with a parameter nothing reads."""
+def thermostat_model(switch: str) -> pc.ThermalModel:
+    """A node held between 293 and 300 K by a thermostat, with a parameter nothing reads.
+
+    ``switch`` is where the thermostat remembers: a native "heater", the "load" a
+    callback gives, or a "parameter" the callback sets.
+    """
     model = pc.ThermalModel("uq_thermostat")
     tmm = model.tmm
     plate = pm.Node(5)
@@ -163,28 +167,38 @@ def thermostat_model(*, native: bool) -> pc.ThermalModel:
     tmm.add_node(sink)
     tmm.add_conductive_coupling(5, 9, 1.0)
     model.parameters.add_parameter("unused", 3.0)
-    if native:
+    if switch == "heater":
         heater = pm.ThermostatHeater()
         heater.nodes.sensors = heater.nodes.loads = [5]
         heater.on_temperature, heater.off_temperature, heater.power = 293.0, 300.0, 50.0
         tmm.heaters.define("heater", heater)
         return model
 
+    def give(ctx: pc.solvers.CallbackContext, power: float) -> None:
+        if switch == "load":
+            ctx.tmm.nodes.set_qi(5, power)
+        else:
+            ctx.tmm.parameters.set_parameter("power", power)
+
     def thermostat(ctx: pc.solvers.CallbackContext) -> None:
         temperature = ctx.tmm.nodes.get_T(5)
         if temperature < 293.0:
-            ctx.tmm.nodes.set_qi(5, 50.0)
+            give(ctx, 50.0)
         elif temperature > 300.0:
-            ctx.tmm.nodes.set_qi(5, 0.0)
+            give(ctx, 0.0)
+
+    if switch == "parameter":
+        model.parameters.add_parameter("power", 0.0)
+        tmm.formulas.add_formula("QI5", "power")
 
     model.callbacks.after_timestep = thermostat
     model.callbacks.active = True
     return model
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_every_run_starts_with_the_same_thermostat(native: bool) -> None:
-    model = thermostat_model(native=native)
+@pytest.mark.parametrize("switch", ["heater", "load", "parameter"])
+def test_every_run_starts_with_the_same_thermostat(switch: str) -> None:
+    model = thermostat_model(switch)
     run = uq.TransientStudy(
         model,
         [uq.UncertainParameter("unused", 1.0)],
@@ -204,8 +218,10 @@ def test_every_run_starts_with_the_same_thermostat(native: bool) -> None:
     draws = run.monte_carlo(4, evaluator="direct", seed=1)
     np.testing.assert_array_equal(draws.samples, np.tile(draws.nominal, (4, 1)))
     assert model.tmm.nodes.get_qi(5) == 0.0
-    if native:
+    if switch == "heater":
         assert not model.tmm.heaters.status("heater").evaluated
+    if switch == "parameter":
+        assert model.parameters.get_parameter("power") == 0.0
 
 
 def test_the_model_is_left_at_its_time_with_its_loads_and_couplings() -> None:
@@ -226,6 +242,7 @@ def test_the_model_is_left_at_its_time_with_its_loads_and_couplings() -> None:
     def state() -> tuple[float, ...]:
         return (
             tmm.time,
+            float(model.parameters.get_parameter("time")),
             tmm.nodes.get_T(1),
             tmm.nodes.get_qi(1),
             tmm.conductive_couplings.get_coupling_value(1, 9),
