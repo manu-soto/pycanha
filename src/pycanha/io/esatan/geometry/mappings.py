@@ -425,6 +425,13 @@ def _scs_trapezoid(args: Arguments, notes: list[Note]) -> Primitive:
     )
 
 
+def _paraboloid_truncation(given: str) -> Note:
+    return (
+        "ERG_PARABOLOID_TRUNCATION",
+        f"lower truncation {given} dropped; the surface starts at its vertex",
+    )
+
+
 def _scs_paraboloid(args: Arguments, notes: list[Note]) -> Primitive:
     """``flength`` is the focal length: the surface is ``z = r**2 / (4 * flength)``.
 
@@ -435,12 +442,7 @@ def _scs_paraboloid(args: Arguments, notes: list[Note]) -> Primitive:
     hmin = args.real("hmin", 0.0)
     hmax = args.real("hmax")
     if hmin != 0.0:
-        notes.append(
-            (
-                "ERG_PARABOLOID_TRUNCATION",
-                f"lower truncation hmin={hmin} dropped; the surface starts at its vertex",
-            )
-        )
+        notes.append(_paraboloid_truncation(f"hmin={hmin}"))
     return Paraboloid(
         np.zeros(3),
         np.array([0.0, 0.0, hmax]),
@@ -616,10 +618,18 @@ def _sphere(args: Arguments, notes: list[Note]) -> Primitive:
 
 
 def _paraboloid(args: Arguments, notes: list[Note]) -> Primitive:
-    """``point1`` vertex, ``point2`` axis and depth, ``point3`` rim, ``point4`` sector."""
-    _ = notes
+    """``point1`` vertex, ``point2`` axis and depth, ``point3`` rim, ``point4`` sector.
+
+    ``point5`` cuts the surface off below its height along the axis, which is
+    reported and dropped, as ``hmin`` of the other form.
+    """
     vertex = args.point("point1")
     axis = args.point("point2") - vertex
+    truncation = args.optional_point("point5")
+    if truncation is not None:
+        height = float(np.dot(truncation - vertex, _unit(axis)))
+        if abs(height) > 1e-9 * float(np.linalg.norm(axis)):
+            notes.append(_paraboloid_truncation(f"point5, {height:g} above the vertex,"))
     rim = _perpendicular(args.point("point3") - vertex, axis)
     sector = args.optional_point("point4")
     end_angle = _sector(rim, sector - vertex, axis) if sector is not None else _full_turn(args)

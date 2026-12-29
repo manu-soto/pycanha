@@ -102,7 +102,7 @@ _INVENTORY: Mapping[str, _Entry] = {
     "SHELL_CYLINDER": _Entry("primitive", "origin, axis and height, radius, sector"),
     "SHELL_CONE": _Entry("primitive", "apex first; point5 makes it a frustum"),
     "SHELL_SPHERE": _Entry("primitive", "point5/6 truncate by axial height"),
-    "SHELL_PARABOLOID": _Entry("primitive"),
+    "SHELL_PARABOLOID": _Entry("primitive", "a lower truncation (point5) is dropped"),
     "SHELL_BOX": _Entry("primitive", _BOX_NOTE),
     "SHELL_TRIANGULAR_PRISM": _Entry(
         "primitive",
