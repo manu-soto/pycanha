@@ -132,6 +132,15 @@ def changed_names(
     ]
 
 
+#: What a library routine sets of the model without being given its name.
+_SET_BY = {
+    "FETCHT": ("T",),
+    "SETGL": ("GL",),
+    "SETGR": ("GR",),
+    "STATST": ("T",),  # Of a node with an expression of T.
+}
+
+
 def changed_places(
     blocks: Iterable[ir.Block],
     routines: Sequence[UserRoutine],
@@ -140,26 +149,30 @@ def changed_places(
 ) -> set[Place]:
     """What :func:`changed_names` finds, as :func:`read_places` gives it, and what a CALL sets.
 
-    ``("", "QLD")`` is a constant.
+    ``("", "QLD")`` is a constant; ``("QI",)`` stands for ``QI9(1)``, counted
+    from node 9 to one the text does not say.
     """
     blocks = list(blocks)
     found: set[Place] = set()
     for body in (*blocks, *(routine.body for routine in routines)):
         for call in (stmt for stmt in body.statements() if isinstance(stmt, ir.Call)):
-            if call.name.upper() == "STATST":  # Of a node with an expression of T.
-                found.add(("T",))
-            elif call.name.upper() == "SETNDR":
+            found.update((kind,) for kind in _SET_BY.get(call.name.upper(), ()))
+            if call.name.upper() == "SETNDR":
                 kind = call.args[1] if len(call.args) > 1 else None
                 if isinstance(kind, ir.CharConst):
                     found.add((kind.value.strip().upper(),))
                 else:
                     found.update((one,) for one in ESATAN_NODE_ATTRS)
-    for _, _, name in changed_names(blocks, routines, library):
+    for _, stmt, name in changed_names(blocks, routines, library):
         try:
             ref = view.lookup(name)
         except OpsError:
             continue  # check() reports it.
-        if isinstance(ref, NodeEntity | Conductor):
+        if isinstance(ref, NodeEntity) and any(
+            isinstance(expr, ir.Apply) and expr.name.upper() == name for expr in _expressions(stmt)
+        ):
+            found.add((ref.entity,))
+        elif isinstance(ref, NodeEntity | Conductor):
             found.add(ref.place)
         else:
             found |= {("", name), (name.partition(":")[0],)}
