@@ -440,6 +440,19 @@ def test_nodes_of_the_same_number_in_two_models() -> None:
     assert {loads[3 * len(NODES)] for loads in ran.loads} == {(6.0).hex()}
 
 
+def test_a_model_put_back_as_it_was() -> None:
+    """The loads the state restores, of nodes with none too, are given again at the next run."""
+    found: list[pcc.tmm.ModelState] = []
+
+    def restore(_: Interpreter, view: ThermalModelView, i: int) -> None:
+        if i % (2 * len(TIMES)) == 0:
+            found.append(pcc.tmm.ModelState(view.tmm))
+        found[-1].restore(view.tmm)
+        assert view.tmm.nodes.get_qa(3) == 0.0
+
+    assert _same(_cyclic(), before=restore).together == len(TIMES) - 1
+
+
 def test_names_in_lower_case() -> None:
     lines = [line.lower() for line in (*_cyclic(), *_cyclic(2, "QE", "INTERP"))]
     assert _same(lines, before=_inside).together == len(TIMES) - 1
