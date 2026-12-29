@@ -55,7 +55,7 @@ from .ops.data_blocks import DataBlockFormulas
 from .ops.entities import CONTROL_CONSTANTS, CONTROL_DEFAULTS
 from .ops.ftypes import FType
 from .ops.heaters import DEFINITIONS
-from .ops.preflight import changed_names, check, reached_routines, read_places
+from .ops.preflight import changed_names, changed_places, check, reached_routines, read_places
 from .ops.storage import FArray
 from .ops.subroutines import UserRoutine, define, parse_subroutines
 from .statement_translator import code_lines
@@ -98,6 +98,12 @@ _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _STRING_RE = re.compile(r"'[^']*'")
 #: How many places the error shows for one problem.
 _MOST_PLACES = 5
+
+
+def _called(bodies: Iterable[ir.Block]) -> set[str]:
+    """The routines that a CALL of ``bodies`` names, upper case."""
+    statements = chain.from_iterable(body.statements() for body in bodies)
+    return {stmt.name.upper() for stmt in statements if isinstance(stmt, ir.Call)}
 
 
 @dataclass(frozen=True)
@@ -384,7 +390,9 @@ class _Program:
         blocks = list(self.blocks.get("$VARIABLES1", ()))
         placed = any(isinstance(stmt, ir.Genmor) for one in blocks for stmt in one.statements())
         reached = reached_routines(blocks, self.routines)
-        changed = {name for _, _, name in changed_names(blocks, reached, _library())}
+        changed = changed_places(blocks, reached, _library(), view)
+        if "STATST" in _called([*blocks, *(routine.body for routine in reached)]):
+            changed.add(("T",))
         found = []
         for kind, *ends in sorted(reader.shared_conductors, key=str):
             place = (kind, *sorted(view.key_of(end) for end in ends))
@@ -417,11 +425,7 @@ class _Program:
         names = ("$VARIABLES1", "$VARIABLES2", "$OUTPUTS")
         blocks = list(chain.from_iterable(self.blocks.get(name, ()) for name in names))
         bodies = [*blocks, *(routine.body for routine in reached_routines(blocks, self.routines))]
-        return any(
-            isinstance(stmt, ir.Call) and stmt.name.upper() in DEFINITIONS
-            for body in bodies
-            for stmt in body.statements()
-        )
+        return not _called(bodies).isdisjoint(DEFINITIONS)
 
     def _problem(self, error: OpsError, allow: str | None) -> DeckProblem:
         block = error.source.rpartition(" $")[2]
@@ -598,6 +602,7 @@ def _data_block_formulas(
         temperature=temperature,
         models=by_place(reader.conductor_models),
         read=read,
+        order=((kind, view.key_of(node)) for kind, node in reader.node_expressions),
     )
 
 

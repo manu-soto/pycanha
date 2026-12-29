@@ -2545,6 +2545,17 @@ class ESATANReader:
             return float(fortran.evaluate(folded, value_of))
 
     @property
+    def node_expressions(self) -> list[tuple[str, int | str]]:
+        """The nodes' entities given by an expression, in the order of the file.
+
+        ``("QI", 3)``, or ``("QI", "panel:3")`` of a submodel's node.
+        """
+        labels = self._joined.flat_labels if self._joined is not None else {}
+        found = [(kind, num, _placed(num, labels)) for kind, num in self._node_expressions]
+        out = self._inactive_nodes
+        return [(kind, node) for kind, num, node in found if num not in out and node not in out]
+
+    @property
     def fixed_entities(self) -> dict[tuple[int | str, ...], float]:
         """The entities given by an expression that is one number for the whole run.
 

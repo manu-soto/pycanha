@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from .library import Library
     from .subroutines import UserRoutine
 
-__all__ = ["changed_names", "check", "reached_routines", "read_places"]
+__all__ = ["changed_names", "changed_places", "check", "reached_routines", "read_places"]
 
 #: Statements after which the next one may not run.
 _LEAVES = (ir.GoTo, ir.Return, ir.Stop, ir.Refused)
@@ -127,6 +127,29 @@ def changed_names(
         for name in names(stmt)
         if name not in dummies and name not in _declared(body)
     ]
+
+
+def changed_places(
+    blocks: Iterable[ir.Block],
+    routines: Sequence[UserRoutine],
+    library: Library,
+    view: ThermalModelView,
+) -> set[Place]:
+    """What :func:`changed_names` finds, as :func:`read_places` gives it.
+
+    ``("", "QLD")`` is a constant.
+    """
+    found: set[Place] = set()
+    for _, _, name in changed_names(blocks, routines, library):
+        try:
+            ref = view.lookup(name)
+        except OpsError:
+            continue  # check() reports it.
+        if isinstance(ref, NodeEntity | Conductor):
+            found.add(ref.place)
+        else:
+            found |= {("", name), (name.partition(":")[0],)}
+    return found
 
 
 def reached_routines(

@@ -27,6 +27,7 @@ is follows the status of the node, when a block changes it.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pycanha_core as pcc
@@ -56,7 +57,8 @@ class DataBlockFormulas:
     ``models`` gives the submodel that defines a conductor between nodes of
     others (``"MID:LEAF"``, or ``""`` for the main model).
     ``read`` holds the entities the ``$VARIABLES1`` may read, and the kind alone
-    (``("QI",)``) of those it may read any of.
+    (``("QI",)``) of those it may read any of.  ``order`` has the nodes'
+    entities with an expression as the file gives them.
     """
 
     def __init__(
@@ -69,6 +71,7 @@ class DataBlockFormulas:
         evaluate: Callable[[], None] | None = None,
         models: Mapping[Place, str] | None = None,
         read: Collection[Place] = (),
+        order: Iterable[Place] = (),
     ) -> None:
         self._view = view
         self._fixed = dict(fixed or {})
@@ -97,11 +100,11 @@ class DataBlockFormulas:
         self._set_aside: dict[Place, Any] = {}
         self._settled: set[int] = set()
         self._assigned: set[Place] = set()
-        self._order = list(self._formulas)
+        rank = {place: i for i, place in enumerate(order)}
+        self._order = [*self._fixed, *self._formulas, *(("T", key) for key in self._waiting)]
+        self._order.sort(key=lambda place: rank.get(place, len(rank)))
         # Of the entities they give, those a statement reads, or another expression.
-        self._read = [
-            p for p in self._formulas if p in read or (p[0],) in read or p in self._readers
-        ]
+        self._read = [p for p in self._order if p in read or (p[0],) in read or p in self._readers]
         # Those that evaluating every formula once more may change, or evaluate too early.
         self._keep = self._not_again()
         self._apart: dict[str, list[Place]] = {}
@@ -125,13 +128,16 @@ class DataBlockFormulas:
         names = {_core_name(submodel) for submodel in submodels}
         self._keep.update(place for place in self._formulas if self._model(place) in names)
 
-    def reads(self, place: Place, names: Iterable[str]) -> bool:
-        """Whether the expression of ``place`` reads one of ``names``, itself or through another."""
+    def reads(self, place: Place, data: Collection[Place]) -> bool:
+        """Whether the expression of ``place`` reads one of ``data``, itself or through another.
+
+        ``("", "QLD")`` is a constant, and ``("QI",)`` every entity of the kind.
+        """
         return any(
             place in found
-            for name in names
-            if ("", name) in self._readers
-            for found in self._followers_of(("", name)).values()
+            for read in self._readers
+            if read in data or (read[0],) in data
+            for found in self._followers_of(read).values()
         )
 
     def _note(self, place: Place) -> None:
@@ -139,7 +145,7 @@ class DataBlockFormulas:
         if place[0] == "STATUS":
             self._note_status(int(place[1]))
             return
-        if place in self._formulas or place in self._fixed:
+        if place in self._fixed or self._is_followed(place):
             self._assigned.add(place)
         if place in self._readers:
             for model in self._followers_of(place):
@@ -156,6 +162,7 @@ class DataBlockFormulas:
             self._bounded.add(key)
         else:
             self._bounded.discard(key)
+            self._forget(("T", key))
 
     # -- when ESATAN evaluates them ----------------------------------------------
 
@@ -222,13 +229,16 @@ class DataBlockFormulas:
         self._ran.add(model)
         mine = {place for place in self._assigned if self._model(place) == model}
         self._assigned -= mine
-        self._give({place: self._fixed[place] for place in mine if place in self._fixed})
-        self._set_bounded(model)
-        if self._late.pop(model, None) or mine or model in self._live:
+        apart = self._without_formula(model)
+        for place in mine & self._fixed.keys():
+            if place in self._readers:
+                apart[place] = partial(float, self._fixed[place])
+            else:
+                self._give({place: self._fixed[place]})
+        if self._late.pop(model, None) or mine or apart or model in self._live:
             others = self._values_that_stay(self._others(model))
-            self._evaluate()
+            self._evaluate(apart)
             self._give(others)
-        self._give(self._boundary_again(model))
         self._set_initial(model)
 
     def statements_now(self, submodel: str) -> None:
@@ -247,18 +257,27 @@ class DataBlockFormulas:
         What is not the value of its expression stays, and so does what the
         last ``$VARIABLES1`` did not get to.
         """
-        if not self._live:
+        if not self._live and not self._bounded:
             return
         if self._left is None:
-            self._left = {p: self._value(p) for p in self._read if p in self._formulas}
+            self._left = {p: self._value(p) for p in self._read if self._is_followed(p)}
         stay = self._values_that_stay(p for p in self._keep if self._model(p) not in self._ran)
-        self._evaluate()
+        apart: dict[Place, Callable[[], float]] = {}
+        for model in self._ran:
+            apart |= self._without_formula(model)
+        self._evaluate({p: value for p, value in apart.items() if p not in self._assigned})
         self._give(stay)
 
     # -- helpers -------------------------------------------------------------------
 
-    def _evaluate(self) -> None:
-        """Every formula, also while a solver keeps them from being evaluated."""
+    def _evaluate(self, apart: Mapping[Place, Callable[[], float]] | None = None) -> None:
+        """Every formula, also while a solver keeps them from being evaluated.
+
+        ``apart`` has the expressions to evaluate that are not a formula of the model.
+        """
+        if apart or self._changed:
+            self._evaluate_in_turn(apart or {})
+            return
         formulas: Any = getattr(self._view.tmm, "formulas", None)
         active = getattr(formulas, "active", True)
         if not active:
@@ -269,23 +288,31 @@ class DataBlockFormulas:
             elif self._formulas:
                 formulas.apply_formulas()
         except pcc.solvers.ModelChangedError:
-            # A block has changed the network, and the solver that has yet to
-            # be started again does not let the formulas follow it all at once.
-            for formula in self._formulas.values():
-                formula.entity.set_value(formula.get_value())
+            self._evaluate_in_turn({})
         finally:
             if not active:
                 formulas.active = False
 
+    def _evaluate_in_turn(self, apart: Mapping[Place, Callable[[], float]]) -> None:
+        """The expressions one by one in the order of the file, after a block has changed a status.
+
+        The solver that has yet to be started again does not let the core
+        evaluate them all, and those of :meth:`follow_statuses` wait for it.
+        """
+        free = {("T", key) for key in self._changed if self._view.node_status(key) != "B"}
+        for place in self._order:
+            if place in apart:
+                self._give({place: apart[place]()})
+            elif place in self._formulas and place not in free:
+                self._give({place: self._formulas[place].get_value()})
+
+    def _is_followed(self, place: Place) -> bool:
+        """Whether ``place`` has an expression that is evaluated during the solution."""
+        return place in self._formulas or (place[0] == "T" and place[1] in self._bounded)
+
     def _values_that_stay(self, more: Iterable[Place]) -> dict[Place, float]:
         """The values assigned over an expression, or computed before its data changed."""
         stay = {place for place in self._assigned if place in self._formulas}
-        # One just made diffusive: its expression goes when the solver starts again.
-        stay.update(
-            ("T", key)
-            for key in self._changed
-            if ("T", key) in self._formulas and self._view.node_status(key) != "B"
-        )
         for model, changed in self._late.items():
             for place in changed:
                 stay.update(self._followers_of(place)[model])
@@ -350,26 +377,22 @@ class DataBlockFormulas:
                 if model is not None:
                     self._settled.add(key)
 
-    def _boundary_again(self, model: str) -> dict[Place, float]:
-        """The expressions of the nodes just made a boundary again, before a solver has them."""
-        found: dict[Place, float] = {}
+    def _without_formula(self, model: str) -> dict[Place, Callable[[], float]]:
+        """What gives the temperature of the nodes of ``model`` that a block made a boundary.
+
+        Of those that began as another one, and of those made a boundary again
+        since the solver started: the model has no formula for them.
+        """
+        found: dict[Place, Callable[[], float]] = {}
+        if self._temperature is not None:
+            for key in self._bounded:
+                found["T", key] = partial(self._temperature, key)
         for key in self._changed:
             expression = self._set_aside.get(("T", key))
-            if expression is None or self._model(("T", key)) != model:
-                continue
-            if self._view.node_status(key) == "B":
-                value = expression if isinstance(expression, float) else expression.get_value()
-                found["T", key] = value
-        return found
-
-    def _set_bounded(self, model: str | None = None) -> None:
-        """The temperatures given by an expression of the nodes a block has made a boundary."""
-        if self._temperature is None:
-            return
-        for key in self._bounded:
-            if model is None or self._model(("T", key)) == model:
-                value = self._temperature(key)
-                node_keys.set_value(self._view.tmm.nodes, "T", key, value)
+            if expression is not None and self._view.node_status(key) == "B":
+                fixed = isinstance(expression, float)
+                found["T", key] = partial(float, expression) if fixed else expression.get_value
+        return {place: value for place, value in found.items() if self._model(place) == model}
 
     def _leave_out(self, place: Place) -> None:
         """The expression of a boundary temperature, once the node is not a boundary."""
@@ -379,6 +402,10 @@ class DataBlockFormulas:
             formula = self._formulas.pop(place)
             self._set_aside[place] = formula.clone()
             self._view.tmm.formulas.remove_formula(formula.entity)
+        self._forget(place)
+
+    def _forget(self, place: Place) -> None:
+        """What was kept of the expression of ``place``, which is not evaluated any more."""
         self._assigned.discard(place)
         if self._left is not None:
             self._left.pop(place, None)

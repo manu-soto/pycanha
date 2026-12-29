@@ -36,6 +36,7 @@ def _run(
     hot: str = "T = 20.0, C = 100.0, QI = QLD",
     two: str = "T = 20.0, C = 100.0",
     sink: str = "0.0",
+    status: str = "B",
     link: str = "0.5",
     execution: tuple[str, ...] = STEADY,
     iteration: Any = "direct",
@@ -46,7 +47,7 @@ $MODEL SMALL
 $NODES
 D1 = 'HOT', {hot};
 D2 = 'TWO', {two};
-B9 = 'SINK', T = {sink};
+{status}9 = 'SINK', T = {sink};
 $CONDUCTORS
 GL(1, 9) = {link};
 GL(2, 9) = 0.5;
@@ -169,6 +170,65 @@ def test_a_status_changed_in_variables1_restarts_the_step(tmp_path: Path, iterat
     found = _deg_c(_run(tmp_path, variables1=(switch,), **given), "transient")
     assert found[:, 0] == pytest.approx(plain[:, 0], abs=1e-9)
     assert found[:, 1] == pytest.approx([20.0, *[plain[1, 1]] * 3], abs=1e-9)
+
+
+#: What the statements after the one that changes the status of the sink leave, seen by the next
+#: $VARIABLES1: a load of a node above the sink in the file, and a conductor.
+SEEN = {"QI1": 2.5, "10.0D0 * GL(1, 9)": 4.0}
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+@pytest.mark.parametrize("seen", SEEN)
+@pytest.mark.parametrize(
+    ("status", "first", "then"), [("B", "B", "D"), ("B", "D", "B"), ("D", "D", "B")]
+)
+def test_what_reads_a_temperature_given_by_an_expression_when_its_status_changes(
+    tmp_path: Path, status: str, first: str, then: str, seen: str, iteration: str
+) -> None:
+    """The sink goes from 5 to 20 deg C where its expression is, if it is a boundary then."""
+    switch = ("NK = 0", "KTAB(1) = 1", "COND = 2.0D0", f"CALL STATST('N9', '{then}')")
+    result = _run(
+        tmp_path,
+        hot="T = 20.0, C = 100.0, QI = T9 * 0.5",
+        two="T = 20.0, C = 100.0, QI = QLD",
+        sink="COND * 10.0, C = 1.0D12",
+        status=status,
+        link="0.02 * T9",
+        initial=("KTAB(1) = 0", f"CALL STATST('N9', '{first}')"),
+        variables1=(
+            *("IF (KTAB(1) .EQ. 1) THEN", f"QLD = {seen}", "KTAB(1) = 0", "ENDIF"),
+            *("IF (STEPCT .EQ. 1 .AND. NK .EQ. 3) THEN", *switch, "ENDIF"),
+        ),
+        execution=TRANSIENT,
+        iteration=iteration,
+    )
+    expected = 1.0 if then == "D" and seen != "QI1" else SEEN[seen]
+    assert np.asarray(result.solutions["transient"].QI.values)[-1, 1] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("status", ["B", "D"])
+def test_a_boundary_temperature_follows_the_converged_step(tmp_path: Path, status: str) -> None:
+    """A quarter of the hot node's at each time, also of a node that a block made a boundary."""
+    given: dict[str, Any] = {"sink": "T1 * 0.25, C = 100.0", "status": status}
+    initial = ("CALL STATST('N9', 'B')",)
+    found = _deg_c(_run(tmp_path, initial=initial, execution=TRANSIENT, **given), "transient")
+    assert found[1:, 2] == pytest.approx(0.25 * found[1:, 0], abs=1e-6)
+    assert found[-1, 0] < 19.0
+
+
+@pytest.mark.parametrize("iteration", ["direct", "esatan"])
+def test_an_entity_above_one_with_a_fixed_expression_reads_what_was_assigned_to_it(
+    tmp_path: Path, iteration: str
+) -> None:
+    """QI2 is 9 W until the end of $VARIABLES1, where it is 6 W again, after QI1."""
+    result = _run(
+        tmp_path,
+        hot="T = 20.0, C = 100.0, QI = QI2 * 0.5",
+        two="T = 20.0, C = 100.0, QI = NK * 2.0",
+        variables1=("QI2 = 9.0D0",),
+        iteration=iteration,
+    )
+    assert _deg_c(result)[-1, :2] == pytest.approx([9.0, 12.0])
 
 
 #: On below 7 deg C, and off when it is defined.
@@ -558,8 +618,16 @@ def test_conductors_of_two_models_between_the_same_nodes(tmp_path: Path) -> None
     assert _tree(tmp_path, panel=once, **data)[1:3] == pytest.approx(pair(2.0))
     data["main_link"] = " GL(PANEL:1, PANEL:2) = QMA * 3.0;"
     assert _tree(tmp_path, **data)[1:3] == pytest.approx(pair(4.0))
-    for submodel, block in (("panel", once), ("main", ("PANEL:QLD = 5.0D0",))):
+    data["main"] = ("QI:PANEL:2 = 0.6D0 * QI:PANEL:1",)
+    assert _tree(tmp_path, **data)[1:3] == pytest.approx(pair(4.0))
+    for submodel, block, link in (
+        ("panel", once, "QMA * 3.0"),
+        ("main", ("PANEL:QLD = 5.0D0",), "QMA * 3.0"),
+        ("main", ("QI:PANEL:1 = 9.0D0",), "QI:PANEL:1 * 0.6"),
+        ("main", ("CALL STATST('N1', 'B')",), "T:PANEL:1 * 0.1"),
+    ):
         data |= {"panel": (), "main": (), submodel: block}
+        data["main_link"] = f" GL(PANEL:1, PANEL:2) = {link};"
         with pytest.raises(DeckNotSupportedError, match="by an expression in two models"):
             _tree(tmp_path, **data)
 

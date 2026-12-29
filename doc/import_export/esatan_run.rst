@@ -191,9 +191,10 @@ work as in ESATAN-TMS, which has some rules that are easy to miss:
   ``TIMEO`` is set back between two solutions.
 
 A heater measures and heats nodes of the main model only; one on the nodes of a
-submodel is refused. ``$VARIABLES1`` can define a heater, or define it again, but only in the first
-call of a time step (``LOOPCT = 0``) if its load array is new to it. Within the
-iterations of a step or of ``SOLVFM`` the run stops there with an error.
+submodel is refused. ``$VARIABLES1`` can define a heater, or define it again, but
+only in the first call of a time step (``LOOPCT = 0``) if its load array is new to
+it. Within the iterations of a step or of ``SOLVFM`` the run stops there with an
+error.
 
 
 Differences from ESATAN-TMS
