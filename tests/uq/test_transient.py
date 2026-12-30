@@ -109,6 +109,20 @@ def test_parameter_read_by_no_formula_falls_back() -> None:
         uq.TransientStudy(model, params, **RUN).sensitivity(derivatives="core")  # type: ignore[arg-type]
 
 
+def test_formula_the_core_does_not_derive_falls_back() -> None:
+    model = rc()
+    model.tmm.formulas.remove_formula("QI1")
+    model.tmm.formulas.add_formula("QI1", "max(q, 1.0)")
+    params = [uq.UncertainParameter(n, 0.1, relative=True) for n in ("q", "g")]
+    study = uq.TransientStudy(model, params, **RUN)  # type: ignore[arg-type]
+    sens = study.sensitivity()
+    assert sens.derivative_sources == {"q": "finite-difference", "g": "core"}
+    expected = derivatives_at(END)["q"] * 0.1 * Q
+    np.testing.assert_allclose(sens.plus[0][0], expected, rtol=2e-3)
+    with pytest.raises(RuntimeError, match="no derivative"):
+        study.sensitivity(derivatives="core")
+
+
 @pytest.mark.parametrize("callback", ["solver_loop", "time_change"])
 def test_what_a_callback_does_with_a_parameter_is_in_its_derivative(callback: str) -> None:
     """The callback doubles the heat that the formula of node 1 takes from q."""

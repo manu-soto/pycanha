@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
-from pycanha.parameters import CallableFormula
+from pycanha.solvers import _derivatives as core_derivatives
 from pycanha.tmm import keys as node_keys
 
 from .parameters import Range, UncertainParameter, items_of
@@ -54,7 +54,6 @@ __all__ = ["SteadyStudy", "TransientStudy"]
 
 Derivatives = Literal["auto", "core", "finite-difference"]
 
-_CALLBACKS = ("solver_loop", "time_change", "after_timestep")
 _STUDY_COUNTER = itertools.count()
 
 
@@ -202,22 +201,18 @@ class _Study(ABC):
         state.restore(self._model.tmm)
         self._apply(values)
 
-    def _registry(self) -> Any:
-        return self._model.tmm.formulas.parameters_with_derivatives
+    def _selected(self) -> list[str]:
+        return list(self._model.tmm.formulas.parameters_with_derivatives.parameter_names)
 
     def _select_derivatives(self, names: Sequence[str]) -> None:
-        reg = self._registry()
-        for name in list(reg.parameter_names):
-            reg.remove_parameter(name)
-        for name in names:
-            reg.add_parameter(name)
+        core_derivatives.select(self._model, names)
 
     @contextmanager
     def _session(self) -> Iterator[NDArray[np.float64]]:
         """Run an analysis and put the model back as it was."""
         nominal = self._nominal_values()
         self._found = self._state()
-        selected = list(self._registry().parameter_names)
+        selected = self._selected()
         try:
             yield nominal
         finally:
@@ -479,24 +474,10 @@ class _Study(ABC):
         return np.array([fd_step * r.half_width() for r in ranges])
 
     def _core_derives(self, derivatives: Derivatives) -> bool:
-        """Whether the core can be asked for derivatives, which are whole when it gives them.
-
-        To the core, what Python code writes is a constant. That code may read
-        any parameter, and the core's derivative would leave that part out.
-        """
+        """Whether the core can be asked for derivatives, which are whole when it gives them."""
         if derivatives == "finite-difference":
             return False
-        callbacks = self._model.callbacks
-        code = next(
-            (
-                f"the formula of {formula.entity.string_representation()}"
-                for formula in self._model.tmm.formulas
-                if isinstance(formula, CallableFormula)
-            ),
-            "",
-        )
-        if not code and callbacks.active:
-            code = next((f"the callback {c}" for c in _CALLBACKS if getattr(callbacks, c)), "")
+        code = core_derivatives.python_code(self._model)
         if code and derivatives == "core":
             msg = (
                 f"{code} is written in Python, and pycanha-core gives no derivative of what it "
@@ -504,14 +485,6 @@ class _Study(ABC):
             )
             raise RuntimeError(msg)
         return not code
-
-    def _accepted(self, names: Sequence[str], probe: Callable[[Sequence[str]], bool]) -> list[str]:
-        """The parameters the core derives, from ``probe`` (True when it accepts a set)."""
-        if not names:
-            return []
-        if probe(names):
-            return list(names)
-        return [name for name in names if probe([name])]
 
     def _diffusive_rows(self) -> list[int]:
         """Rows of the outputs in the core's derivative matrices (diffusive nodes, model order)."""
@@ -660,7 +633,7 @@ class SteadyStudy(_Study):
                 return False
             return True
 
-        accepted = self._accepted(names, probe)
+        accepted = core_derivatives.accepted(names, probe)
         if derivatives == "core" and len(accepted) != len(names):
             refused = [n for n in names if n not in accepted]
             msg = f"pycanha-core gives no derivative for {refused}"
@@ -874,11 +847,16 @@ class TransientStudy(_Study):
                 solver.initialize()
             except ValueError:
                 return False
+            except RuntimeError:
+                # A formula the core cannot derive, one with max() say.
+                if derivatives == "core":
+                    raise
+                return False
             solver.deinitialize()
             return True
 
         try:
-            accepted = self._accepted(names, probe)
+            accepted = core_derivatives.accepted(names, probe)
             if derivatives == "core" and len(accepted) != len(names):
                 refused = [n for n in names if n not in accepted]
                 msg = f"pycanha-core gives no derivative for {refused}"
