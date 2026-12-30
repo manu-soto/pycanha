@@ -845,9 +845,8 @@ class ESATANReader:
         """Read the network of the first dump of a ``.TMD`` file into the model.
 
         ``engine="python"`` (default) reads it with h5py; ``engine="cpp"``
-        uses the reader of pycanha-core, which keeps only one of several
-        conductors between the same two nodes and needs both GL and GR in
-        the file.
+        uses the reader of pycanha-core. Several conductors between the same
+        two nodes become one coupling with the sum of their values.
         """
         path = Path(filepath)
 
@@ -980,15 +979,24 @@ class ESATANReader:
         pairs = pair_indices[valid_pair_mask]
         # Several conductors between the same two nodes are parallel paths (one
         # row each, with a sequence number in the third column): they are added.
+        # A coupling the model had already takes the sum of the file.
+        ordered = np.sort(pairs, axis=1)
+        _, first, group = np.unique(
+            ordered[:, 0] * len(node_numbers) + ordered[:, 1],
+            return_index=True,
+            return_inverse=True,
+        )
+        joined = pairs[first]
+        sums = np.bincount(group, weights=values[valid_pair_mask], minlength=len(first))
         tmm = self._tmm
         couplings = tmm.conductive_couplings if kind == "GL" else tmm.radiative_couplings
         couplings.add_couplings(
-            node_numbers[pairs[:, 0]],
-            node_numbers[pairs[:, 1]],
-            np.ascontiguousarray(values[valid_pair_mask], dtype=np.float64),
-            pcc.tmm.CouplingMerge.SUM,
-            submodel_1=node_submodels[pairs[:, 0]],
-            submodel_2=node_submodels[pairs[:, 1]],
+            node_numbers[joined[:, 0]],
+            node_numbers[joined[:, 1]],
+            np.ascontiguousarray(sums, dtype=np.float64),
+            pcc.tmm.CouplingMerge.OVERWRITE,
+            submodel_1=node_submodels[joined[:, 0]],
+            submodel_2=node_submodels[joined[:, 1]],
         )
         # The place of a node in the file tells two nodes of one number apart.
         counts = _parallel_counts(kind, pairs)

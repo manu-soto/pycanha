@@ -43,14 +43,15 @@ To read into a model that already exists, use
 
 Two engines read the same file:
 
-``engine="cpp"``
-   The default. The reader in the compiled core.
-
 ``engine="python"``
-   The h5py reader in :class:`~pycanha.io.ESATANReader`. Slower, and useful
-   when the file has to be inspected or the reading adapted.
+   The default. The h5py reader in :class:`~pycanha.io.ESATANReader`.
 
-Nodes marked inactive in the file are skipped by both engines.
+``engine="cpp"``
+   The reader in the compiled core.
+
+Both skip the nodes marked inactive in the file, add the conductors between
+the same two nodes into one coupling, and give the nodes their submodels when
+submodels of the file use a number twice.
 
 
 Reading transient results without building a model

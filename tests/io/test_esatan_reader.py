@@ -128,7 +128,8 @@ def _write_tmd(
                 data[f"conductorData{kind}"] = np.array([[[v, 1.0] for *_, v in rows]])
 
 
-def test_submodels_that_share_node_numbers_keep_every_node(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["cpp", "python"])
+def test_submodels_that_share_node_numbers_keep_every_node(tmp_path: Path, engine: str) -> None:
     # 1 of the main model, of PANEL and of PANEL's EDGE, and an inactive 2 of EDGE.
     path = tmp_path / "submodels.TMD"
     _write_tmd(
@@ -141,8 +142,7 @@ def test_submodels_that_share_node_numbers_keep_every_node(tmp_path: Path) -> No
         models=(("MAIN", 0), ("PANEL", 1), ("EDGE", 2)),
         node_models=[1, 2, 3, 3],
     )
-    pc.log.clear_records()
-    tmm = _read_python(path)
+    tmm = _read(path, engine)
     panel, edge = (tmm.submodel_id(name) for name in ("panel", "panel__edge"))
     assert tmm.nodes.num_nodes == 3
     assert tmm.nodes.get_T(1) == pytest.approx(283.15)
@@ -153,7 +153,6 @@ def test_submodels_that_share_node_numbers_keep_every_node(tmp_path: Path) -> No
     assert gl.get_coupling_value(1, 1, submodel_1=panel, submodel_2=edge) == 7.0
     gr = tmm.radiative_couplings
     assert gr.get_coupling_value(1, 1, submodel_1=0, submodel_2=edge) == 0.5
-    assert "GL(panel:1,panel__edge:1) x2" in "".join(_parallel_records())
 
 
 def test_a_submodel_named_root_is_refused(tmp_path: Path) -> None:
@@ -189,13 +188,18 @@ def test_submodels_of_different_numbers_are_read_flat(tmp_path: Path) -> None:
     assert tmm.conductive_couplings.get_coupling_value(1, 2) == 2.0
 
 
-def _read_python(path: Path) -> pc.tmm.ThermalMathematicalModel:
+def _read(path: Path, engine: str) -> pc.tmm.ThermalMathematicalModel:
     tm = pc.ThermalModel("synthetic")
-    pc.io.ESATANReader(tm.tmm).read_tmd(str(path), engine="python", verbose=False)
+    pc.io.ESATANReader(tm.tmm).read_tmd(str(path), engine=engine, verbose=False)
     return tm.tmm
 
 
-def test_python_engine_sums_parallel_conductors(tmp_path: Path) -> None:
+def _read_python(path: Path) -> pc.tmm.ThermalMathematicalModel:
+    return _read(path, "python")
+
+
+@pytest.mark.parametrize("engine", ["cpp", "python"])
+def test_parallel_conductors_are_added(tmp_path: Path, engine: str) -> None:
     # A TMD lists each of several conductors between the same two nodes as a
     # row with its sequence number; they are added.
     path = tmp_path / "dup.TMD"
@@ -207,7 +211,7 @@ def test_python_engine_sums_parallel_conductors(tmp_path: Path) -> None:
         gl=[(1, 2, 1, 0.5), (1, 2, 2, 0.3), (2, 3, 1, 1.0), (2, 3, 2, 0.4), (2, 4, 1, 0.2)],
         gr=[(1, 5, 1, 0.01), (3, 5, 1, 0.02), (3, 5, 2, 0.06)],
     )
-    tmm = _read_python(path)
+    tmm = _read(path, engine)
     gl, gr = tmm.conductive_couplings, tmm.radiative_couplings
     assert gl.get_coupling_value(1, 2) == pytest.approx(0.8)
     assert gl.get_coupling_value(2, 3) == pytest.approx(1.4)
@@ -314,6 +318,35 @@ def _parallel_records() -> list[str]:
         for r in pc.log.records(200)
         if r.level is pc.LogLevel.INFO and "parallel conductors" in r.message
     ]
+
+
+@pytest.mark.parametrize("engine", ["python", "cpp"])
+def test_a_file_read_twice_gives_the_same_couplings(tmp_path: Path, engine: str) -> None:
+    path = tmp_path / "twice.TMD"
+    temperatures = {"Temperature": [10.0, 20.0]}
+    _write_tmd(path, [1, 2], "DD", temperatures, [(1, 2, 1, 2.0), (2, 1, 2, 1.0)], [(1, 2, 1, 0.5)])
+    tm = pc.ThermalModel("twice")
+    for _ in range(2):
+        tm.read_tmd(path, engine=engine)
+    assert tm.tmm.conductive_couplings.get_coupling_value(1, 2) == 3.0
+    assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == 0.5
+
+
+def test_python_engine_names_the_submodels_of_parallel_conductors(tmp_path: Path) -> None:
+    path = tmp_path / "submodels.TMD"
+    _write_tmd(
+        path,
+        [1, 1],
+        "DD",
+        {"Temperature": [10.0, 20.0]},
+        [(1, 2, 1, 3.0), (1, 2, 2, 4.0)],
+        None,
+        models=(("MAIN", 0), ("PANEL", 1)),
+        node_models=[1, 2],
+    )
+    pc.log.clear_records()
+    _read_python(path)
+    assert "GL(1,panel:1) x2" in "".join(_parallel_records())
 
 
 def test_python_engine_records_parallel_conductors(tmp_path: Path) -> None:
