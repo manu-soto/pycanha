@@ -31,7 +31,14 @@ blocks; they differ from the manual in two places):
   two periods both give the start.  A negative argument, not measured, is
   refused by name.
 
-One-variable ``$TABLE`` arrays are refused until the reader provides them.
+Of one table too, an array ``(2, n)`` or a ``$TABLE`` of one variable:
+
+* ``NODFN1(T, A, N)`` is ``INTRP1(T, A, N)``, and ``CNDFN1(T1, T2, A, N)`` its value
+  at the mean of the two temperatures;
+* ``INTGL1(X1, X2, A)`` is the integral from ``X1`` to ``X2`` of the line through
+  the points, level beyond them, negative when ``X2`` is below ``X1``;
+* ``CNDFN3(T1, T2, A)`` is the mean of that line between the temperatures, its
+  value when they are the same.
 """
 
 from __future__ import annotations
@@ -160,13 +167,7 @@ def _interpolate(
     context: CallContext, x: float, points: _Points, ys: Sequence[float], order: int
 ) -> float:
     """The Lagrange value at ``x``, with ESATAN's order and range rules."""
-    xs = points.values
-    if len(xs) < 2:
-        msg = f"{context.name}: a table needs two points at least"
-        raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
-    if not points.increasing:
-        msg = f"{context.name}: the x values are not in increasing order"
-        raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
+    xs = _checked(context, points)
     valid = min(max(order, 0), len(xs) - 1)
     if valid != order:
         context.note("OPS_INTERPOLATION_ORDER", f"order {order} taken as {valid}")
@@ -174,6 +175,34 @@ def _interpolate(
         context.note("OPS_INTERPOLATION_RANGE", f"{x} is outside {xs[0]} .. {xs[-1]}")
         return ys[0] if x < xs[0] else ys[-1]
     return lagrange(x, xs, ys, valid)
+
+
+def _checked(context: CallContext, points: _Points) -> list[float]:
+    """The x values of a table, two of them at least and increasing."""
+    if len(points.values) < 2:
+        msg = f"{context.name}: a table needs two points at least"
+        raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
+    if not points.increasing:
+        msg = f"{context.name}: the x values are not in increasing order"
+        raise OpsRuntimeError(msg, code="OPS_INTERPOLATION")
+    return points.values
+
+
+def _line_integral(xs: Sequence[float], ys: Sequence[float], low: float, high: float) -> float:
+    """Of the line through the points, level beyond them, from ``low`` up to ``high``."""
+    inside = range(bisect.bisect_right(xs, low), bisect.bisect_left(xs, high))
+    at = [low, *(xs[i] for i in inside), high]
+    values = [_on_line(xs, ys, low), *(ys[i] for i in inside), _on_line(xs, ys, high)]
+    return sum(
+        0.5 * (x2 - x1) * (y1 + y2)
+        for (x1, x2), (y1, y2) in zip(
+            itertools.pairwise(at), itertools.pairwise(values), strict=True
+        )
+    )
+
+
+def _on_line(xs: Sequence[float], ys: Sequence[float], x: float) -> float:
+    return lagrange(x, xs, ys, 1) if xs[0] < x < xs[-1] else ys[0] if x <= xs[0] else ys[-1]
 
 
 def _pairs(context: CallContext, table: Ref | FArray | CName) -> tuple[_Points, list[float]]:
@@ -211,6 +240,28 @@ def _intrp1(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value
     return _interpolate(context, _scalar(args[0]), xs, ys, int(_scalar(args[2])))
 
 
+def _cndfn1(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value:
+    xs, ys = _pairs(context, args[2])
+    mean = 0.5 * (_scalar(args[0]) + _scalar(args[1]))
+    return _interpolate(context, mean, xs, ys, int(_scalar(args[3])))
+
+
+def _intgl1(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value:
+    points, ys = _pairs(context, args[2])
+    start, end = _scalar(args[0]), _scalar(args[1])
+    total = _line_integral(_checked(context, points), ys, min(start, end), max(start, end))
+    return total if start <= end else -total
+
+
+def _cndfn3(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value:
+    points, ys = _pairs(context, args[2])
+    xs = _checked(context, points)
+    low, high = sorted((_scalar(args[0]), _scalar(args[1])))
+    if low == high:
+        return _on_line(xs, ys, low)
+    return _line_integral(xs, ys, low, high) / (high - low)
+
+
 def _interp(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value:
     xs, ys = _columns(context, args[1], args[2])
     return _interpolate(context, _scalar(args[0]), xs, ys, int(_scalar(args[3])))
@@ -235,11 +286,15 @@ def _intcyc(context: CallContext, args: Sequence[Ref | FArray | CName]) -> Value
     return _interpolate(context, point, xs, ys, int(_scalar(args[3])))
 
 
-_D, _I, _A = FType.DOUBLE, FType.INTEGER, Param.ARRAY
+_D, _I, _A, _T = FType.DOUBLE, FType.INTEGER, Param.ARRAY, Param.TABLE
 
 #: The interpolation routines, for :func:`~.routines.default_library`.
 ROUTINES = (
-    Routine("INTRP1", (_D, _A, _I), _intrp1, result=_D, doc="Lagrange interpolation"),
+    Routine("INTRP1", (_D, _T, _I), _intrp1, result=_D, doc="Lagrange interpolation"),
+    Routine("NODFN1", (_D, _T, _I), _intrp1, result=_D, doc="Lagrange, at a temperature"),
+    Routine("CNDFN1", (_D, _D, _T, _I), _cndfn1, result=_D, doc="Lagrange, at the mean of two"),
+    Routine("CNDFN3", (_D, _D, _T), _cndfn3, result=_D, doc="Mean between two temperatures"),
+    Routine("INTGL1", (_D, _D, _T), _intgl1, result=_D, doc="Integral of a table"),
     Routine("INTERP", (_D, _A, _A, _I), _interp, result=_D, doc="Lagrange, two arrays"),
     Routine("INTCY1", (_D, _A, _I, _D, _D), _intcy1, result=_D, doc="Cyclic Lagrange"),
     Routine("INTCYC", (_D, _A, _A, _I, _D, _D), _intcyc, result=_D, doc="Cyclic, two arrays"),

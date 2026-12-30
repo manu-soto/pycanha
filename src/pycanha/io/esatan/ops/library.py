@@ -47,6 +47,8 @@ class Param(Enum):
     """What a routine parameter takes besides a scalar of a Fortran type."""
 
     ARRAY = "array"
+    #: An array of x, y pairs, or a ``$TABLE`` of one variable.
+    TABLE = "table"
     CNAME = "cname"
     ANY = "any"
 
