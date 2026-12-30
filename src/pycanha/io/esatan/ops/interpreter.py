@@ -646,13 +646,7 @@ class Interpreter:
         for item in stmt.items:
             key = item.name.upper()
             if key in frame.bound:
-                # A dummy's type was matched when the routine was called; a
-                # function's result takes its declared type.
-                if item.dims:
-                    self._dummy_array(item, frame, stmt.line)
-                elif key == frame.result and stmt.type:
-                    length = item.length or stmt.length
-                    frame.names[key] = Variable(key, _TYPES[stmt.type], length)
+                self._declare_bound(item, stmt, frame)
                 continue
             earlier = frame.names.get(key)
             if stmt.type is None and isinstance(earlier, Variable) and key in frame.typed:
@@ -681,6 +675,36 @@ class Interpreter:
             else:
                 frame.names[key] = Variable(key, ftype, length)
                 frame.typed.add(key)
+
+    def _declare_bound(self, item: ir.Declarator, stmt: ir.Declaration, frame: _Frame) -> None:
+        """The declaration of a dummy argument, or of a function's result.
+
+        A dummy's type was matched when the routine was called; a function's
+        result takes its declared type.
+        """
+        key = item.name.upper()
+        length = item.length or stmt.length
+        if item.dims:
+            self._dummy_array(item, frame, stmt.line)
+        elif key == frame.result and stmt.type:
+            frame.names[key] = Variable(key, _TYPES[stmt.type], length)
+        elif stmt.type == "CHARACTER":
+            self._dummy_text(key, length, frame)
+
+    @staticmethod
+    def _dummy_text(key: str, length: int | None, frame: _Frame) -> None:
+        """A scalar dummy argument of a declared CHARACTER length: the start of its text.
+
+        An array argument keeps the length of the elements it is passed.
+        """
+        passed = frame.names[key]
+        if length is None or not isinstance(passed, Ref) or passed.ftype is not FType.CHARACTER:
+            return
+        held = passed.length
+        if held is None:
+            held = len(str(passed.held() or ""))
+        if held > length:
+            frame.names[key] = Substring(passed, 1, length)
 
     def _dummy_array(self, item: ir.Declarator, frame: _Frame, line: int) -> None:
         """A dummy argument declared an array: what it is passed, with the bounds given here."""
