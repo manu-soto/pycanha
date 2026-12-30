@@ -9,10 +9,13 @@ from pathlib import Path
 
 import pycanha as pc
 
-from . import conduction
+from . import conduction, transient
 from .checks import Case, Outcome, report, run_case
 
-CASES: tuple[Case, ...] = conduction.CASES
+CASES: tuple[Case, ...] = (
+    *conduction.CASES,
+    *transient.CASES,
+)
 #: Rays per surface: about two minutes on a processor, seconds on a graphics card.
 RAYS = 1_000_000
 
