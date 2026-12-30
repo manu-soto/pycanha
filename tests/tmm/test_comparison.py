@@ -19,6 +19,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+NEEDS_ONE_WAY = pytest.mark.skipif(
+    not hasattr(pc.ThermalModel("probe").tmm, "one_way_couplings"),
+    reason="this pycanha-core has no one-way couplings",
+)
+
+
 def build(order: Sequence[int] = (10, 15, 20, 99)) -> pc.ThermalModel:
     """Three diffusive nodes and a boundary, whose places in the model follow ``order``."""
     model = pc.ThermalModel("network")
@@ -118,6 +124,27 @@ def test_the_tolerances() -> None:
     assert pm.compare(before, after, rtol=0.05, atol=1e-9).identical
 
 
+def test_a_tolerance_for_one_entity_leaves_the_others_as_they_are() -> None:
+    before, after = build(), build()
+    after.tmm.radiative_couplings.set_coupling_value(10, 99, 0.51)
+    after.tmm.nodes.set_T(10, 300.0)
+    after.tmm.nodes.set_T(15, 295.05)
+    changes = pm.compare(before, after, rtol={"GR": 0.05}, atol={"T": 0.1})
+    assert changes["T"].nodes == (("10",),)
+    assert set(changes.changes) == {"T"}
+    assert "(relative tolerance 1e-06, 0.05 for GR; absolute tolerance 0, 0.1 for T)" in str(
+        changes
+    )
+    with pytest.raises(KeyError, match="'KR' is not one of the entities"):
+        pm.compare(before, after, rtol={"KR": 0.05})
+
+
+@pytest.mark.parametrize("name", ["qi", "KL", "type"])
+def test_an_entity_that_does_not_exist_is_an_error(name: str) -> None:
+    with pytest.raises(KeyError, match="is not one of the entities"):
+        pm.compare(build(), build())[name]
+
+
 def test_values_that_are_not_finite() -> None:
     before, after = build(), build()
     for model, capacity, load in ((before, math.nan, 5.0), (after, math.nan, math.nan)):
@@ -153,10 +180,7 @@ def test_every_change_in_the_csv(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.skipif(
-    not hasattr(pc.ThermalModel("probe").tmm, "one_way_couplings"),
-    reason="this pycanha-core has no one-way couplings",
-)
+@NEEDS_ONE_WAY
 def test_one_way_couplings_and_the_stefan_boltzmann_constant() -> None:
     before: Any = build().tmm
     after: Any = build((20, 15, 10, 99)).tmm
@@ -171,3 +195,19 @@ def test_one_way_couplings_and_the_stefan_boltzmann_constant() -> None:
     }
     assert changes["STEFAN"].nodes == ((),)
     np.testing.assert_array_equal(changes["STEFAN"].second, [5.7e-8])
+
+
+@NEEDS_ONE_WAY
+def test_one_way_couplings_beside_submodels() -> None:
+    before: Any = submodels.repeated_numbers().tmm
+    after: Any = submodels.repeated_numbers().tmm
+    for tmm in (before, after):
+        tmm.one_way_couplings.add_coupling(9, 1, 0.5)
+    after.one_way_couplings.add_coupling(1, 2, 2.0)
+    after.one_way_couplings.set_coupling_value(9, 1, 0.75)
+    changes = pm.compare(before, after)
+    assert list(changes.changes) == ["GF"]
+    assert dict(zip(changes["GF"].nodes, changes["GF"].difference.tolist(), strict=True)) == {
+        ("9", "1"): 0.25,
+        ("1", "2"): 2.0,
+    }

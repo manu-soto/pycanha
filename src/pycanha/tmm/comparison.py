@@ -12,6 +12,7 @@ the name of the submodel::
 from __future__ import annotations
 
 import csv
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,12 +23,19 @@ import pycanha_core as pcc
 from . import keys as node_keys
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from numpy.typing import ArrayLike, NDArray
 
 __all__ = ["Changes", "ModelComparison", "compare"]
 
 #: How many nodes the printed summary names.
 _MOST_NAMED = 10
+_COUPLINGS = ("GL", "GR", "GF")
+_STEFAN = "STEFAN"
+_ENTITIES = (*pcc.tmm.NodeAttribute.__members__, *_COUPLINGS, _STEFAN)
+#: Two values are the same when they differ by less than this times the larger.
+_RTOL = 1e-6
 
 
 @dataclass(frozen=True)
@@ -59,7 +67,8 @@ class ModelComparison:
     ``comparison["C"]`` has the :class:`Changes` of an entity: a node attribute
     (``"T"``, ``"C"``, ``"QI"``...), the couplings ``"GL"``, ``"GR"`` and ``"GF"``
     (one-way, from the first node to the second), or ``"STEFAN"``, the
-    Stefan-Boltzmann constant, which is of no node. It is empty where nothing changes.
+    Stefan-Boltzmann constant, which is of no node. It is empty where nothing changes,
+    and a name that is none of these is an error.
     """
 
     #: Nodes that only one of the models has.
@@ -71,11 +80,12 @@ class ModelComparison:
     changes: dict[str, Changes]
     #: How many nodes both models have.
     common: int
-    rtol: float
-    atol: float
+    #: The relative and the absolute tolerance of each entity.
+    rtol: dict[str, float]
+    atol: dict[str, float]
 
     def __getitem__(self, entity: str) -> Changes:
-        return self.changes.get(entity, Changes())
+        return self.changes.get(_known(entity), Changes())
 
     @property
     def identical(self) -> bool:
@@ -101,9 +111,9 @@ class ModelComparison:
                     writer.writerow((entity, *pair, *(f"{number:.10g}" for number in numbers)))
 
     def __str__(self) -> str:
-        tolerance = f"relative tolerance {self.rtol:g}"
-        if self.atol:
-            tolerance += f", absolute tolerance {self.atol:g}"
+        tolerance = f"relative tolerance {_tolerance_text(self.rtol)}"
+        if any(self.atol.values()):
+            tolerance += f"; absolute tolerance {_tolerance_text(self.atol)}"
         if self.identical:
             return f"No changes in {self.common} nodes and their couplings ({tolerance})"
         lines = [f"Changes from the first model to the second ({tolerance})"]
@@ -117,7 +127,13 @@ class ModelComparison:
         return "\n".join(lines)
 
 
-def compare(first: Any, second: Any, *, rtol: float = 1e-6, atol: float = 0.0) -> ModelComparison:
+def compare(
+    first: Any,
+    second: Any,
+    *,
+    rtol: float | Mapping[str, float] = _RTOL,
+    atol: float | Mapping[str, float] = 0.0,
+) -> ModelComparison:
     """Compare the networks of two models as they are now.
 
     Compares which nodes each model has, their type and every value they hold (the
@@ -133,15 +149,24 @@ def compare(first: Any, second: Any, *, rtol: float = 1e-6, atol: float = 0.0) -
         The models: a :class:`~pycanha.ThermalModel` or its TMM.
     rtol, atol
         Two values are the same when they differ by no more than ``rtol`` times the
-        larger of the two, or by no more than ``atol``. Radiative couplings of two
-        ray tracings need an ``rtol`` as large as their statistical error.
+        larger of the two, or by no more than ``atol`` in the unit of the entity. A
+        number is for every entity; a mapping is for those it names, and the others
+        keep the default. ``rtol={"GR": 0.05}, atol={"T": 0.1}`` is for two models
+        with another ray tracing each: 5 % on the radiative couplings, whose
+        statistical error is of that size, and 0.1 K on the temperatures.
 
     Returns
     -------
     ModelComparison
         The nodes, values and couplings that change. A coupling of value zero is the
         same as none.
+
+    Raises
+    ------
+    KeyError
+        If a tolerance is for an entity that is not compared.
     """
+    relative, absolute = _tolerances(rtol, _RTOL), _tolerances(atol, 0.0)
     models = [_Network.read(first), _Network.read(second)]
     names = {name: None for model in models for name in model.names}
     index = {name: position for position, name in enumerate(names)}
@@ -149,25 +174,26 @@ def compare(first: Any, second: Any, *, rtol: float = 1e-6, atol: float = 0.0) -
     labels = list(names)
     common, in_first, in_second = np.intersect1d(*places, assume_unique=True, return_indices=True)
 
-    def changes(nodes: NDArray[np.int64], a: ArrayLike, b: ArrayLike) -> Changes:
+    def changes(entity: str, nodes: NDArray[np.int64], a: ArrayLike, b: ArrayLike) -> Changes:
         """The rows of ``nodes`` (places in ``labels``) where ``a`` and ``b`` differ."""
         one, other = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
-        rows = np.flatnonzero(_differ(one, other, rtol, atol))
+        rows = np.flatnonzero(_differ(one, other, relative[entity], absolute[entity]))
         named = tuple(tuple(labels[place] for place in row) for row in nodes[rows].tolist())
         return Changes(named, one[rows], other[rows])
 
     found = {}
     for name, attribute in pcc.tmm.NodeAttribute.__members__.items():
         a, b = (np.asarray(m.tmm.nodes.get_values(attribute)) for m in models)
-        found[name] = changes(common[:, None], a[in_first], b[in_second])
-    for name in ("GL", "GR", "GF"):
+        found[name] = changes(name, common[:, None], a[in_first], b[in_second])
+    for name in _COUPLINGS:
         pairs, a, b = _aligned(
             *(model.couplings(name, place) for model, place in zip(models, places, strict=True)),
             count=len(labels),
         )
-        found[name] = changes(pairs, a, b)
+        found[name] = changes(name, pairs, a, b)
     constants = [getattr(model.tmm, "stefan_boltzmann", np.nan) for model in models]
-    found["STEFAN"] = changes(np.empty((1, 0), dtype=np.int64), constants[:1], constants[1:])
+    nowhere = np.empty((1, 0), dtype=np.int64)
+    found[_STEFAN] = changes(_STEFAN, nowhere, constants[:1], constants[1:])
 
     types = [np.array(model.types, dtype=np.str_) for model in models]
     a, b = types[0][in_first], types[1][in_second]
@@ -177,8 +203,8 @@ def compare(first: Any, second: Any, *, rtol: float = 1e-6, atol: float = 0.0) -
         types={labels[common[i]]: (str(a[i]), str(b[i])) for i in np.flatnonzero(a != b)},
         changes={name: one for name, one in found.items() if len(one)},
         common=len(common),
-        rtol=rtol,
-        atol=atol,
+        rtol=relative,
+        atol=absolute,
     )
 
 
@@ -207,9 +233,7 @@ class _Network:
     ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
         """The place of the two nodes of every coupling of a kind, and its value."""
         if kind == "GF":
-            # Not every pycanha-core has them.
-            one_way = getattr(self.tmm, "one_way_couplings", None)
-            ends = ([], [], []) if one_way is None else one_way.to_arrays()
+            ends = node_keys.one_way_couplings(self.tmm)
         else:
             tmm = self.tmm
             store = tmm.conductive_couplings if kind == "GL" else tmm.radiative_couplings
@@ -239,6 +263,27 @@ def _aligned(
     return np.column_stack(np.divmod(pairs, max(count, 1))), a, b
 
 
+def _known(entity: str) -> str:
+    if entity not in _ENTITIES:
+        msg = f"{entity!r} is not one of the entities compared: {', '.join(_ENTITIES)}"
+        raise KeyError(msg)
+    return entity
+
+
+def _tolerances(given: float | Mapping[str, float], default: float) -> dict[str, float]:
+    """The tolerance of each entity."""
+    if isinstance(given, (int, float)):
+        return dict.fromkeys(_ENTITIES, float(given))
+    return dict.fromkeys(_ENTITIES, default) | {_known(one): float(v) for one, v in given.items()}
+
+
+def _tolerance_text(tolerances: dict[str, float]) -> str:
+    """The tolerance of most entities, and those with another."""
+    most = Counter(tolerances.values()).most_common(1)[0][0]
+    others = [f"{value:g} for {name}" for name, value in tolerances.items() if value != most]
+    return ", ".join([f"{most:g}", *others])
+
+
 def _differ(
     a: NDArray[np.float64], b: NDArray[np.float64], rtol: float, atol: float
 ) -> NDArray[np.bool_]:
@@ -264,7 +309,7 @@ def _summary(entity: str, changes: Changes) -> str:
     if not changes.nodes[most]:
         return largest
     counts = f"{len(changes)} changed"
-    if entity in ("GL", "GR", "GF"):
+    if entity in _COUPLINGS:
         removed, added = (int(np.sum(one == 0.0)) for one in (changes.second, changes.first))
         both = len(changes) - removed - added
         counts = f"{removed} only in the first, {added} only in the second, {both} changed"

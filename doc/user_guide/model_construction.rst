@@ -214,9 +214,15 @@ two versions of the same one:
 
 ``changes["GL"]`` has the pairs of nodes, the values in both models and their
 difference, and so do the other entities. The nodes are matched by their number
-and the name of their submodel, not by their order in the model. ``rtol`` and
-``atol`` set what counts as a change: the radiative couplings of two ray tracings,
-for instance, always differ by their statistical error.
+and the name of their submodel, not by their order in the model.
+
+``rtol`` and ``atol`` set what counts as a change, for every entity or for some.
+The radiative couplings of two ray tracings, for instance, always differ by their
+statistical error, and the temperatures solved with them, by a little:
+
+.. code-block:: python
+
+   changes = pc.tmm.compare(before, after, rtol={"GR": 0.05}, atol={"T": 0.1})
 
 It compares the network: nodes, types, values and couplings, as the last
 evaluation of the formulas left them. Not the geometry, the parameters, the
