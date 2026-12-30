@@ -24,12 +24,21 @@ Linux
 
 .. code-block:: bash
 
-   sudo apt install mesa-vulkan-drivers      # Ubuntu 24.04 or later, Debian 13
+   sudo apt install mesa-vulkan-drivers                  # Debian, Ubuntu
+   sudo dnf install mesa-vulkan-drivers vulkan-loader    # RHEL and the like
 
-The ray tracing pycanha asks for is in the Mesa of Ubuntu 24.04. Older
-distributions carry an older Mesa, which starts but is not reported as
-available. On those, and on a cluster where nothing can be installed, run
-pycanha inside a container of a recent distribution.
+The Mesa of the distribution has to be recent enough to trace rays:
+
+=====================================  ===========================
+Traces                                 Does not
+=====================================  ===========================
+Ubuntu 24.04 and 26.04                 Ubuntu 22.04 (Mesa 23.2)
+Debian 13                              Debian 12 (Mesa 22.3)
+RHEL, Rocky and AlmaLinux 9 and 10     RHEL and the like 8 (23.1)
+=====================================  ===========================
+
+On one that does not, and on a cluster where nothing can be installed, run
+pycanha inside a container of one that does.
 
 If the machine also has a GPU without ray tracing, name the driver to use:
 
