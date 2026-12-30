@@ -247,6 +247,15 @@ def test_dampt_does_not_change_the_temperatures() -> None:
     assert "OPS_DAMPT" in codes
 
 
+def test_a_second_slcrnc_goes_on_from_the_end_of_the_first() -> None:
+    steps = ("TIMEO = 0.0D0", "DTIMEI = 100.0D0", "OUTINT = 100.0D0", "RELXCA = 1.0D-9")
+    in_two = ("TIMEND = 300.0D0", "CALL SLCRNC", "TIMEND = 600.0D0", "CALL SLCRNC")
+    _, one = _run({}, *steps, "TIMEND = 600.0D0", "CALL SLCRNC")
+    _, two = _run({}, *steps, *in_two)
+    ends = [[r[3:5] for r in records if r[0] == "V2"] for records in (one, two)]
+    assert ends[1] == ends[0] == [(100.0 * k, 100.0 * (k + 1)) for k in range(6)]
+
+
 def test_a_dampt_outside_its_range_is_refused() -> None:
     with pytest.raises(OpsUnsupportedError) as caught:
         _damped_run("DAMPT = 3.0D0", strict=True)
