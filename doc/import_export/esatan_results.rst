@@ -135,9 +135,22 @@ data, so the formula follows the temperatures. ``CNDFN3(Tn1, Tn2, A)``, the
 mean of ``A`` between the two temperatures, becomes a call ``A(from, to)`` of the
 table's mean, and the shorthands ``NODFNC(1, A, N)`` of a node entity and
 ``CNDFNC(1, A, N)`` / ``CNDFNC(3, A)`` of a GL the calls they stand for. Another
-order or type, and the other intrinsic functions, leave the entity without its
-formula, with an error. These
-functions take the values of their variables in double precision: an
+order or type leaves the entity without its formula, with an error.
+
+The functions of Fortran 77, in capitals as ESATAN-TMS takes them, become those
+of the core's formulas: ``SQRT``, ``EXP``, ``LOG``, ``LOG10``, the trigonometric
+and hyperbolic ones, ``ABS``, ``MAX``, ``MIN``, ``MOD`` and ``DIM``, with their
+older names such as ``DSQRT`` and ``AMAX1``. ``TIMEM`` is the time of the model
+when the solution evaluates the formula. A function of integers gives an
+integer, so ``MAX(N, 2) / 2`` is 3 when ``N`` is 7. ``MOD(x, p)`` is computed as
+``x - p * truncate(x / p)``: where ``x`` is a whole number of periods but for the
+rounding, a formula may give 0 and compiled Fortran almost ``p``. A constant or
+an array called as one of the functions is an error, as in ESATAN-TMS. ``INT``, ``NINT`` and ``SIGN``
+of a value that is not a constant integer, and the times of the step ``TIMEN``,
+``TIMEO`` and ``DTIMEU``, leave the entity without its formula, with an error.
+
+The interpolation functions take the values of their variables in double
+precision: an
 expression that passes a REAL literal without a D exponent (``20.0``), an
 INTEGER literal or constant, or an expression of only these, is refused the same
 way (``DECK_UNSUPPORTED_ARGUMENT``), since the compiled program reads that value

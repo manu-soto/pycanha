@@ -37,6 +37,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from . import functions
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
@@ -121,8 +123,9 @@ def evaluate(
     ``names`` gives the value of an identifier, ``calls`` the value of
     ``NAME(arg, ...)`` (an array element, a conductor ``GL(1, 2)``); each
     raises :class:`FortranError` for what it does not know, and a missing one
-    knows nothing.  ``single_precision`` types the real literals without a
-    ``D`` exponent as REAL*4, as in an operations block.
+    knows nothing.  With ``calls``, the functions of Fortran 77 are known too
+    (see :mod:`pycanha.io.esatan.functions`).  ``single_precision`` types the
+    real literals without a ``D`` exponent as REAL*4, as in an operations block.
     """
     tree, literals = _parse(expr, single_precision=single_precision)
 
@@ -144,7 +147,10 @@ def evaluate(
             if calls is None:
                 msg = f"{expr!r}: {node.func.id}(...) is not known"
                 raise FortranError(msg)
-            return calls(node.func.id, tuple(value_of(arg) for arg in node.args))
+            args = tuple(value_of(arg) for arg in node.args)
+            if node.func.id in functions.NAMES:
+                return _function(node.func.id, args)
+            return calls(node.func.id, args)
         msg = f"{expr!r}: {ast.unparse(node)!r} is not arithmetic"
         raise FortranError(msg)
 
@@ -161,7 +167,8 @@ def fold_integers(
 
     A part is integer when it is made of integer literals and of the names
     ``integer`` gives a value for (INTEGER constants); ``integer_call`` does
-    the same for ``NAME(i, ...)`` (INTEGER array elements).  Folding the
+    the same for ``NAME(i, ...)`` (INTEGER array elements), and the functions
+    of integers such as ``MOD(N, 4)`` are known.  Folding the
     integer parts with Fortran's arithmetic leaves an expression whose
     remaining operations mix in a real, so an evaluator in doubles computes
     it as compiled Fortran does: ``K + 1 / 2`` becomes ``K + 0``.  It is meant
@@ -195,11 +202,7 @@ def fold_integers(
                 value = None if _is_literal(node) else integer_value(node)
                 if value is not None and not same_in_doubles(node):
                     folded_any = True
-                    folded_names.update(
-                        n.id
-                        for n in ast.walk(node)
-                        if isinstance(n, ast.Name) and not _is_placeholder(n)
-                    )
+                    folded_names.update(_names_read(node))
                     return ast.Constant(value)
             return super().generic_visit(node)
 
@@ -258,13 +261,60 @@ def _integer_parts(
             left, right = integer_value(node.left), integer_value(node.right)
             if left is not None and right is not None:
                 value = _integer(type(node.op), left, right)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and integer_call:
-            indices = [integer_value(arg) for arg in node.args]
-            if all(index is not None for index in indices):
-                value = integer_call(node.func.id, tuple(i for i in indices if i is not None))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            args = [integer_value(arg) for arg in node.args]
+            known = tuple(arg for arg in args if arg is not None)
+            if len(known) < len(args):
+                return None
+            if node.func.id in functions.NAMES:
+                value = _integer_function(node.func.id, known)
+            elif integer_call is not None:
+                value = integer_call(node.func.id, known)
         return value
 
     return integer_value
+
+
+def _integer_function(name: str, args: tuple[int, ...]) -> int | None:
+    """The value of a function of integers that gives an integer, or None."""
+    try:
+        value = functions.value(name, args)
+    except ValueError:
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _function(name: str, args: tuple[Value, ...]) -> Value:
+    """The value of a function of Fortran 77 (see :mod:`pycanha.io.esatan.functions`)."""
+    given = [np.float32(arg.value) if arg.kind == "R4" else arg.value for arg in args]
+    try:
+        value = functions.value(name, given)
+    except ValueError as exc:
+        raise FortranError(str(exc)) from exc
+    if isinstance(value, int):
+        return Value("I", value)
+    kind = "R4" if isinstance(value, np.float32) else "R8"
+    number = float(value)  # type: ignore[arg-type]
+    if not np.isfinite(number):
+        msg = f"{name} has no value for {', '.join(str(arg.value) for arg in args)}"
+        raise FortranError(msg)
+    return Value(kind, number)
+
+
+def _names_read(tree: ast.AST) -> set[str]:
+    """The names of ``tree`` that are no function of Fortran 77 called there."""
+    called = {
+        id(node.func)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in functions.NAMES
+    }
+    return {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and not _is_placeholder(node) and id(node) not in called
+    }
 
 
 def _is_placeholder(node: ast.Name) -> bool:

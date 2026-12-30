@@ -96,10 +96,10 @@ def rewrite_calls(expr: str, rewrite: Callable[[Call], str]) -> str:
     position = 0
     while (match := _CALL_RE.search(expr, position)) is not None:
         opening = match.end() - 1
-        closing = _closing(expr, opening)
+        end = closing(expr, opening)
         arguments = tuple(
             rewrite_calls(argument.strip(), rewrite)
-            for argument in _arguments(expr[opening + 1 : closing])
+            for argument in _arguments(expr[opening + 1 : end])
         )
         function = match.group(1).upper()
         if len(arguments) not in FUNCTIONS[function]:
@@ -108,12 +108,12 @@ def rewrite_calls(expr: str, rewrite: Callable[[Call], str]) -> str:
             raise InterpolationError(msg)
         parts.append(expr[position : match.start()])
         parts.append(rewrite(Call(function, arguments)))
-        position = closing + 1
+        position = end + 1
     parts.append(expr[position:])
     return "".join(parts)
 
 
-def _closing(expr: str, opening: int) -> int:
+def closing(expr: str, opening: int) -> int:
     """Index of the parenthesis that closes the one at ``opening``."""
     depth = 0
     for index in range(opening, len(expr)):

@@ -338,6 +338,7 @@ class OpsRun:
         self._set("SOLVER", "SSTH")
         self._set("MODULE", "SOLVFM")
         self._set("LOOPCT", 0)
+        self._time_now()
         self._heaters.unmeasured = self.formulas.start(steady=True)
         self._heaters_now(steady=True, start=True)
         self._block("$VARIABLES1")
@@ -378,6 +379,11 @@ class OpsRun:
         self._outputs()
         self._set("SOLVER", " ")
 
+    def _time_now(self) -> None:
+        """Give the model ``TIMEM``, for what is evaluated outside the solver."""
+        tmm = self.view.tmm
+        tmm.time = float(self.view.control.get("TIMEM", tmm.time))
+
     def _heaters_now(self, *, steady: bool, start: bool) -> None:
         """Evaluate the model's native heaters before a ``$VARIABLES1`` run outside the solver.
 
@@ -391,8 +397,7 @@ class OpsRun:
         read_arrays_again(self.view, solving=True)
         if not len(self._heaters):
             return
-        tmm = self.view.tmm
-        tmm.time = float(self.view.control.get("TIMEM", tmm.time))
+        self._time_now()
         if start:
             self._heaters.begin(steady=steady)
         self._heaters.update()
@@ -459,6 +464,7 @@ class OpsRun:
         self._set("TIMEO", start)
         self._set("TIMEN", first_end)
         self._set("TIMEM", start)
+        self._time_now()
         self._heaters.unmeasured = self.formulas.start()
         self._heaters_now(steady=False, start=True)
         self._block("$VARIABLES1")

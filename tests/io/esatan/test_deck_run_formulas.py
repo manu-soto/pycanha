@@ -975,3 +975,16 @@ def test_the_elements_of_an_array_of_the_model_passed_whole_are_refused(tmp_path
     lines = tuple(line.format("INTRP1(0.0D0, A, 1)") for line in routine)
     result = _run(tmp_path, subroutines=lines, **given)
     assert _deg_c(result)[-1, 0] == pytest.approx(12.0)
+
+
+def test_a_load_that_reads_the_time_has_its_value_at_the_start(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        hot="T = 20.0, C = 100.0, QI = 0.1 * TIMEM",
+        execution=("TIMEO = 60.0D0", *TRANSIENT),
+    )
+    solution = result.solutions["transient"]
+    np.testing.assert_allclose(solution.QI.times, [60.0, 120.0, 180.0])
+    np.testing.assert_allclose(solution.QI.values[:, 0], [6.0, 12.0, 18.0], rtol=1e-6)
+    expected = _ends(20.0, [(6.0, 12.0), (12.0, 18.0)])
+    np.testing.assert_allclose(_deg_c(result, "transient")[:, 0], expected, rtol=1e-6)

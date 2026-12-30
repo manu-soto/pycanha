@@ -434,7 +434,15 @@ _ROWS: tuple[Row, ...] = (
         "(argument_mismatch='convert' converts it, with a warning)",
     ),
     Row(
-        "interpolation of another order, other intrinsic functions",
+        "Fortran's functions of real numbers (SQRT, EXP, LOG, SIN, MAX, MIN, ABS, MOD...), TIMEM",
+        "$NODES, $CONDUCTORS",
+        "supported",
+        "",
+        "in the formula of the core, TIMEM as the model's time; in $CONSTANTS and in the "
+        "temperature of a D node a function is computed when the file is read",
+    ),
+    Row(
+        "interpolation of another order, INT, NINT and SIGN of a real, TIMEN, TIMEO, DTIMEU",
         "$NODES, $CONDUCTORS",
         "dropped",
         "DECK_FORMULA_NOT_BUILT",
@@ -662,6 +670,7 @@ OTHER_CODES: dict[str, str] = {
     "DECK_LOCAL_TYPE_MISMATCH": "a local constant given a value of another type",
     "DECK_LOOKUP_TABLE": "an array that could not be registered as a lookup table",
     "DECK_MODEL_OPTION": "a $MODEL option the reader does not apply",
+    "DECK_RESERVED_NAME": "a constant, a local one or an array called as a function of Fortran 77",
     "DECK_SUBMODEL_NODES_PLACED": "the nodes of the submodels placed in pycanha-core submodels",
     "DECK_SUBMODEL_NODE": "a reference to a node that the submodel it names does not have",
     "DECK_SUBMODEL_UNKNOWN": "a concatenated name that names no submodel, or more than one",
