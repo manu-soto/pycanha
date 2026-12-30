@@ -94,6 +94,43 @@ def test_a_function_and_arguments_by_reference() -> None:
     assert caught.value.construct == "REAL argument for a DOUBLE PRECISION parameter"
 
 
+@pytest.mark.parametrize(
+    ("head", "declared", "value"),
+    [
+        ("CHARACTER*4 FUNCTION NVAL(P)", "DOUBLE PRECISION P", "ABCD"),
+        ("FUNCTION NVAL(P)", "CHARACTER*4 NVAL", "ABCD"),
+        ("FUNCTION NVAL(P)", "CHARACTER NVAL*4", "ABCD"),
+        ("CHARACTER FUNCTION NVAL(P)", "DOUBLE PRECISION P", "A"),
+    ],
+)
+def test_a_string_function_returns_its_length(head: str, declared: str, value: str) -> None:
+    tm, interpreter = _model({})
+    body = ("NVAL = 'ABCDEFG'", "RETURN", "END")
+    define(interpreter, parse_subroutines(fixed_form(head, declared, *body)))
+    interpreter.run(parse_block(fixed_form(f"IF (NVAL(1.0D0) .EQ. '{value}') QI1 = 7.0D0")))
+    assert tm.tmm.nodes.get_qi(1) == 7.0
+
+
+@pytest.mark.parametrize(
+    ("head", "declared", "value"),
+    [
+        ("DOUBLE PRECISION FUNCTION NVAL(P)", "P", 2.6),
+        ("FUNCTION NVAL(P)", "NVAL, P", 2.6),
+        # N to be an INTEGER, as nothing says otherwise.
+        ("FUNCTION NVAL(P)", "P", 2.0),
+    ],
+    ids=["in its head", "in its body", "nowhere"],
+)
+def test_the_type_of_a_function_may_be_declared_in_its_body(
+    head: str, declared: str, value: float
+) -> None:
+    tm, interpreter = _model({})
+    routine = fixed_form(head, f"DOUBLE PRECISION {declared}", "NVAL = 2.0D0 * P", "RETURN", "END")
+    define(interpreter, parse_subroutines(routine))
+    interpreter.run(parse_block(fixed_form("QI1 = NVAL(1.3D0)")))
+    assert tm.tmm.nodes.get_qi(1) == value
+
+
 def test_a_fortran_routine_is_refused_by_name() -> None:
     _, interpreter = _model({})
     define(interpreter, parse_subroutines(fixed_form("SUBROUTINE UFIX LANG = FORTRAN", "END")))

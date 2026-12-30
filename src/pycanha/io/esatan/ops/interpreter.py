@@ -651,7 +651,8 @@ class Interpreter:
                 if item.dims:
                     self._dummy_array(item, frame, stmt.line)
                 elif key == frame.result and stmt.type:
-                    frame.names[key] = Variable(key, _TYPES[stmt.type], item.length)
+                    length = item.length or stmt.length
+                    frame.names[key] = Variable(key, _TYPES[stmt.type], length)
                 continue
             earlier = frame.names.get(key)
             if stmt.type is None and isinstance(earlier, Variable) and key in frame.typed:
