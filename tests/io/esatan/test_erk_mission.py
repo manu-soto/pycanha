@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from pycanha import orbit as orb
-from pycanha.io.esatan.cases import read_esatan_erk
+from pycanha.io.esatan.cases import read_erg_session, read_esatan_erk
 from pycanha.io.esatan.cases.mission import (
     PARITY_LIGHT_DISTANCE,
     PARITY_STEFAN_BOLTZMANN,
@@ -355,6 +355,60 @@ def test_a_name_outside_the_list_drops_only_that_argument(tmp_path: Path) -> Non
     assert spec is not None
     assert spec.value("alt_p") == 6.5e5
     assert spec.value("planet_name") is None
+
+
+def _with_geometry_property(tmp_path: Path, definition: str) -> CaseFileRead:
+    geometry = tmp_path / "model.erg"
+    geometry.write_text(
+        "BEGIN_MODEL M\nPROPERTY roll;\nREAL t[2, 2] = {0.0, 0.0, 1000.0, 90.0};\n"
+        f"roll = DEFINE_PROPERTY({definition}, data = t);\nEND_MODEL\n",
+        encoding="utf-8",
+    )
+    session, _ = read_erg_session(geometry, on_diagnostic=lambda _: None)
+    path = tmp_path / "mission.erk"
+    path.write_text(
+        "BEGIN_MODEL M\nRADIATIVE_CASE A;\n"
+        "DEFINE_MISSION(radiative_case = A, init_omega = roll);\nEND_MODEL\n",
+        encoding="utf-8",
+    )
+    return read_esatan_erk(path, session=session, on_diagnostic=lambda _: None)
+
+
+@pytest.mark.parametrize(
+    ("definition", "time", "expected"),
+    [
+        ('dependence = "TIME"', 500.0, 45.0),
+        ('dependence = "TIME"', 1500.0, 90.0),
+        ('dependence = "TIME", interpolation = "step-wise"', 500.0, 0.0),
+        ('dependence = "TIME_CYCLIC", period = 1000.0', 1500.0, 45.0),
+    ],
+)
+def test_an_angle_follows_a_property_of_the_geometry(
+    tmp_path: Path, definition: str, time: float, expected: float
+) -> None:
+    result = _with_geometry_property(tmp_path, definition)
+    assert not result.diagnostics.items
+    spec = result.session.radiative_case("A").mission
+    assert spec is not None
+    mission, _ = spec.to_mission()
+    assert isinstance(mission.attitude, orb.LocalFrame)
+    euler = mission.attitude.euler
+    assert euler is not None
+    assert euler.angles([time])["omega"][0] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("definition", "code"),
+    [
+        ('dependence = "ANGLE"', "ERK_PROPERTY_DEPENDENCE"),
+        ('dependence = "TEMPERATURE"', "ERK_PROPERTY_UNDEFINED"),
+        ('dependence = "TIME_CYCLIC"', "ERK_PROPERTY_PERIOD"),
+    ],
+)
+def test_a_property_of_the_geometry_that_gives_no_angle_is_named(
+    tmp_path: Path, definition: str, code: str
+) -> None:
+    assert _with_geometry_property(tmp_path, definition).diagnostics.codes() == {code}
 
 
 @pytest.mark.parametrize(("dependence", "expected"), [("TIME", 10.0), ("TIME_CYCLIC", 0.0)])
