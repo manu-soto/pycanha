@@ -38,7 +38,7 @@ from pycanha.io.esatan.units import UNITS, convert_designators, has_designators,
 from pycanha.tmm import keys as node_keys
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
     from pycanha.io.diagnostics import Diagnostic
     from pycanha.io.esatan.submodels import Flattened
@@ -94,6 +94,28 @@ def _tmd_node_columns(analysis_group: Any) -> dict[str, int]:
         for column, name in enumerate(names)
         if name.strip() in _TMD_COLUMN_ATTRIBUTES
     }
+
+
+def _tmd_submodels(analysis_group: Any) -> tuple[list[str], np.ndarray]:
+    """The submodels of a file's nodes: their names, and the one of each node by its place there.
+
+    The main model is the first, ``"root"``. A submodel has the name the reader of ``.d`` files
+    gives it: the names down to it in lower case, joined by ``__``. Numbers that are all
+    different name the nodes on their own, and every node is then of the main model.
+    """
+    table = np.asarray(analysis_group["thermalNodes"])
+    names = ["root"]
+    if np.unique(table[:, 0]).size == len(table) or "models" not in analysis_group:
+        return names, np.zeros(len(table), dtype=np.int64)
+    for model in np.asarray(analysis_group["models"])[1:]:
+        above = int(model["parentId"]) - 1
+        name = bytes(model["modelName"]).decode().strip().lower()
+        name = f"{names[above]}__{name}" if above > 0 else name
+        if name == names[0]:
+            msg = "a submodel of the file has the name of the model itself, ROOT"
+            raise ValueError(msg)
+        names.append(name)
+    return names, table[:, 1].astype(np.int64) - 1
 
 
 _BLOCK_KEYWORDS: Final[tuple[str, ...]] = (
@@ -876,26 +898,35 @@ class ESATANReader:
             if "StefanBoltzmann" in analysis_group.attrs:
                 self._tmm.stefan_boltzmann = float(analysis_group.attrs["StefanBoltzmann"])
 
+            names, places = _tmd_submodels(analysis_group)
+            ids = [0]
+            for name in names[1:]:
+                known = self._tmm.submodel_id(name)
+                ids.append(self._tmm.add_submodel(name) if known is None else known)
+            node_submodels = np.array(ids, dtype=np.uint16)[places]
+
             # Temperatures are stored relative to the file's TAbs.
             t_abs = float(analysis_group.attrs.get("TAbs", control.TABS))
             self._add_tmd_nodes(
                 active_node_numbers,
+                node_submodels[active_node_mask],
                 active_node_types,
                 active_node_real_data,
                 _tmd_node_columns(analysis_group),
                 t_abs,
             )
             parallel = self._add_tmd_couplings(
-                analysis_group, data_group, active_node_mask, "GL", self._tmm.conductive_couplings
+                analysis_group, data_group, active_node_mask, node_submodels, "GL"
             )
             parallel |= self._add_tmd_couplings(
-                analysis_group, data_group, active_node_mask, "GR", self._tmm.radiative_couplings
+                analysis_group, data_group, active_node_mask, node_submodels, "GR"
             )
             _log_parallel_conductors("TMD", parallel)
 
     def _add_tmd_nodes(
         self,
         node_numbers: np.ndarray,
+        node_submodels: np.ndarray,
         node_types: np.ndarray,
         node_real_data: np.ndarray,
         columns: dict[str, int],
@@ -919,6 +950,7 @@ class ESATANReader:
             self._tmm.add_nodes(
                 np.ascontiguousarray(numbers[mask]),
                 node_type,
+                submodel=np.ascontiguousarray(node_submodels[mask]),
                 **{name: np.ascontiguousarray(column[mask]) for name, column in values.items()},
             )
 
@@ -927,17 +959,17 @@ class ESATANReader:
         analysis_group: Any,
         data_group: Any,
         active_node_mask: np.ndarray,
+        node_submodels: np.ndarray,
         kind: str,
-        couplings: Any,
-    ) -> dict[tuple[str, int, int], int]:
-        """Add the ``kind`` ("GL" / "GR") conductors of the file to ``couplings``.
+    ) -> dict[tuple[str, int | str, int | str], int]:
+        """Add the ``kind`` ("GL" / "GR") conductors of the file to the model.
 
         Returns the pairs that had parallel conductors, with their count.
         """
         # A model without conductors of this kind has no such datasets.
         if f"conductors{kind}" not in analysis_group or f"conductorData{kind}" not in data_group:
             return {}
-        node_numbers = np.asarray(analysis_group["thermalNodes"])[:, 0]
+        node_numbers = np.asarray(analysis_group["thermalNodes"])[:, 0].astype(np.int64)
         pair_indices = np.asarray(analysis_group[f"conductors{kind}"])[:, :2] - 1
         # First dump only (see _read_tmd_python).
         values = np.asarray(data_group[f"conductorData{kind}"][0, :, 0])
@@ -948,13 +980,26 @@ class ESATANReader:
         pairs = pair_indices[valid_pair_mask]
         # Several conductors between the same two nodes are parallel paths (one
         # row each, with a sequence number in the third column): they are added.
+        tmm = self._tmm
+        couplings = tmm.conductive_couplings if kind == "GL" else tmm.radiative_couplings
         couplings.add_couplings(
-            np.ascontiguousarray(node_numbers[pairs[:, 0]], dtype=np.int64),
-            np.ascontiguousarray(node_numbers[pairs[:, 1]], dtype=np.int64),
+            node_numbers[pairs[:, 0]],
+            node_numbers[pairs[:, 1]],
             np.ascontiguousarray(values[valid_pair_mask], dtype=np.float64),
             pcc.tmm.CouplingMerge.SUM,
+            submodel_1=node_submodels[pairs[:, 0]],
+            submodel_2=node_submodels[pairs[:, 1]],
         )
-        return _parallel_counts(kind, node_numbers[pairs])
+        # The place of a node in the file tells two nodes of one number apart.
+        counts = _parallel_counts(kind, pairs)
+        labels = {
+            int(row): f"{tmm.submodel_name(int(node_submodels[row]))}:{node_numbers[row]}"
+            if node_submodels[row]
+            else int(node_numbers[row])
+            for _, one, other in counts
+            for row in (one, other)
+        }
+        return {(kind, labels[one], labels[two]): n for (_, one, two), n in counts.items()}
 
     # ------------------------------------------------------------- .d driver
 
@@ -4297,7 +4342,7 @@ def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int],
     }
 
 
-def _parallel_summary(source: str, counts: dict[tuple[str, int, int], int]) -> str:
+def _parallel_summary(source: str, counts: Mapping[tuple[str, int | str, int | str], int]) -> str:
     """One line on the parallel conductors added into one coupling ('' when none)."""
     if not counts:
         return ""
@@ -4307,7 +4352,9 @@ def _parallel_summary(source: str, counts: dict[tuple[str, int, int], int]) -> s
     return f"{source}: {pairs} parallel conductors, added into one coupling each: {shown}{more}"
 
 
-def _log_parallel_conductors(source: str, counts: dict[tuple[str, int, int], int]) -> None:
+def _log_parallel_conductors(
+    source: str, counts: Mapping[tuple[str, int | str, int | str], int]
+) -> None:
     """One INFO record for the parallel conductors added into one coupling."""
     summary = _parallel_summary(source, counts)
     if summary:

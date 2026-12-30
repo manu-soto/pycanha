@@ -69,7 +69,9 @@ dependent results into a named data model inside
    times = data.T.times                 # time samples [s]
    temperatures = data.T.values         # (n_steps, n_nodes)
 
-The returned list gives the node number of every column, in column order. The
+The returned list gives the node number of every column, in column order. When
+submodels of the file use a number twice, the numbers repeat there, and
+``data.node_submodels`` and ``data.submodel_names`` tell the nodes apart. The
 ESATAN-TMS user-defined time dependent constants come with the results, in
 their three types:
 

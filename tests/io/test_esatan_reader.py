@@ -93,8 +93,14 @@ def _write_tmd(
     gr: list[tuple[int, int, int, float]] | None,
     t_abs: float = 273.15,
     all_columns: tuple[str, ...] = _ALL_COLUMNS,
+    models: tuple[tuple[str, int], ...] = (("MAIN", 0),),
+    node_models: list[int] | None = None,
 ) -> None:
-    """Write a TMD; conductor rows are (node index 1, node index 2, sequence, value)."""
+    """Write a TMD; conductor rows are (node index 1, node index 2, sequence, value).
+
+    ``models`` are the main model and its submodels, each with the place of its parent from 1,
+    and ``node_models`` the place there of each node's.
+    """
     real = np.zeros((1, len(nodes), len(all_columns)))
     for name, values in columns.items():
         real[0, :, all_columns.index(name)] = values
@@ -102,7 +108,12 @@ def _write_tmd(
         group = handle.create_group("AnalysisSet1")
         group.attrs["TAbs"] = t_abs
         data = group.create_group("DataGroup1")
-        group["thermalNodes"] = np.array([[n, 1] for n in nodes], dtype=np.int32)
+        places = node_models or [1] * len(nodes)
+        group["thermalNodes"] = np.array(list(zip(nodes, places, strict=True)), dtype=np.int32)
+        group["models"] = np.array(
+            [(name.encode(), parent) for name, parent in models],
+            dtype=[("modelName", "S24"), ("parentId", "<i4")],
+        )
         group["thermalNodesRealAttributes"] = np.array(
             [name.encode() for name in all_columns], dtype="S32"
         )
@@ -115,6 +126,67 @@ def _write_tmd(
                     [[i, j, seq, 1] for i, j, seq, _ in rows], dtype=np.int32
                 )
                 data[f"conductorData{kind}"] = np.array([[[v, 1.0] for *_, v in rows]])
+
+
+def test_submodels_that_share_node_numbers_keep_every_node(tmp_path: Path) -> None:
+    # 1 of the main model, of PANEL and of PANEL's EDGE, and an inactive 2 of EDGE.
+    path = tmp_path / "submodels.TMD"
+    _write_tmd(
+        path,
+        [1, 1, 1, 2],
+        "BDDX",
+        {"Temperature": [10.0, 20.0, 30.0, 40.0]},
+        [(1, 2, 1, 2.0), (2, 3, 1, 3.0), (2, 3, 2, 4.0), (3, 4, 1, 5.0)],
+        [(1, 3, 1, 0.5)],
+        models=(("MAIN", 0), ("PANEL", 1), ("EDGE", 2)),
+        node_models=[1, 2, 3, 3],
+    )
+    pc.log.clear_records()
+    tmm = _read_python(path)
+    panel, edge = (tmm.submodel_id(name) for name in ("panel", "panel__edge"))
+    assert tmm.nodes.num_nodes == 3
+    assert tmm.nodes.get_T(1) == pytest.approx(283.15)
+    assert tmm.nodes.get_T(1, submodel=panel) == pytest.approx(293.15)
+    assert tmm.nodes.get_T(1, submodel=edge) == pytest.approx(303.15)
+    gl = tmm.conductive_couplings
+    assert gl.get_coupling_value(1, 1, submodel_1=0, submodel_2=panel) == 2.0
+    assert gl.get_coupling_value(1, 1, submodel_1=panel, submodel_2=edge) == 7.0
+    gr = tmm.radiative_couplings
+    assert gr.get_coupling_value(1, 1, submodel_1=0, submodel_2=edge) == 0.5
+    assert "GL(panel:1,panel__edge:1) x2" in "".join(_parallel_records())
+
+
+def test_a_submodel_named_root_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "root.TMD"
+    _write_tmd(
+        path,
+        [1, 1],
+        "DD",
+        {"Temperature": [10.0, 20.0]},
+        [(1, 2, 1, 2.0)],
+        None,
+        models=(("MAIN", 0), ("ROOT", 1)),
+        node_models=[1, 2],
+    )
+    with pytest.raises(ValueError, match="ROOT"):
+        _read_python(path)
+
+
+def test_submodels_of_different_numbers_are_read_flat(tmp_path: Path) -> None:
+    path = tmp_path / "flat.TMD"
+    _write_tmd(
+        path,
+        [1, 2],
+        "BD",
+        {"Temperature": [10.0, 20.0]},
+        [(1, 2, 1, 2.0)],
+        None,
+        models=(("MAIN", 0), ("PANEL", 1)),
+        node_models=[1, 2],
+    )
+    tmm = _read_python(path)
+    assert tmm.nodes.get_T(2) == pytest.approx(293.15)
+    assert tmm.conductive_couplings.get_coupling_value(1, 2) == 2.0
 
 
 def _read_python(path: Path) -> pc.tmm.ThermalMathematicalModel:
