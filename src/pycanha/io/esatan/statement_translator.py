@@ -11,11 +11,12 @@ basis:
 * Fortran ``C``/``*`` comments -> ``# <text>``
 * anything else (DO/IF/SUBROUTINE/...) -> ``# UNTRANSLATED: <line>``
 
-A single Lark grammar (``grammars/statements.lark``) parses the assignment and
-CALL forms; comments, blank lines, continuation joining and the fallback are
-handled here.  Parsing one logical line at a time keeps v1 simple and robust;
-multi-line control flow (DO/IF/SUBROUTINE) is a later milestone that will move
-to a whole-block grammar.
+A statement is told by how it starts, so one regular expression per form reads
+it, whatever its length; the right-hand side is copied, not parsed.  Reading
+one logical line at a time keeps v1 simple and robust; multi-line control flow
+(DO/IF/SUBROUTINE) is a later milestone that will move to a whole-block
+grammar.  To run a block rather than sketch it, see
+:mod:`pycanha.io.esatan.ops`.
 
 The model is never executed or mutated here — the output is a text template
 the analyst can copy in whole or in part.
@@ -24,11 +25,6 @@ the analyst can copy in whole or in part.
 from __future__ import annotations
 
 import re
-from functools import lru_cache
-from importlib import resources
-
-from lark import Lark, Token, Tree
-from lark.exceptions import LarkError
 
 from .attributes import ESATAN_NODE_ATTRS
 from .preprocessor import comment_start, is_fortran_comment_line, sanitise_d_notation
@@ -36,18 +32,11 @@ from .preprocessor import comment_start, is_fortran_comment_line, sanitise_d_not
 # LHS of an entity assignment: an attribute prefix immediately followed by a
 # node number, e.g. ``QI1060``, ``T2000``, ``C27``.
 _ENTITY_LHS_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
-
-
-@lru_cache(maxsize=1)
-def _parser() -> Lark:
-    grammar = (
-        resources.files("pycanha.io.esatan.grammars")
-        .joinpath("statements.lark")
-        .read_text(encoding="utf-8")
-    )
-    # Earley copes gracefully with the CALL-vs-identifier overlap and lets a
-    # single grammar describe both statement forms.
-    return Lark(grammar, parser="earley")
+# The word CALL, whatever follows it: ``CALL = 5`` is taken for a call too.
+_CALL_RE = re.compile(r"CALL\b", re.IGNORECASE)
+# ``NAME = <anything>``. A name holds ASCII letters only, and only blanks and
+# tabs may come before the ``=``.
+_ASSIGNMENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*=(.+)")
 
 
 def translate_block(block_name: str, text: str) -> list[str]:
@@ -124,21 +113,17 @@ def _translate_logical_line(line: str) -> str:
 
 
 def _translate_statement(code: str) -> str:
-    try:
-        tree = _parser().parse(code)
-    except LarkError:
-        return f"# UNTRANSLATED: {code}"
-    if tree.data == "assignment":
-        return _translate_assignment(tree)
-    if tree.data == "call":
+    if _CALL_RE.match(code):
         # Recognised, but intentionally not executed: comment it verbatim.
         return f"# {code}"
-    return f"# UNTRANSLATED: {code}"
+    assignment = _ASSIGNMENT_RE.fullmatch(code)
+    if assignment is None:
+        return f"# UNTRANSLATED: {code}"
+    return _translate_assignment(assignment.group(1), assignment.group(2))
 
 
-def _translate_assignment(tree: Tree) -> str:
-    name = str(_child_token(tree, "NAME"))
-    rhs = sanitise_d_notation(str(_child_token(tree, "REST")).strip())
+def _translate_assignment(name: str, value: str) -> str:
+    rhs = sanitise_d_notation(value.strip())
 
     match = _ENTITY_LHS_RE.match(name)
     if match:
@@ -148,14 +133,6 @@ def _translate_assignment(tree: Tree) -> str:
             # Setter is uniformly "set_" + python attribute (set_T, set_qi, ...).
             return f"model.nodes.set_{python_attr}({node_num}, {rhs})"
     return f"{name} = {rhs}"
-
-
-def _child_token(tree: Tree, name: str) -> Token:
-    for child in tree.children:
-        if isinstance(child, Token) and child.type == name:
-            return child
-    msg = f"expected a {name} token in {tree.data!r}"
-    raise ValueError(msg)
 
 
 def _comment(text: str) -> str:

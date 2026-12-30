@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pycanha.io.esatan.statement_translator import translate_block
 
 
@@ -70,6 +72,39 @@ class TestFallback:
         assert _one("      IF (NLOOP .GT. 100) THEN") == (
             "# UNTRANSLATED: IF (NLOOP .GT. 100) THEN"
         )
+
+
+class TestEdges:
+    """Where a call, an assignment and the fallback meet."""
+
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            # The word CALL makes a call, whatever follows it.
+            ("CALL = 5", "# CALL = 5"),
+            ("call foo(X = 1)", "# call foo(X = 1)"),
+            ("CALL", "# CALL"),
+            ("CALLS = 5", "CALLS = 5"),
+            ("CALL_X = 5", "CALL_X = 5"),
+            ("X = CALL", "X = CALL"),
+            # The first '=' ends the name; the rest is copied.
+            ("X = Y = 3", "X = Y = 3"),
+            ("X=='A=B'", "X = ='A=B'"),
+            ("_X\t=\t3", "_X = 3"),
+            ("t0012 = 1D0", "model.nodes.set_T(12, 1e0)"),
+            ("T12A = 3", "T12A = 3"),
+            # Neither form.
+            ("X =", "# UNTRANSLATED: X ="),
+            ("= 3", "# UNTRANSLATED: = 3"),
+            ("X Y = 3", "# UNTRANSLATED: X Y = 3"),
+            ("10 X = 3", "# UNTRANSLATED: 10 X = 3"),
+            ("GL(1, 2) = 3", "# UNTRANSLATED: GL(1, 2) = 3"),
+            ("T:SUB:12 = 3", "# UNTRANSLATED: T:SUB:12 = 3"),
+            ("X\u00a0= 3", "# UNTRANSLATED: X\u00a0= 3"),
+        ],
+    )
+    def test_statement(self, line: str, expected: str) -> None:
+        assert _one(f"      {line}") == expected
 
 
 class TestBlockShape:
