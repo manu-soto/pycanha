@@ -788,17 +788,30 @@ def read_esatan_ere(
     _check_header(parsed, session, executor)
     tally_structure(parsed.statements, executor)
     # The states themselves are held, not their ids: a case deleted and declared
-    # again is a new state, whose id may be the old one's.
-    before = {name: (state, state.version) for name, state in session.analysis_cases.items()}
+    # again is a new state, whose id may be the old one's.  A file generated
+    # without an option leaves the version of its case as it was.
+    before = {
+        name: (state, state.version, len(state.generations))
+        for name, state in session.analysis_cases.items()
+    }
     Interpreter(executor, collector, prefix="ERE").run(parsed.statements)
     collector.current_source = None
-    changed = [
+    defined = [
         state
         for name, state in session.analysis_cases.items()
         if name not in before or before[name][0] is not state or before[name][1] != state.version
     ]
-    _find_files(executor, changed, path, relocate=relocate_includes)
-    for state in changed:
+    seen = {id(state) for state in defined}
+    generated = [
+        state
+        for name, state in session.analysis_cases.items()
+        if id(state) not in seen and before[name][2] != len(state.generations)
+    ]
+    # The files of a case that is only generated here were found from the file
+    # that defined it.
+    _find_files(executor, defined, path, relocate=relocate_includes)
+    for state in (*defined, *generated):
+        _check_generation(executor, state)
         _check_selections(executor, state)
     session.files.append(str(path))
     collector.report()
@@ -864,7 +877,6 @@ def _find_files(
 
     for state in states:
         state.files = case_files(state, locator, missing=missing, relative=relative)
-        _check_generation(executor, state)
 
 
 def _highest_node(session: WorkbenchSession) -> int | None:

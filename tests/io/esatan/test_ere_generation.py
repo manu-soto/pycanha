@@ -466,6 +466,23 @@ def test_a_kelvin_template_leaves_the_environment_unconverted(tmp_path: Path) ->
     assert options.environment_temperature == pytest.approx(-270.0)
 
 
+def test_a_file_generated_from_a_later_file_reads_the_same(tmp_path: Path) -> None:
+    erg = tmp_path / "m.erg"
+    erg.write_text(_PLATE.format(first=204310, second=204311), encoding="utf-8")
+    session, _ = read_erg_session(erg, on_diagnostic=lambda _: None)
+    read(tmp_path, "", control="      TABS = 0.0;", session=session)
+    later = tmp_path / "later.ere"
+    later.write_text(
+        "BEGIN_MODEL M\nGENERATE_ANALYSIS_FILE(analysis_case = A);\nEND_MODEL\n", encoding="utf-8"
+    )
+    result = read_esatan_ere(later, session=session, on_diagnostic=lambda _: None)
+    assert codes(result) == {"ERE_ENVIRONMENT_UNCONVERTED"}
+    options = session.analysis_case("A").generation
+    assert options is not None
+    assert options.tabs == 0.0
+    assert (options.inactive_node, options.environment_node) == (204312, 204313)
+
+
 def test_without_a_template_the_default_tabs_holds(tmp_path: Path) -> None:
     result = read(
         tmp_path,
