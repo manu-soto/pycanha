@@ -20,6 +20,14 @@ class TestAssignments:
     def test_entity_temperature_uppercase_setter(self) -> None:
         assert _one("      T2000 = -10.0") == "model.nodes.set_T(2000, -10.0)"
 
+    def test_a_temperature_takes_the_offset_to_kelvin(self) -> None:
+        block = "      T2000 = 5.0 - 15.0\n      QI3 = 2.0\n      T0 = 1.0\n"
+        assert translate_block("$INITIAL", block, tabs=273.15) == [
+            "model.nodes.set_T(2000, 5.0 - 15.0 + 273.15)",
+            "model.nodes.set_qi(3, 2.0)",
+            "model.nodes.set_T(0, 1.0 + 273.15)",
+        ]
+
     def test_entity_capacity_with_entity_ref_rhs(self) -> None:
         # RHS entity references are emitted verbatim (user wires them up).
         assert _one("      C27 = 3.0*C25") == "model.nodes.set_C(27, 3.0*C25)"
@@ -115,6 +123,15 @@ class TestBlockShape:
             "",
             "model.nodes.set_qi(2, 2.0)",
         ]
+
+    def test_temperatures_are_in_kelvin_on_both_sides(self) -> None:
+        block = "      T1 = T2 + 5.0\n      QI1 = 2.0 * t1 + QT1\n      X = 'T1'\n"
+        assert translate_block("$INITIAL", block, tabs=273.15) == [
+            "model.nodes.set_T(1, (T2 - 273.15) + 5.0 + 273.15)",
+            "model.nodes.set_qi(1, 2.0 * (t1 - 273.15) + QT1)",
+            "X = 'T1'",
+        ]
+        assert translate_block("$INITIAL", block)[0] == "model.nodes.set_T(1, T2 + 5.0)"
 
     def test_a_mark_in_column_6_joins_the_line_before(self) -> None:
         block = (
