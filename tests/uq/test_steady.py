@@ -164,6 +164,32 @@ def test_monte_carlo_linear_matches_the_analytic_spread() -> None:
     assert "draws" in mc.summary()
 
 
+def test_too_few_draws_leave_an_end_of_the_percentile_interval_open() -> None:
+    def interval(count: int, q: float) -> tuple[float, float]:
+        # Draws 1, 2, ... count: the value of a draw is its rank.
+        ranks = np.arange(1.0, count + 1.0)[:, None]
+        mc = uq.MonteCarlo(
+            kmos=(uq.Kmo("T", 1),),
+            nominal=np.zeros(1),
+            samples=ranks,
+            parameters=("qa",),
+            values=ranks,
+            evaluator="linear",
+            sampling="random",
+            seed=None,
+        )
+        lo, hi = mc.percentile_interval(q)
+        return float(lo[0]), float(hi[0])
+
+    # All the draws lie below the 95th percentile with a chance of 0.95 ** n: more than the
+    # 2.5 % left over that end with 71 draws, less with 72.
+    assert interval(72, 95.0)[1] == 72.0
+    assert interval(71, 95.0)[1] == np.inf
+    # The other end is the 17th of 20: P(B < 17) = 1.6 % and P(B <= 17) = 7.5 %.
+    assert interval(20, 95.0) == (17.0, np.inf)
+    assert interval(20, 5.0) == (-np.inf, 4.0)
+
+
 def test_monte_carlo_is_reproducible_and_check_measures_the_surrogate() -> None:
     study = steady(chain(), ten_percent("qa", "g12"))
     a = study.monte_carlo(200, seed=3, check=20)

@@ -283,7 +283,9 @@ class MonteCarlo:
         """Distribution-free interval of the ``q``-th percentile at ``confidence``.
 
         From the order statistics of the draws (binomial), so it holds whatever
-        the law of the output; it says whether the number of draws is enough.
+        the law of the output.  A side the draws are too few to bound at this
+        confidence is infinite: for this two-sided interval at 95 % the 95th
+        percentile needs 72 draws to have an upper end, the 99th 368.
         """
         from scipy import stats  # noqa: PLC0415 - scipy.stats is slow to import
 
@@ -293,9 +295,10 @@ class MonteCarlo:
         alpha = 1.0 - confidence
         lo_rank = int(stats.binom.ppf(alpha / 2.0, n, p))
         hi_rank = int(stats.binom.ppf(1.0 - alpha / 2.0, n, p)) + 1
-        lo_rank = min(max(lo_rank, 1), n)
-        hi_rank = min(max(hi_rank, 1), n)
-        return ok[lo_rank - 1], ok[hi_rank - 1]
+        # Ranks 0 and n + 1: no draw is low, or high, enough.
+        end = np.full((1, ok.shape[1]), np.inf)
+        ranked = np.concatenate((-end, ok, end))
+        return ranked[lo_rank], ranked[hi_rank]
 
     def probability_above(self, limit: ArrayLike) -> NDArray[np.float64]:
         """Share of the draws above ``limit`` (one value, or one per output)."""
