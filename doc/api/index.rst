@@ -18,6 +18,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.parameters
    pycanha.solvers
    pycanha.uq
+   pycanha.correlation
    pycanha.io
    pycanha.log
 

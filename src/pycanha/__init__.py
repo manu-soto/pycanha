@@ -7,7 +7,20 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import pycanha_core as pcc
 
-    from . import conduction, gmm, io, log, orbit, parameters, plot, radiative, solvers, tmm, uq
+    from . import (
+        conduction,
+        correlation,
+        gmm,
+        io,
+        log,
+        orbit,
+        parameters,
+        plot,
+        radiative,
+        solvers,
+        tmm,
+        uq,
+    )
     from .thermalmodel import ThermalModel
     from .tmm.node import NodeType
 
@@ -35,6 +48,7 @@ __all__ = [
     "ThermalModel",
     "application_threads",
     "conduction",
+    "correlation",
     "gmm",
     "io",
     "log",
@@ -59,6 +73,7 @@ def __getattr__(name: str) -> Any:
     # pull in both tmm and parameters while they are still importing each other.
     module_exports = {
         "conduction": ".conduction",
+        "correlation": ".correlation",
         "gmm": ".gmm",
         "io": ".io",
         "log": ".log",
