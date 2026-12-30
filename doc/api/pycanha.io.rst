@@ -48,6 +48,13 @@ Solving an analysis file
 
 :doc:`/import_export/esatan_run` shows how to use it.
 
+Writing an analysis file
+------------------------
+
+.. autofunction:: write_analysis_file
+
+:doc:`/import_export/esatan_write` describes the file.
+
 pycanha results (HDF5)
 ----------------------
 

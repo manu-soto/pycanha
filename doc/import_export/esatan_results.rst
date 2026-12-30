@@ -6,7 +6,7 @@ results of a run and the network they were computed on. A ``.d`` file holds the
 analysis source: the declarative blocks that define the network, and the
 imperative blocks that drive it.
 
-Neither is written by pycanha.
+pycanha writes the second one, a ``.d`` (:doc:`esatan_write`), and not the first.
 
 .. important::
 
