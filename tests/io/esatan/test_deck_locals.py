@@ -61,6 +61,21 @@ def test_locals_are_computed_in_order_with_fortran_typing(reader: ESATANReader) 
     assert not reader.diagnostics.codes()
 
 
+def test_the_exponent_of_a_number_is_no_local(tmp_path: Path) -> None:
+    path = tmp_path / "exponent.d"
+    path.write_text(
+        "$MODEL EXPONENT\n$LOCALS\n$INTEGER\nE = 3;\nD2 = 4;\n$NODES\n"
+        "D1 = 'a', T = 0.0, QI = 1.E+2, QS = 1.0E+2, QA = 2.D2, QE = E * 1.E1 + D2;\n"
+        "$ENDMODEL EXPONENT\n",
+        encoding="utf-8",
+    )
+    model = pc.ThermalModel("exponent")
+    ESATANReader(model).parse_analysis_file(path)
+    nodes = model.tmm.nodes
+    found = [nodes.get_qi(1), nodes.get_qs(1), nodes.get_qa(1), nodes.get_qe(1)]
+    assert found == [100.0, 100.0, 200.0, 34.0]
+
+
 def test_an_untyped_local_takes_the_type_of_its_value(reader: ESATANReader) -> None:
     out = reader.parse_locals("N = 7 / 3 * 3;\nI = 6 / 3;\nX = 7.0 / 2;\nS = 'ON';\n")
     assert out == {"N": "7.0", "I": "2", "X": "3.5", "S": "'ON'"}

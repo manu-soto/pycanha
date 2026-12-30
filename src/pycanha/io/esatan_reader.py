@@ -4086,7 +4086,8 @@ def _number(expr: str) -> float | None:
 def _apply_substitutions(text: str, subs: dict[str, str]) -> str:
     """Every whole-word reference to a name of ``subs`` replaced by its value, in one pass.
 
-    Character strings are left alone.  A value that is not an unsigned
+    Character strings are left alone, and so is the exponent of a number
+    (``1.E+2`` with a constant ``E``).  A value that is not an unsigned
     number or a string is put in parentheses unless it stands alone
     (``T = N;``, ``GL(N, 2)``, ``N[C]``), so ``2 * N`` and ``N ** 2`` keep
     their meaning when ``N`` is negative or an expression.
@@ -4102,7 +4103,7 @@ def _apply_substitutions(text: str, subs: dict[str, str]) -> str:
     first = re.escape("".join(sorted({name[0] for name in names} | {"'", '"'})))
     pattern = re.compile(
         f"(?=[{first}])(?:({STRING_RE.pattern})|"
-        + r"\b(?:"
+        + r"\b(?<!\d\.)(?:"
         + "|".join(re.escape(n) for n in names)
         + r")\b)"
     )
