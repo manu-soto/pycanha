@@ -644,6 +644,8 @@ OTHER_CODES: dict[str, str] = {
     "changed what it reads",
     "DECK_CONSTANT_NOT_READ": "a constant whose expression cannot be computed, or text of "
     "$CONSTANTS that is no definition",
+    "DECK_CONSTANT_TRUNCATED": "a constant without a type that ESATAN-TMS makes INTEGER, whose "
+    "value is not whole",
     "DECK_COUPLINGS_REJECTED": "couplings the model refuses (a node coupled to itself, a "
     "negative or non-finite value)",
     "DECK_DESIGNATOR_NOT_READ": "a unit designator that cannot be converted",

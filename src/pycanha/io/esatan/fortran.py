@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Final
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
 __all__ = [
     "INTEGER_MAX",
@@ -48,6 +48,7 @@ __all__ = [
     "fold_integers",
     "has_names",
     "truncating_literal_division",
+    "untyped_kind",
 ]
 
 #: The largest INTEGER (four bytes) of the solution program.
@@ -91,6 +92,21 @@ def has_names(expr: str) -> bool:
 def names(expr: str) -> list[str]:
     """The names ``expr`` reads, those of functions and arrays too."""
     return [match.group(0) for match in _NAME_RE.finditer(_LITERAL_RE.sub("0", expr))]
+
+
+def untyped_kind(expr: str) -> str:
+    """The type ESATAN-TMS gives a constant whose definition has none: ``REAL`` or ``INTEGER``.
+
+    An expression of literals is REAL when one of them is.  One that reads
+    names is REAL when a real literal is written before the first of them,
+    and INTEGER otherwise, whatever the type of the names and of the function
+    it calls: ``2.0 * N`` is REAL; ``N * 2.0`` and ``R / 2`` are INTEGER, even
+    with ``R`` a REAL constant.
+    """
+    first = _NAME_RE.search(_LITERAL_RE.sub(lambda match: "0" * len(match.group(0)), expr))
+    before = expr if first is None else expr[: first.start()]
+    kinds = {_literal(match, single_precision=False).kind for match in _LITERAL_RE.finditer(before)}
+    return "INTEGER" if kinds <= {"I"} else "REAL"
 
 
 def evaluate(
@@ -139,6 +155,7 @@ def fold_integers(
     expr: str,
     integer: Callable[[str], int | None],
     integer_call: Callable[[str, tuple[int, ...]], int | None] | None = None,
+    kept: Collection[str] = (),
 ) -> tuple[str, set[str]]:
     """``expr`` with every integer part folded into its value, and the names it folded.
 
@@ -151,6 +168,11 @@ def fold_integers(
     for an expression that reads a name, which ESATAN-TMS compiles; one of
     literals only its preprocessor computes in real arithmetic instead.  An
     expression this module cannot parse is returned as it is.
+
+    The evaluator can read the names of ``kept`` as doubles.  A sum, a
+    difference or a product of integers is the same in doubles, so they stay
+    in those and are folded only inside a quotient, a power or a call:
+    ``K * 3.0`` stays, and ``K / 2 * 3.0`` is folded.
     """
     try:
         tree, literals = _parse(expr, single_precision=False)
@@ -160,12 +182,18 @@ def fold_integers(
     folded_any = False
     integer_value = _integer_parts(literals, integer, integer_call)
 
+    def same_in_doubles(node: ast.AST) -> bool:
+        exact = isinstance(node, ast.Name | ast.UnaryOp) or (
+            isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub | ast.Mult)
+        )
+        return exact and any(isinstance(n, ast.Name) and n.id in kept for n in ast.walk(node))
+
     class _Folder(ast.NodeTransformer):
         def visit(self, node: ast.AST) -> ast.AST:
             nonlocal folded_any
             if isinstance(node, (ast.BinOp, ast.Name, ast.Call, ast.UnaryOp)):
                 value = None if _is_literal(node) else integer_value(node)
-                if value is not None:
+                if value is not None and not same_in_doubles(node):
                     folded_any = True
                     folded_names.update(
                         n.id
