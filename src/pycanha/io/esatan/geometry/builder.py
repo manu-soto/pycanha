@@ -1637,9 +1637,16 @@ class _Builder:
                     self.geometries[name] = rebuilt
             self._retired.append(holder)
         elif holder is not None:
+            parts = list(holder.children)
+            after = parts[next(i for i, part in enumerate(parts) if part is old) + 1 :]
             holder.remove_child(old)
             if new is not None:
+                # A group adds at its end: the parts after the old one follow
+                # the new one again, since the order numbers the nodes.
                 holder.add(new)
+                for part in after:
+                    holder.remove_child(part)
+                    holder.add(part)
 
     def _holder_of(self, geometry: object) -> GeometryGroup | GeometryGroupCutted | None:
         """The group or cut group that holds *geometry* directly, if any.
