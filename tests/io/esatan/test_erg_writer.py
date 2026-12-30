@@ -13,6 +13,7 @@ these are looking for are errors of a factor, not of a part per million.
 from __future__ import annotations
 
 import math
+import re
 import tempfile
 from pathlib import Path
 
@@ -22,11 +23,13 @@ import pytest
 
 from pycanha.gmm import (
     ActiveSide,
+    Cone,
     CutSense,
     GeometryGroup,
     GeometryGroupCutted,
     GeometryItem,
     GeometryModel,
+    Rectangle,
     ThermalMesh,
 )
 from pycanha.gmm.mesh import ops as mesh_ops
@@ -250,6 +253,122 @@ def test_a_sector_is_written_from_the_angle_it_starts_at(
     for node, (area, centre) in before.items():
         assert after[node][0] == pytest.approx(area, rel=1e-4)
         np.testing.assert_allclose(after[node][1], centre, atol=1e-4)
+
+
+def faces_by_node(item: GeometryItem) -> dict[int, tuple[float, np.ndarray, np.ndarray]]:
+    """Area, centroid and mean normal of the faces of each node, side by side."""
+    mesh = item.mesh
+    corners = np.asarray(mesh.vertices)[np.asarray(mesh.triangles, dtype=int)]
+    vectors = 0.5 * np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    areas = np.linalg.norm(vectors, axis=1)
+    pairs = np.asarray(mesh.face_ids, dtype=int) // 2
+    rows = len(item.thermal_mesh.dir1_mesh) - 1
+    found = {}
+    for pair in range(item.thermal_mesh.num_face_pairs):
+        of = pairs == pair
+        area = areas[of].sum()
+        centroid = (areas[of, None] * corners[of].mean(axis=1)).sum(axis=0) / area
+        for side, sign in ((1, 1.0), (2, -1.0)):
+            node = item.thermal_mesh.node_of(pair % rows, pair // rows, side)
+            found[node] = (float(area), centroid, sign * vectors[of].sum(axis=0) / area)
+    return found
+
+
+@pytest.mark.parametrize("top", [0.3, 0.0], ids=["frustum", "pointed"])
+@pytest.mark.parametrize("sweep", [(0.0, 2.0), (0.4, 1.9), (0.0, 2.0 * math.pi)])
+def test_a_cone_that_narrows_keeps_its_surface_and_the_nodes_on_it(
+    tmp_path: Path, top: float, sweep: tuple[float, float]
+) -> None:
+    """The format gives a cone from its apex, so this one is written from its far end."""
+    mesh = ThermalMesh([0.0, 0.25, 1.0], [0.0, 0.2, 0.7, 1.0])
+    mesh.node1_start, mesh.node1_step = 100, 1
+    mesh.node2_start, mesh.node2_step = 500, 2
+    cone = Cone((1.0, 0.0, 0.5), (1.0, 0.0, 2.5), (2.0, 0.0, 0.5), 1.0, top, *sweep)
+    model = GeometryModel("M")
+    model.add(GeometryItem("K", cone, mesh))
+    path = tmp_path / "written.erg"
+    model.io.write_esatan_erg(path, name="M", on_diagnostic=lambda _note: None)
+
+    before, after = faces_by_node(items(model)["K"]), faces_by_node(items(read(path))["K"])
+    assert set(after) == set(before) == {*range(100, 106), *range(500, 512, 2)}
+    for node, (area, centroid, normal) in before.items():
+        assert after[node][0] == pytest.approx(area, rel=1e-3), node
+        assert after[node][1] == pytest.approx(centroid, abs=1e-3), node
+        assert after[node][2] == pytest.approx(normal, abs=1e-3), node
+
+    # Where a frustum starts is a point between the apex and the base.
+    heights = {
+        key: float(value.split(",")[2])
+        for key, value in re.findall(r"(point[125])\s*=\s*\[([^\]]*)\]", path.read_text("utf-8"))
+    }
+    assert heights["point2"] == pytest.approx(0.5)
+    assert heights.get("point5", 2.5) == pytest.approx(2.5)
+    assert heights["point1"] == pytest.approx(0.5 + 2.0 / (1.0 - top), abs=1e-6)
+
+
+def test_a_cone_that_narrows_is_written_with_the_coating_of_each_face(tmp_path: Path) -> None:
+    paint, gold = (pcc.gmm.OpticalMaterial(name, 0.8, 0.2) for name in ("Paint", "Gold"))
+    mesh = ThermalMesh([0.0, 0.25, 1.0], [0.0, 0.2, 0.7, 1.0])
+    mesh.node1_start, mesh.node1_step = 100, 1
+    mesh.side1_optical = mesh.side2_optical = paint
+    mesh.set_face_optical(4, 1, gold)
+    model = GeometryModel("M")
+    cone = Cone((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 1.0, 0.3, 0.0, 2.0)
+    model.add(GeometryItem("K", cone, mesh))
+    path = tmp_path / "written.erg"
+    model.io.write_esatan_erg(path, name="M", on_diagnostic=lambda _note: None)
+
+    back = items(read(path))["K"].thermal_mesh
+    coats = {
+        back.node_of(i, j, 1): back.get_face_optical(i + 2 * j, 1) for i, j in np.ndindex(2, 3)
+    }
+    assert {node: coat.name for node, coat in coats.items() if coat is not None} == {
+        node: "Gold" if node == 104 else "Paint" for node in range(100, 106)
+    }
+
+
+def test_a_cone_that_narrows_keeps_the_steps_and_the_coating_of_each_face() -> None:
+    from pycanha.io.esatan.geometry.writer import (  # noqa: PLC0415 - the turned item itself
+        _wide_end_last,
+    )
+
+    paint, tape = (pcc.gmm.OpticalMaterial(name, 0.8, 0.2) for name in ("Paint", "Tape"))
+    mesh = ThermalMesh([0.0, 0.25, 1.0], [0.0, 0.2, 0.7, 1.0])
+    mesh.node1_start, mesh.node1_step, mesh.node1_dir2_step = 100, 10, 1
+    mesh.side1_optical = paint
+    mesh.set_face_optical(4, 1, tape)
+    cone = Cone((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 1.0, 0.3, 0.0, 2.0)
+    item = GeometryItem("K", cone, mesh)
+    turned = _wide_end_last(item)
+
+    drawn = turned.thermal_mesh
+    assert list(drawn.dir1_mesh) == pytest.approx([0.0, 0.75, 1.0])
+    assert list(drawn.dir2_mesh) == pytest.approx([0.0, 0.3, 0.8, 1.0])
+    for i, j in np.ndindex(2, 3):
+        assert drawn.node_of(1 - i, 2 - j, 1) == mesh.node_of(i, j, 1) == 100 + 10 * i + j
+    coats = [drawn.get_face_optical(pair, 1).name for pair in range(6)]
+    assert coats == ["Paint", "Tape", "Paint", "Paint", "Paint", "Paint"]
+    # One that widens is written as it is.
+    assert _wide_end_last(turned) is turned
+
+
+def test_a_cutter_that_narrows_removes_what_it_did(tmp_path: Path) -> None:
+    """A cone 0.6 wide at the bottom and 0.2 at the top, through a panel half way."""
+    panel = GeometryItem(
+        "P", Rectangle((0.0, 0.0, 0.5), (2.0, 0.0, 0.5), (0.0, 2.0, 0.5)), ThermalMesh()
+    )
+    tool = GeometryItem(
+        "T",
+        Cone((1.0, 1.0, 0.0), (1.0, 1.0, 1.0), (2.0, 1.0, 0.0), 0.6, 0.2, 0.0, 2.0 * math.pi),
+        ThermalMesh(),
+    )
+    model = GeometryModel("M")
+    model.add(panel - tool)
+    path = tmp_path / "written.erg"
+    model.io.write_esatan_erg(path, name="M", on_diagnostic=lambda _note: None)
+    for each in (model, read(path)):
+        area = float(np.sum(mesh_ops.compute_areas(each.mesh)))
+        assert area == pytest.approx(4.0 - math.pi * 0.4**2, rel=5e-3)
 
 
 def test_a_shell_coordinate_primitive_keeps_its_radius(tmp_path: Path) -> None:
