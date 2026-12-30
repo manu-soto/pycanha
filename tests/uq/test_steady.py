@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from pycanha_core.tmm import LookupTable1D
 
 import pycanha as pc
 import pycanha.tmm as pm
@@ -225,6 +226,24 @@ def test_parameter_read_by_no_formula_falls_back_and_moves_nothing() -> None:
     assert sens.derivative_sources["unused"] == "finite-difference"
     np.testing.assert_allclose(sens.plus[1], 0.0, atol=1e-9)
     np.testing.assert_allclose(sens.plus[0], 0.1 * QA * JACOBIAN[:, 0], atol=1e-6)
+
+
+def test_parameter_of_a_table_that_a_formula_reads_too_falls_back() -> None:
+    """The core only sees the formula: it takes the value of the table as a constant."""
+    model = chain()
+    points = np.array([0.0, 100.0])
+    model.parameters.add_table("of_qa", LookupTable1D(points, 3.0 * points), "qa")
+    model.tmm.formulas.remove_formula("QI2")
+    model.tmm.formulas.add_formula("QI2", "of_qa")
+    model.tmm.formulas.apply_formulas()
+    sens = steady(model, ten_percent("qa", "g2b")).sensitivity()
+    assert sens.derivative_sources == {"qa": "finite-difference", "g2b": "core"}
+    # Node 2 gets 3 qa, and passes on the qa of node 1 too.
+    np.testing.assert_allclose(
+        sens.plus[0], 0.1 * QA * np.array([4.0 / G2B + 1.0 / G12, 4.0 / G2B])
+    )
+    with pytest.raises(RuntimeError, match="no derivative for"):
+        steady(model, ten_percent("qa")).sensitivity(derivatives="core")
 
 
 def _chain_with_code(how: str) -> pc.ThermalModel:

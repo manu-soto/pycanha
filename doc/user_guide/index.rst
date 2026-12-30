@@ -21,6 +21,7 @@ Reading and writing model files has its own section,
    transient
    parameters_formulas
    uncertainty
+   correlation
    margins
    callbacks
    logging

@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
     from . import (
         conduction,
+        correlation,
         gmm,
         io,
         log,
@@ -50,6 +51,7 @@ __all__ = [
     "ThermalModel",
     "application_threads",
     "conduction",
+    "correlation",
     "gmm",
     "io",
     "log",
@@ -77,6 +79,7 @@ def __getattr__(name: str) -> Any:
     # pull in both tmm and parameters while they are still importing each other.
     module_exports = {
         "conduction": ".conduction",
+        "correlation": ".correlation",
         "gmm": ".gmm",
         "io": ".io",
         "log": ".log",

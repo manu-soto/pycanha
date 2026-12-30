@@ -19,6 +19,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.parameters
    pycanha.solvers
    pycanha.uq
+   pycanha.correlation
    pycanha.margins
    pycanha.materials
    pycanha.io
