@@ -12,7 +12,7 @@ from pycanha.io.results import load_results, save_results
 from pycanha.tmm.thermalmathematicalmodel import ThermalMathematicalModel
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
 
@@ -65,17 +65,21 @@ class ThermalModel(pcc.tmm.ThermalModel):
         report: pcc.conduction.TmmBuildReport = conduction.build_tmm_from_gmm(self, chosen)
         return report
 
-    def explore(self) -> Any:
+    def explore(
+        self, *, groups: Mapping[str, str | int | Sequence[int | str]] | None = None
+    ) -> Any:
         """Open the interactive viewer on this model and block until it closes.
 
         The primary entry point of :mod:`pycanha.plot`: the geometry comes from
         :attr:`gmm` and the results panel from :attr:`tmm`, so this form is the
-        one that can show both. Returns the window. See
+        one that can show both. ``groups`` names the groups of nodes between which
+        the viewer draws the heat, as :func:`pycanha.flows.evaluate` takes them; by
+        default, the parts of the model. Returns the window. See
         :func:`pycanha.plot.explore`.
         """
         # Imported on use, so a headless script that never opens a window does
         # not pay for the Qt widgets.
-        return import_module("pycanha.plot.window").explore(self)
+        return import_module("pycanha.plot.window").explore(self, groups=groups)
 
     def read_tmd(
         self,

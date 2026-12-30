@@ -44,6 +44,7 @@ class Change(StrEnum):
     PICKER = "picker"
     RESULTS = "results"
     EDGES = "edges"
+    FLOWS = "flows"
 
 
 class PickerMode(StrEnum):
@@ -114,6 +115,19 @@ class EdgeDisplay:
 
 
 @dataclass(frozen=True)
+class FlowDisplay:
+    """Which heat flows between groups of nodes are drawn over the geometry.
+
+    ``kind`` is a key of :data:`pycanha.plot.flows.KIND_LABELS`. ``pairs`` are the
+    flows chosen, each by its two groups; none means the largest ones.
+    """
+
+    shown: bool = False
+    kind: str = "total"
+    pairs: frozenset[tuple[str, str]] = frozenset()
+
+
+@dataclass(frozen=True)
 class ResultSelection:
     """Which result is being looked at: a case, an attribute, and an instant.
 
@@ -162,6 +176,7 @@ class ViewState:
         self._node_range: tuple[int, int] | None = None
         self._found_node: int | None = None
         self._edges = EdgeDisplay()
+        self._flows = FlowDisplay()
 
     def reset(self) -> None:
         """Put every knob back to the value the window opened with.
@@ -180,6 +195,7 @@ class ViewState:
             Change.FILTER,
             Change.PICKER,
             Change.EDGES,
+            Change.FLOWS,
         ):
             self._notify(change)
 
@@ -307,6 +323,18 @@ class ViewState:
             return
         self._edges = edges
         self._notify(Change.EDGES)
+
+    @property
+    def flows(self) -> FlowDisplay:
+        """Which heat flows are drawn over the geometry."""
+        return self._flows
+
+    @flows.setter
+    def flows(self, flows: FlowDisplay) -> None:
+        if flows == self._flows:
+            return
+        self._flows = flows
+        self._notify(Change.FLOWS)
 
     @property
     def lighting(self) -> bool:

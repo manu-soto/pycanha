@@ -39,9 +39,10 @@ class TimePanel(QWidget):
 
     Always built, so the window keeps its shape whatever it was opened on, and
     left **disabled** by the window until a result is what the geometry is
-    colored by: what this strip controls is which instant of that coloring is
-    on screen, so with anything else drawn there is nothing for it to move. A
-    model with nothing solved simply offers no cases, and it never enables.
+    colored by, or the heat flows are drawn: what this strip controls is which
+    instant of them is on screen, so with anything else drawn there is nothing
+    for it to move. A model with nothing solved simply offers no cases, and it
+    never enables.
     """
 
     def __init__(

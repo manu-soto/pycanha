@@ -81,3 +81,9 @@ The conductors are those the solver stored, when ``KL`` and ``KR`` were in its
 has them now, and the table says so. They are those of the run only if nothing has
 changed them since it started: a formula or a table that depends on the time or the
 temperature, a callback, or an edit of the model after the run.
+
+In the viewer
+-------------
+
+``model.explore(groups=groups)`` draws the same flows as arrows over the geometry, for
+any case and instant. See :ref:`the-interactive-viewer`.

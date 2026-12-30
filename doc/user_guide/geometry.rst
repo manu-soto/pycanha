@@ -233,6 +233,24 @@ property table describes the item alone, since the face under the cursor is not
 what was selected. The selection is drawn in a brighter version of the color
 it already has, ringed in one line.
 
+**Heat flows.** The toolbar toggle draws the heat that goes from one group of nodes
+to another as arrows, each as thick as its heat is large, with the watts written on
+it. The geometry is seen through while they are there. The table that opens under
+the results strip has the GL, the GR and the watts between each two groups, for the
+case and the instant of the strip; the 12 largest flows are drawn, or those of the
+rows selected, and the ``Draw`` box chooses between all the heat and that of the
+conductive, the radiative or the one-way couplings. A group without geometry, such
+as space, is drawn over the model, and two at the same place, such as the two sides of
+a panel, a little apart from it. The groups are the parts of the model unless others
+are given:
+
+.. code-block:: python
+
+   tm.explore(groups={"Battery": "100-110", "Radiator": 200, "Space": 99999})
+
+See :doc:`heat_flows` for how to write them and for the same table in a script. They
+are also one more option of ``Color by``, *Node group*.
+
 **Color by.** 20 geometry properties. The color each side is painted comes
 first, and is what the window opens on; then the face, node number, side
 and owning item; the six thermo-optical degrees of freedom; thickness, bulk
@@ -248,7 +266,8 @@ for. The toolbar toggle shades the geometry instead, which is what makes a
 curved primitive read as a shape.
 
 **Results.** The strip along the bottom is live once ``Result`` is chosen in
-``Color by``; until then there is nothing on screen for it to move. The case
+``Color by``, or the heat flows are drawn; until then there is nothing on screen for
+it to move. The case
 combo lists the ``DataModel``\ s already in ``tm.tmm.thermal_data.models`` plus
 the live node state, and the attribute combo lists what that case holds —
 temperature, the heat loads, area, and the rest. The slider snaps to the

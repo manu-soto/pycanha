@@ -213,6 +213,7 @@ def test_reset_puts_everything_back_and_tells_everyone(
         Change.FILTER,
         Change.PICKER,
         Change.EDGES,
+        Change.FLOWS,
     ]
 
 
