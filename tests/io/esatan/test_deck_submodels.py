@@ -8,6 +8,7 @@ person would write for it by hand.
 from __future__ import annotations
 
 import importlib
+import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -337,6 +338,63 @@ def test_what_esatan_refuses_is_an_error(flatten: Callable[..., Flattened]) -> N
     assert _codes(flat, "error") == {"DECK_SUBMODEL_UNKNOWN"}
     flat = flatten(_model(_MAIN_NODES + "$CONDUCTORS\nGL(SUB:7, 1) = 0.1;\n", submodels=_SUB))
     assert _codes(flat, "error") == {"DECK_SUBMODEL_NODE"}
+
+
+def test_the_main_model_names_its_own_nodes(flatten: Callable[..., Flattened]) -> None:
+    """A number that only a submodel's node has is no node of the main model."""
+    sub = _SUB.replace("D1 =", "D11 =").replace("D2 =", "D12 =")
+    assert not _codes(flatten(_model(_MAIN_NODES, submodels=sub)), "error")
+    for reference in (
+        "$CONDUCTORS\nGL(1, 11) = 0.1;\n",
+        "$NODES\nD5 = 'n', T = 1.0, C = 1.0, QI = T12 * 2.0;\n",
+        "$VARIABLES1\n      QI1 = T12\n",
+        "$VARIABLES1\n      QI1 = T12 + T:SUB:11\n",
+        "$VARIABLES1\n      GL(1, 11) = 3.0\n",
+    ):
+        flat = flatten(_model(_MAIN_NODES + reference, submodels=sub))
+        assert _codes(flat, "error") == {"DECK_SUBMODEL_NODE"}, reference
+        assert "SUB:1" in next(m.text for m in flat.messages if m.severity == "error")
+        assert "GL(1,11)=0.1" not in _definitions(flat)
+
+
+def test_what_reads_a_submodels_node_by_its_number_is_left_out(
+    flatten: Callable[..., Flattened],
+) -> None:
+    sub = _SUB.replace("D1 =", "D11 =").replace("D2 =", "D12 =")
+    body = (
+        "$NODES\nD5 = 'n', T = 1.0, C = 1.0, QI = T12 * 2.0;\n"
+        "$CONDUCTORS\nGL(1, 5) = 0.1 * T12;\n"
+        "$VARIABLES1\n      QI1 = T12\n      QI1 = GL(1, 12)\n"
+    )
+    flat = flatten(_model(_MAIN_NODES + body, submodels=sub))
+    assert not re.search(r"\bT12\b|GL\(1, ?12\)", flat.text)
+    # Once for each way of writing it, not for each place.
+    assert len([m for m in flat.messages if m.severity == "error"]) == 2
+
+
+def test_a_fortran_routine_of_the_main_model_is_taken_as_it_is(
+    flatten: Callable[..., Flattened],
+) -> None:
+    sub = _SUB.replace("D1 =", "D11 =").replace("D2 =", "D12 =")
+    routine = (
+        "      SUBROUTINE FOO(T11, R) LANG = FORTRAN\n      DOUBLE PRECISION T11, R\n"
+        "      R = T11\n      RETURN\n      END\n"
+    )
+    flat = flatten(_model(_MAIN_NODES + "$SUBROUTINES\n" + routine, submodels=sub))
+    assert not _codes(flat, "error")
+    assert routine in flat.text
+    after = "      SUBROUTINE BAR LANG = MORTRAN\n      QI1 = T11\n      END\n"
+    flat = flatten(_model(_MAIN_NODES + "$SUBROUTINES\n" + routine + after, submodels=sub))
+    assert _codes(flat, "error") == {"DECK_SUBMODEL_NODE"}
+
+
+def test_the_edits_of_a_format_are_no_entities(flatten: Callable[..., Flattened]) -> None:
+    write = "$VARIABLES1\n      WRITE(6, 900) T1\n900   FORMAT(A11, T11, 1X,\n     &  T12, F8.2)\n"
+    sub = _SUB.replace("$ENDMODEL SUB", write.replace("T11", "T2") + "$ENDMODEL SUB")
+    flat = flatten(_model(_MAIN_NODES + write, submodels=sub))
+    assert not _codes(flat, "error")
+    assert "FORMAT(A11, T11, 1X," in flat.text
+    assert "FORMAT(A11, T2, 1X," in flat.text
 
 
 def test_a_conductor_inside_a_supernode_is_dropped(flatten: Callable[..., Flattened]) -> None:

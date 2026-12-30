@@ -131,6 +131,13 @@ _SCAN_RE = re.compile(
     rf"|(?P<name>(?<![\w.:]){_NAME})",
     re.IGNORECASE,
 )
+_DIGITS_RE = re.compile(r"\d+")
+_FORMAT_RE = re.compile(r"^[ \t]*\d+[ \t]+FORMAT[ \t]*\(", re.IGNORECASE)
+# A routine the compiler takes as it is: its names are no entities of the model.
+_FORTRAN_ROUTINE_RE = re.compile(
+    r"^(?!\s*!).*\b(?:SUBROUTINE|FUNCTION)\b.*\bLANG\s*=\s*FORTRAN\b", re.IGNORECASE
+)
+_ROUTINE_END_RE = re.compile(r"^\s*END\s*(?:(?:SUBROUTINE|FUNCTION)\b.*)?$", re.IGNORECASE)
 _REF_RE = re.compile(rf"^\s*((?:{_NAME}\s*:\s*)*)(\d+|{_NAME})\s*$")
 _NODE_HEAD_RE = re.compile(r"^(\s*)([DBXFJKRH])(\s*)(\d+)\b", re.IGNORECASE)
 _LABEL_RE = re.compile(r"\s*=\s*'(?:[^']|'')*'")
@@ -579,6 +586,10 @@ class _Joiner:
         # (model, node) -> (the supernode it is merged into, the model of the supernode).
         self.merged: dict[tuple[_Model, int], tuple[tuple[_Model, int], _Model]] = {}
         self.offsets: dict[_Model, int] = {}
+        # The number in the joined model -> the submodel's node that has it.
+        self.placed: dict[int, tuple[_Model, int]] = {}
+        # A number that no node of the joined model has.
+        self.no_node = _MAX_NODE_NUMBER
         self.mangled: dict[tuple[_Model, str], str] = {}
         self.alias_mangled: dict[tuple[_Model, str], str] = {}
         self.foreign: set[str] = set()
@@ -596,7 +607,9 @@ class _Joiner:
         self.messages.append(Message("warning", code, text))
 
     def error(self, code: str, text: str) -> None:
-        self.messages.append(Message("error", code, text))
+        message = Message("error", code, text)
+        if message not in self.messages:
+            self.messages.append(message)
 
     # -- what each model defines
 
@@ -769,6 +782,13 @@ class _Joiner:
             if clashes:
                 raise EsatanParseError(self._clash_text(clashes, "these submodel_numbers"))
         self.offsets[self.main] = 0
+        self.placed = {
+            self.offsets[model] + number: (model, number)
+            for model, number in survivors
+            if model is not self.main
+        }
+        while self.no_node in self.placed or self.no_node in self.main.nodes:
+            self.no_node -= 1
         highest = max((self.offsets[m] + n for m, n in survivors), default=0)
         if highest > _MAX_NODE_NUMBER:
             msg = (
@@ -867,6 +887,30 @@ class _Joiner:
             merged = True
         return _Ref(key[0], key[1], merged)
 
+    def _only_a_submodels(self, number: int) -> bool:
+        """Whether a submodel's node, and none of the main model, has ``number``."""
+        return number in self.placed and number not in self.main.nodes
+
+    def _names_a_submodels_node(self, number: int, where: str) -> bool:
+        """Report a node number of the main model's text that only a submodel's node has.
+
+        In the joined model it would be taken for that node; ESATAN-TMS
+        refuses it, for the main model names the nodes of its submodels
+        through theirs.
+        """
+        if not self._only_a_submodels(number):
+            return False
+        model, own = self.placed[number]
+        advice = f"which is written {model.label}:{own}"
+        if where.upper() in self.main.defined:
+            advice = "and ESATAN-TMS takes no constant or array called as an entity of a node"
+        self.error(
+            "DECK_SUBMODEL_NODE",
+            f"main model: {where}: {number} is no node of the main model; the joined model has "
+            f"it for node {own} of {model.label}, {advice}",
+        )
+        return True
+
     def _where(self, model: _Model) -> str:
         return "main model" if model is self.main else f"submodel {model.label}"
 
@@ -879,6 +923,8 @@ class _Joiner:
                 number = int(match.group(2))
                 if number in scope.nodes:
                     return written, _Ref(scope, number, False), False
+                if self._names_a_submodels_node(number, where):
+                    return str(self.no_node), None, True
             return written, None, False
         ref = self.resolve_node(scope, written, where)
         if ref is None:
@@ -894,10 +940,19 @@ class _Joiner:
         """``text`` of ``scope`` with its references written for the joined model."""
         if not operations:
             return self._rewrite_code(scope, text)
-        return "\n".join(self._rewrite_statement(scope, lines) for lines in _statements(text))
+        out = []
+        as_it_is = False
+        for lines in _statements(text):
+            if scope is self.main and _FORTRAN_ROUTINE_RE.match(" ".join(lines)):
+                as_it_is = True
+            out.append("\n".join(lines) if as_it_is else self._rewrite_statement(scope, lines))
+            as_it_is = as_it_is and _ROUTINE_END_RE.match(lines[0]) is None
+        return "\n".join(out)
 
     def _rewrite_statement(self, scope: _Model, lines: list[str]) -> str:
         """A statement of an operations block, on as many lines as it has."""
+        if _FORMAT_RE.match(lines[0]):  # Its T10 and A10 are a column and a width.
+            return "\n".join(lines)
         if len(lines) == 1:
             line = lines[0]
             if is_fortran_comment_line(line):
@@ -920,7 +975,12 @@ class _Joiner:
         A name or a reference that goes on from one line to the next is written
         whole on the line it starts in.
         """
-        if scope is self.main and ":" not in text and not breaks:
+        if (
+            scope is self.main
+            and ":" not in text
+            and not breaks
+            and not any(map(self._only_a_submodels, map(int, _DIGITS_RE.findall(text))))
+        ):
             return text
         out: list[str] = []
         pending = list(breaks)
@@ -1041,6 +1101,9 @@ class _Joiner:
 
     def _entity(self, scope: _Model, match: re.Match[str]) -> str:
         if scope is self.main:
+            if self._names_a_submodels_node(int(match.group("number")), match.group(0)):
+                # As a name without a value: what reads it is left out too.
+                return f"{match.group('ename')}{self.no_node}"
             return match.group(0)
         ref = self.resolve_node(scope, match.group("number"), match.group(0))
         if ref is None:
