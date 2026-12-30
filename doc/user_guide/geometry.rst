@@ -289,3 +289,4 @@ Next
 
 :doc:`conduction` generates a TMM from the geometry.
 :doc:`/import_export/index` reads geometry from ESATAN-TMS and STEP-TAS files.
+:doc:`scenarios` saves it whole in a file, with the rest of the model.

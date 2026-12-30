@@ -235,26 +235,44 @@ at that moment, and the first calculation starts from them. After a change to
 the scenario, ``hot.write(model)`` again.
 
 The model read is a new one, with the nodes, the couplings, the submodels, the
-parameters, the tables, the formulas and the heaters as they were when it was
-saved, and a solve that starts there gives the same temperatures. Who made each
-value is in the file too, so the loads of an orbit or the modes of a scenario
-can be written into it again, and what the user gave stays. For a model alone,
-save it with an empty scenario: ``sc.Scenario().save("model.json", model)``.
+parameters, the tables, the formulas, the heaters and the geometry as they were
+when it was saved, and a solve that starts there gives the same temperatures.
+Who made each value is in the file too, so the loads of an orbit or the modes of
+a scenario can be written into it again, and what the user gave stays. For a
+model alone, save it with an empty scenario:
+``sc.Scenario().save("model.json", model)``.
+
+The geometry is the tree of ``model.gmm``, with the shape, the place, the
+thermal mesh and the materials of each item, the cuts, and what goes beside the
+tree: the nodes without geometry, the edge interfaces, the lumped solids and the
+tables of temperature. Its numbers are read back exactly, so its triangles and
+the network built from it are the same, and items that shared a material still
+share it. The triangles are not in the file, nor is what was traced on them,
+such as a tracer or its view factors. In the file an item gives only the
+settings of its thermal mesh that are not as in ``thermal_mesh``, beside
+``children``, which has them all.
 
 ``save`` returns what the model has and the file cannot keep, with a warning
 then and another one each time the model is read:
 
-* the geometry: the nodes and the couplings made from it are in the file, its
-  surfaces and materials are not;
 * the formulas that are Python functions, and the callbacks;
 * the tables of ``model.tmm.thermal_data``;
 * the one-way couplings of a model with nodes in submodels, which pycanha-core
   neither lists nor solves;
 * that a thermostat was left on, or off, when a transient of the model read will
-  start with the other, its ``initially_on``.
+  start with the other, its ``initially_on``;
+* the optical materials that single faces had before the cuts of their thermal
+  mesh were changed, if those faces are no longer there;
+* that an item, a group or a material is of a class of your own: it is read as
+  the class of pycanha that it derives from.
+
+The orientation of a cube is another one of those in about one of every million
+that are turned any way: pycanha-core may round its last digit when it is read.
 
 It refuses a model that could not be read back the same, and leaves a file that
 was there as it was. So it is with a formula that cannot run, or that has a
-parameter which was renamed later: add it again with the new name. The settings
-of the model's own solvers, the totals of the heaters and the results are never
-in the file; the results have their own (:doc:`/import_export/results_hdf5`).
+parameter which was renamed later: add it again with the new name. It is so too
+with an item that is in two groups, or a cutter that is no longer a closed
+solid. The settings of the model's own solvers, the totals of the heaters and
+the results are never in the file; the results have their own
+(:doc:`/import_export/results_hdf5`).

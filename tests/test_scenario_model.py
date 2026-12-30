@@ -323,7 +323,13 @@ def test_a_mathematical_model_alone(tmp_path: Path) -> None:
     model = _model()
     sc.Scenario().save(tmp_path / "whole.json", model)
     sc.Scenario().save(tmp_path / "alone.json", model.tmm)
-    assert (tmp_path / "alone.json").read_bytes() == (tmp_path / "whole.json").read_bytes()
+    whole, alone = (
+        json.loads((tmp_path / f"{name}.json").read_text(encoding="utf-8"))["model"]
+        for name in ("whole", "alone")
+    )
+    assert whole.pop("geometry")["children"] == []
+    assert alone == whole
+    assert sc.load_model(tmp_path / "alone.json").gmm.name == "sat"
 
 
 def test_both_names(tmp_path: Path) -> None:
@@ -433,10 +439,6 @@ def _with_a_flow_and_a_submodel(model: pc.ThermalModel) -> None:
     model.tmm.one_way_couplings.add_coupling(20, 10, 0.7)
 
 
-def _with_geometry(model: pc.ThermalModel) -> None:
-    model.gmm.add_non_geometric_node(pcc.gmm.NonGeometricNode("box", 30))
-
-
 @pytest.mark.parametrize(
     ("add", "named"),
     [
@@ -447,7 +449,6 @@ def _with_geometry(model: pc.ThermalModel) -> None:
         (_with_a_derivative_of_nothing, "the derivatives with respect to gone"),
         (_with_data, "the table measured of thermal_data"),
         (_with_a_flow_and_a_submodel, "the one-way couplings, which nothing lists"),
-        (_with_geometry, "the geometry"),
     ],
 )
 def test_what_the_file_cannot_keep_is_said(

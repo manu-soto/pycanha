@@ -20,7 +20,9 @@ if TYPE_CHECKING:
     from types import UnionType
 
 _FORMAT: Final = "pycanha-scenario"
-_FORMAT_VERSION: Final = 1
+#: The versions of the format that are read. A file has the second when it has the geometry of its
+#: model, which a pycanha that only reads the first would leave out and not say.
+_FORMAT_VERSIONS: Final = (1, 2)
 
 #: The classes a file may hold.
 _CLASSES: Final[dict[str, type]] = {
@@ -51,7 +53,8 @@ def write(
     filepath: str | Path, values: Mapping[str, object], model: Mapping[str, Any] | None = None
 ) -> None:
     """Write ``values`` by name, and ``model``, of numbers, texts, lists and dictionaries."""
-    head = {"format": _FORMAT, "format_version": _FORMAT_VERSION, "pycanha_version": __version__}
+    version = _FORMAT_VERSIONS[model is not None and "geometry" in model]
+    head = {"format": _FORMAT, "format_version": version, "pycanha_version": __version__}
     saved = head | {name: _encoded(value) for name, value in values.items()}
     if model is not None:
         saved["model"] = model
@@ -105,8 +108,12 @@ def _saved(filepath: str | Path) -> dict[str, Any]:
         msg = f"{filepath!s} is not a pycanha scenario file"
         raise ValueError(msg)
     file_version = saved.pop("format_version", None)
-    if file_version != _FORMAT_VERSION:
-        msg = f"{filepath!s} is format version {file_version}; this pycanha reads {_FORMAT_VERSION}"
+    if file_version not in _FORMAT_VERSIONS:
+        known = " and ".join(map(str, _FORMAT_VERSIONS))
+        msg = f"{filepath!s} is format version {file_version}; this pycanha reads {known}"
+        raise ValueError(msg)
+    if file_version == _FORMAT_VERSIONS[1] and "geometry" not in saved.get("model", ()):
+        msg = f"{filepath!s} is format version {file_version} and has no geometry in its model"
         raise ValueError(msg)
     saved.pop("pycanha_version", None)
     return saved
