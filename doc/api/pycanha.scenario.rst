@@ -5,7 +5,7 @@
 
 A mission, the operating modes of the spacecraft, its heaters, when each mode is
 on and what to calculate, in one object and one file, which may hold the thermal
-model too. See :doc:`/user_guide/scenarios`.
+model too, with its geometry. See :doc:`/user_guide/scenarios`.
 
 .. autoclass:: Scenario
    :members:

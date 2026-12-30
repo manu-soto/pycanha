@@ -515,7 +515,7 @@ def test_a_file_that_cannot_be_written_or_read(tmp_path: Path) -> None:
     sun = {"type": "Sun"}
     for changed, message in (
         ({"format": "other"}, "not a pycanha scenario"),
-        ({"format_version": 2}, "version 2"),
+        ({"format_version": 3}, "version 3; this pycanha reads 1 and 2"),
         ({"mission": {"type": "Rover"}}, "a Rover"),
         ({"mission": {"type": "Mission", "planet": sun}}, "planet of a Mission is a Planet"),
         ({"mission": sun | {"infinitely_far": "false"}}, "infinitely_far of a Sun is a bool"),

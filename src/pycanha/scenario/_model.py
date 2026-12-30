@@ -12,7 +12,10 @@ import pycanha_core as pcc
 
 from .. import log
 from ..thermalmodel import ThermalModel
+from ..tmm import ThermalMathematicalModel
 from ..tmm import keys as node_keys
+from . import _geometry
+from ._values import floats, json_numbers, json_table, read_table
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -62,7 +65,7 @@ def encoded(model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel) -> d
     It is read back here, so that no file is written that could not be read.
     """
     tmm = model.tmm if isinstance(model, pcc.tmm.ThermalModel) else model
-    saved = {
+    saved: dict[str, Any] = {
         "name": model.name,
         "tmm_name": tmm.name,
         "left_out": _left_out(model, tmm),
@@ -83,6 +86,9 @@ def encoded(model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel) -> d
         "heaters_active": tmm.heaters.active,
         "heaters": [_heater(tmm.heaters, name) for name in tmm.heaters.names],
     }
+    if isinstance(model, pcc.tmm.ThermalModel):
+        saved["geometry"], left_out = _geometry.encoded(model.gmm)
+        saved["left_out"] += left_out
     try:
         _decoded(saved)
     except _ERRORS as error:
@@ -130,29 +136,12 @@ def _left_out(model: Any, tmm: pcc.tmm.ThermalMathematicalModel) -> list[str]:
         ):
             now, then = ("on", "off") if status.on else ("off", "on")
             found.append(f"that the heater {name} is {now}: a transient will start with it {then}")
-    gmm = getattr(model, "gmm", None)
-    if gmm is not None and (
-        gmm.children
-        or gmm.lumped_solids
-        or gmm.edge_interfaces
-        or gmm.non_geometric_nodes
-        or gmm.temperature_tables
-    ):
-        found.append("the geometry")
     return found
 
 
 def _with_maker(row: list[Any], maker: str) -> list[Any]:
     """``row`` and who made it, which goes without saying when it is the user."""
     return row if maker == "USER" else [*row, maker]
-
-
-def _numbers(values: NDArray[np.float64]) -> list[float | str]:
-    """The values as JSON numbers; JSON has none for those that are not finite: their text."""
-    listed: list[float | str] = values.tolist()
-    if not np.isfinite(values).all():
-        listed = [v if math.isfinite(v) else repr(v) for v in values.tolist()]
-    return listed
 
 
 def _labels(tmm: pcc.tmm.ThermalMathematicalModel, keys: NDArray[np.int64]) -> Labels:
@@ -186,7 +175,7 @@ def _nodes(tmm: pcc.tmm.ThermalMathematicalModel) -> dict[str, Any]:
             pairs = zip(made, values.tolist(), strict=True)
             made = ["USER" if maker == "NONE" and value else maker for maker, value in pairs]
         if values.any() or set(made) - {"NONE"}:
-            columns[name] = _numbers(values)
+            columns[name] = json_numbers(values)
             makers[name] = made[0] if len(set(made)) == 1 else made
     rows = [list(row) for row in zip(*columns.values(), strict=True)]
     return {"columns": list(columns), "makers": makers, "rows": rows}
@@ -197,7 +186,7 @@ def _couplings(tmm: pcc.tmm.ThermalMathematicalModel, couplings: Any) -> list[li
     matrices, block = couplings.matrices(), pcc.tmm.CouplingBlock
     made = [matrices.sources(b).laid_out() for b in (block.DD, block.DB, block.BB)]
     names = {int(origin.value): name for name, origin in _MAKERS.items()}
-    rows = zip(_labels(tmm, first), _labels(tmm, second), _numbers(values), strict=True)
+    rows = zip(_labels(tmm, first), _labels(tmm, second), json_numbers(values), strict=True)
     return [
         _with_maker(list(row), names[maker])
         for row, maker in zip(rows, np.concatenate(made).tolist(), strict=True)
@@ -210,7 +199,7 @@ def _one_way(tmm: pcc.tmm.ThermalMathematicalModel) -> list[list[Any]]:
         # Then the core lists none, nor solves a model that has any.
         return []
     upstream, downstream, values = tmm.one_way_couplings.to_arrays()
-    rows = zip(upstream.tolist(), downstream.tolist(), _numbers(values), strict=True)
+    rows = zip(upstream.tolist(), downstream.tolist(), json_numbers(values), strict=True)
     return [list(row) for row in rows]
 
 
@@ -224,7 +213,7 @@ def _parameters(parameters: pcc.parameters.Parameters) -> dict[str, Any]:
             saved[name] = {
                 "type": value.dtype.name,
                 "shape": list(value.shape),
-                "array": [_numbers(row) for row in value],
+                "array": json_numbers(value),
             }
         elif isinstance(value, float) and not math.isfinite(value):
             saved[name] = {"float": repr(value)}
@@ -263,15 +252,11 @@ def _formulas(tmm: pcc.tmm.ThermalMathematicalModel) -> list[list[str]]:
 
 
 def _table(table: pcc.parameters.Table) -> dict[str, Any]:
-    data = table.lookup_table
     return {
         "name": table.name,
         "evaluated_at": table.evaluated_at,
         "made_by": table.origin.name,
-        "interpolation": data.interpolation_method.name,
-        "extrapolation": data.extrapolation_method.name,
-        "x": _numbers(np.asarray(data.x)),
-        "y": _numbers(np.asarray(data.y)),
+        **json_table(table.lookup_table),
     }
 
 
@@ -313,8 +298,14 @@ def decoded(saved: Mapping[str, Any], filepath: str | Path) -> ThermalModel:
 
 
 def _decoded(saved: Mapping[str, Any]) -> ThermalModel:
-    model = ThermalModel(saved["name"])
-    tmm = model.tmm
+    name = saved["name"]
+    if "geometry" in saved:
+        tmm, gmm = ThermalMathematicalModel(name), _geometry.decoded(saved["geometry"])
+        model = ThermalModel(name, tmm, gmm)
+    else:
+        # A mathematical model alone, or a file of version 1.
+        model = ThermalModel(name)
+        tmm = model.tmm
     tmm.name = saved["tmm_name"]
     tmm.stefan_boltzmann = saved["stefan_boltzmann"]
     submodels = {name: tmm.add_submodel(name) for name in saved["submodels"]}
@@ -342,10 +333,6 @@ def _decoded(saved: Mapping[str, Any]) -> ThermalModel:
         tmm.heaters.define(name, _filled(_HEATERS[kind](), settings))
     tmm.heaters.active = saved["heaters_active"]
     return model
-
-
-def _floats(values: Iterable[float | str]) -> NDArray[np.float64]:
-    return np.array([float(value) for value in values], dtype=np.float64)
 
 
 def _split(
@@ -396,7 +383,7 @@ def _add_nodes(
         )
         _check(report, "nodes given twice")
     for name, given in columns.items():
-        values, attribute = _floats(given), _ATTRIBUTES[name]
+        values, attribute = floats(given), _ATTRIBUTES[name]
         makers = np.broadcast_to(np.array(saved["makers"][name]), len(values))
         for maker in np.unique(makers).tolist():
             these = makers == maker
@@ -422,7 +409,7 @@ def _add_couplings(
 ) -> None:
     first, second, given = zip(*rows, strict=True)
     (n_1, s_1), (n_2, s_2) = _split(submodels, first), _split(submodels, second)
-    values = _floats(given)
+    values = floats(given)
     # A formula may have left a value that is refused from anyone else.
     refused = ~(np.isfinite(values) & (values >= 0.0))
     allowed = np.where(refused, 0.0, values)
@@ -492,13 +479,7 @@ def _add_tables(parameters: pcc.parameters.Parameters, tables: Iterable[dict[str
             raise ValueError(msg)
         for saved in ready:
             del pending[saved["name"].lower()]
-            data = pcc.tmm.LookupTable1D(
-                _floats(saved["x"]),
-                _floats(saved["y"]),
-                pcc.tmm.InterpolationMethod[saved["interpolation"]],
-                pcc.tmm.ExtrapolationMethod[saved["extrapolation"]],
-            )
-            given = (saved["name"], data, saved["evaluated_at"])
+            given = (saved["name"], read_table(saved), saved["evaluated_at"])
             if saved["made_by"] == "USER":
                 parameters.add_table(*given)
             else:

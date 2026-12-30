@@ -210,12 +210,14 @@ class Scenario:
         class of the user cannot be saved.
 
         With ``model`` the thermal model is in the file too, as it is now, for
-        :func:`load_model`. Returns what the model has and the file cannot keep,
-        which is also a warning here and when it is read: its geometry, the
-        formulas that are Python functions, the callbacks, the tables of
-        ``thermal_data``, the one-way couplings if a submodel has nodes and that
-        a thermostat was left in another state than its ``initially_on``. A model
-        that could not be read back the same is refused with a ValueError.
+        :func:`load_model`, with its geometry. Returns what the model has and
+        the file cannot keep, which is also a warning here and when it is read:
+        the formulas that are Python functions, the callbacks, the tables of
+        ``thermal_data``, the one-way couplings if a submodel has nodes, that a
+        thermostat was left in another state than its ``initially_on``, the
+        optical materials of faces that a thermal mesh no longer has and the
+        classes of the user in the geometry. A model that could not be read back
+        the same is refused with a ValueError.
         """
         saved = None if model is None else _model.encoded(model)
         _file.write(filepath, {f.name: getattr(self, f.name) for f in fields(self)}, saved)
@@ -432,8 +434,8 @@ def load_model(filepath: str | Path) -> ThermalModel:
     """The thermal model of a file written by :meth:`Scenario.save`, as a new one.
 
     It has the name, the nodes, couplings, submodels, parameters, tables,
-    formulas and heaters of the one saved, and each value the same maker, so
-    that whoever wrote it can write it again. Results, the settings of its
-    solvers and the totals of the heaters are not in the file.
+    formulas, heaters and geometry of the one saved, and each value the same
+    maker, so that whoever wrote it can write it again. Results, the settings of
+    its solvers and the totals of the heaters are not in the file.
     """
     return _model.decoded(_file.read_model(filepath), filepath)
