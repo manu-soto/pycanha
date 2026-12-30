@@ -40,7 +40,7 @@ import numpy as np
 from . import functions
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Iterable
 
 __all__ = [
     "INTEGER_MAX",
@@ -49,6 +49,7 @@ __all__ = [
     "evaluate",
     "fold_integers",
     "has_names",
+    "in_reals",
     "truncating_literal_division",
     "untyped_kind",
 ]
@@ -129,32 +130,70 @@ def evaluate(
     """
     tree, literals = _parse(expr, single_precision=single_precision)
 
+    def name_value(name: str) -> Value:
+        placeholder = _PLACEHOLDER_RE.fullmatch(name)
+        if placeholder is not None:
+            return literals[int(placeholder.group(1))][0]
+        if names is None:
+            msg = f"{expr!r}: {name} is not known"
+            raise FortranError(msg)
+        return names(name)
+
+    def call_value(name: str, args: tuple[Value, ...]) -> Value:
+        if calls is None:
+            msg = f"{expr!r}: {name}(...) is not known"
+            raise FortranError(msg)
+        return _function(name, args) if name in functions.NAMES else calls(name, args)
+
     def value_of(node: ast.AST) -> Value:
         if isinstance(node, ast.Name):
-            placeholder = _PLACEHOLDER_RE.fullmatch(node.id)
-            if placeholder is not None:
-                return literals[int(placeholder.group(1))][0]
-            if names is None:
-                msg = f"{expr!r}: {node.id} is not known"
-                raise FortranError(msg)
-            return names(node.id)
+            return name_value(node.id)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
             operand = value_of(node.operand)
             return operand if isinstance(node.op, ast.UAdd) else Value(operand.kind, -operand.value)
-        if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
+        if isinstance(node, _Chain):
+            value = value_of(node.operands[0])
+            for op, operand in zip(node.operators, node.operands[1:], strict=True):
+                value = _binary(op, value, value_of(operand))
+            return value
+        if isinstance(node, ast.BinOp):
             return _binary(type(node.op), value_of(node.left), value_of(node.right))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
-            if calls is None:
-                msg = f"{expr!r}: {node.func.id}(...) is not known"
-                raise FortranError(msg)
-            args = tuple(value_of(arg) for arg in node.args)
-            if node.func.id in functions.NAMES:
-                return _function(node.func.id, args)
-            return calls(node.func.id, args)
-        msg = f"{expr!r}: {ast.unparse(node)!r} is not arithmetic"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            return call_value(node.func.id, tuple(value_of(arg) for arg in node.args))
+        raise AssertionError(node)  # _flat() left no other.
+
+    return value_of(tree)
+
+
+def in_reals(expr: str, names: Callable[[str], float]) -> float:
+    """``expr`` in real numbers, the integers too: ``7 / 2`` is 3.5.
+
+    So ESATAN-TMS's preprocessor computes an expression of literals.  A
+    function is refused with a :class:`FortranError`.
+    """
+    tree, literals = _parse(expr, single_precision=False)
+
+    def value_of(node: ast.AST) -> float:
+        if isinstance(node, ast.Name):
+            placeholder = _PLACEHOLDER_RE.fullmatch(node.id)
+            if placeholder is None:
+                return names(node.id)
+            return float(literals[int(placeholder.group(1))][0].value)
+        if isinstance(node, _Chain):
+            value = value_of(node.operands[0])
+            for op, operand in zip(node.operators, node.operands[1:], strict=True):
+                value = _OPERATORS[op](value, value_of(operand))
+            return value
+        if isinstance(node, ast.BinOp):
+            power: float = value_of(node.left) ** value_of(node.right)
+            return power
+        if isinstance(node, ast.UnaryOp):
+            operand = value_of(node.operand)
+            return -operand if isinstance(node.op, ast.USub) else operand
+        msg = f"{expr!r}: a function is not known here"
         raise FortranError(msg)
 
-    return value_of(tree.body)
+    return value_of(tree)
 
 
 def fold_integers(
@@ -189,22 +228,38 @@ def fold_integers(
     folded_any = False
     integer_value = _integer_parts(literals, integer, integer_call)
 
-    def same_in_doubles(node: ast.AST) -> bool:
-        exact = isinstance(node, ast.Name | ast.UnaryOp) or (
-            isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub | ast.Mult)
-        )
-        return exact and any(isinstance(n, ast.Name) and n.id in kept for n in ast.walk(node))
+    def stays(node: ast.AST) -> bool:
+        return any(isinstance(n, ast.Name) and n.id in kept for n in ast.walk(node))
 
     class _Folder(ast.NodeTransformer):
         def visit(self, node: ast.AST) -> ast.AST:
-            nonlocal folded_any
-            if isinstance(node, (ast.BinOp, ast.Name, ast.Call, ast.UnaryOp)):
-                value = None if _is_literal(node) else integer_value(node)
-                if value is not None and not same_in_doubles(node):
-                    folded_any = True
-                    folded_names.update(_names_read(node))
-                    return ast.Constant(value)
+            if isinstance(node, _Chain):
+                node = self._folded_start(node)
+            elif not _is_literal(node):
+                value = integer_value(node)
+                in_doubles = isinstance(node, ast.Name | ast.UnaryOp) and stays(node)
+                if value is not None and not in_doubles:
+                    return self._folded(value, [node])
             return super().generic_visit(node)
+
+        def _folded_start(self, chain: _Chain) -> ast.expr:
+            """``chain`` with the integer operations it starts with folded."""
+            starts = _integer_starts(chain, integer_value)
+            staying = next((i for i, one in enumerate(chain.operands) if stays(one)), len(starts))
+            for count in range(len(starts), 1, -1):
+                # The result of the last operation, unless it is the same in doubles.
+                if count <= staying or chain.operators[count - 2] is ast.Div:
+                    start = self._folded(starts[count - 1], chain.operands[:count])
+                    rest = chain.operands[count:]
+                    return _Chain([start, *rest], chain.operators[count - 1 :]) if rest else start
+            return chain
+
+        def _folded(self, value: int, nodes: Iterable[ast.AST]) -> ast.expr:
+            nonlocal folded_any
+            folded_any = True
+            for node in nodes:
+                folded_names.update(_names_read(node))
+            return ast.Constant(value)
 
     try:
         new_tree = _Folder().visit(tree)
@@ -212,7 +267,7 @@ def fold_integers(
         return expr, set()
     if not folded_any:
         return expr, set()
-    text = ast.unparse(new_tree)
+    text = _text(new_tree)
     return _PLACEHOLDER_RE.sub(lambda m: literals[int(m.group(1))][1], text), folded_names
 
 
@@ -227,13 +282,19 @@ def truncating_literal_division(expr: str) -> bool:
         return False
     integer_value = _integer_parts(literals, lambda _name: None)
     for node in ast.walk(tree):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            try:
-                left, right = integer_value(node.left), integer_value(node.right)
-            except FortranError:
-                continue
-            if left is not None and right is not None and right != 0 and left % right:
-                return True
+        if not isinstance(node, _Chain):
+            continue
+        try:
+            value = integer_value(node.operands[0])
+            for op, operand in zip(node.operators, node.operands[1:], strict=True):
+                other = integer_value(operand)
+                if value is None or other is None:
+                    break
+                if op is ast.Div and other != 0 and value % other:
+                    return True
+                value = _integer(op, value, other)
+        except FortranError:
+            continue
     return False
 
 
@@ -257,7 +318,10 @@ def _integer_parts(
             operand = integer_value(node.operand)
             if operand is not None:
                 value = operand if isinstance(node.op, ast.UAdd) else -operand
-        elif isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
+        elif isinstance(node, _Chain):
+            starts = _integer_starts(node, integer_value)
+            value = starts[-1] if len(starts) == len(node.operands) else None
+        elif isinstance(node, ast.BinOp):
             left, right = integer_value(node.left), integer_value(node.right)
             if left is not None and right is not None:
                 value = _integer(type(node.op), left, right)
@@ -273,6 +337,17 @@ def _integer_parts(
         return value
 
     return integer_value
+
+
+def _integer_starts(chain: _Chain, integer_value: Callable[[ast.AST], int | None]) -> list[int]:
+    """What the first operand gives, the first two..., as far as they are integers."""
+    starts: list[int] = []
+    for index, operand in enumerate(chain.operands):
+        value = integer_value(operand)
+        if value is None:
+            break
+        starts.append(_integer(chain.operators[index - 1], starts[-1], value) if starts else value)
+    return starts
 
 
 def _integer_function(name: str, args: tuple[int, ...]) -> int | None:
@@ -325,7 +400,153 @@ def _is_literal(node: ast.AST) -> bool:
     return isinstance(node, ast.Name) and _is_placeholder(node)
 
 
-def _parse(expr: str, *, single_precision: bool) -> tuple[ast.Expression, list[tuple[Value, str]]]:
+class _Chain(ast.expr):
+    """``a + b - c`` or ``a * b / c``: operands, and the operators between them from the left.
+
+    As binary operations a long sum is a tree as deep as it has terms, which
+    neither Python's parser nor a function that calls itself can follow.
+    """
+
+    _fields = ("operands",)
+
+    def __init__(self, operands: list[ast.expr], operators: list[type[ast.operator]]) -> None:
+        super().__init__()
+        self.operands = operands
+        self.operators = operators
+
+
+_SUM: Final = (ast.Add, ast.Sub)
+_PRODUCT: Final = (ast.Mult, ast.Div)
+_SYMBOLS: Final[dict[type[ast.operator], str]] = {
+    ast.Add: " + ",
+    ast.Sub: " - ",
+    ast.Mult: " * ",
+    ast.Div: " / ",
+}
+#: The terms of a sum from which it is cut before Python parses it.
+_LONG_SUM: Final = 200
+
+
+def _flat(node: ast.expr, expr: str) -> ast.expr:
+    """``node`` with its sums and products as chains; an error for what is not arithmetic."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (*_SUM, *_PRODUCT)):
+        level = _SUM if isinstance(node.op, _SUM) else _PRODUCT
+        operands: list[ast.expr] = []
+        operators: list[type[ast.operator]] = []
+        first: ast.expr = node
+        while isinstance(first, ast.BinOp) and isinstance(first.op, level):
+            operands.append(_flat(first.right, expr))
+            operators.append(type(first.op))
+            first = first.left
+        operands.append(_flat(first, expr))
+        return _Chain(operands[::-1], operators[::-1])
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+        return ast.BinOp(_flat(node.left, expr), node.op, _flat(node.right, expr))
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        return ast.UnaryOp(node.op, _flat(node.operand, expr))
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+        return ast.Call(node.func, [_flat(arg, expr) for arg in node.args], [])
+    if isinstance(node, ast.Name):
+        return node
+    msg = f"{expr!r}: {ast.unparse(node)!r} is not arithmetic"
+    raise FortranError(msg)
+
+
+def _text(node: ast.AST) -> str:
+    """The expression of a tree of :func:`_flat`, spaced as ``ast.unparse`` does."""
+    if isinstance(node, _Chain):
+        product = node.operators[0] in _PRODUCT
+        parts: list[str] = []
+        for index, operand in enumerate(node.operands):
+            if index:
+                parts.append(_SYMBOLS[node.operators[index - 1]])
+            # A product needs no parentheses in a sum; a sum does everywhere.
+            inside = isinstance(operand, _Chain) and (product or operand.operators[0] in _SUM)
+            parts.append(f"({_text(operand)})" if inside else _text(operand))
+        return "".join(parts)
+    if isinstance(node, ast.BinOp):
+        base, exponent = _text(node.left), _text(node.right)
+        if isinstance(node.left, (_Chain, ast.BinOp, ast.UnaryOp)) or base.startswith("-"):
+            base = f"({base})"
+        return (
+            f"{base} ** ({exponent})" if isinstance(node.right, _Chain) else f"{base} ** {exponent}"
+        )
+    if isinstance(node, ast.UnaryOp):
+        operand = _text(node.operand)
+        sign = "-" if isinstance(node.op, ast.USub) else "+"
+        return f"{sign}({operand})" if isinstance(node.operand, _Chain) else f"{sign}{operand}"
+    if isinstance(node, ast.Call):
+        return f"{_text(node.func)}({', '.join(_text(arg) for arg in node.args)})"
+    return ast.unparse(node)
+
+
+_CUT_RE: Final = re.compile(r"[(),]|(?<=[\w)]) ?(?P<sign>[+-])")
+_GROUP_RE: Final = re.compile(r"_G(\d+)_")
+
+
+def _cut(text: str) -> tuple[list[str], list[type[ast.operator]], list[str]]:
+    """The terms of the sum ``text`` is, the signs between them and what its parentheses hold.
+
+    Each argument of a call is a part of its own.  In the terms ``_G0_``,
+    ``_G1_``... stand for those parts.
+    """
+    terms: list[str] = []
+    signs: list[type[ast.operator]] = []
+    groups: list[str] = []
+    term = ""
+    depth = start = 0
+    for match in _CUT_RE.finditer(text):
+        piece = match.group(0)
+        if piece == ")":
+            depth -= 1
+        if (depth == 0 and piece != "(") or (depth == 1 and piece == ","):
+            if piece in "),":
+                if text[start : match.start()].strip():
+                    term += f"_G{len(groups)}_"
+                    groups.append(text[start : match.start()])
+                term += piece
+            else:
+                terms.append(term + text[start : match.start()])
+                signs.append(ast.Add if match.group("sign") == "+" else ast.Sub)
+                term = ""
+            start = match.end()
+        elif piece == "(":
+            depth += 1
+            if depth == 1:
+                term += text[start : match.end()]
+                start = match.end()
+    return [*terms, term + text[start:]], signs, groups
+
+
+def _parsed(text: str, expr: str) -> ast.expr:
+    """The tree Python's parser gives ``text``, a part of ``expr``."""
+    try:
+        return _flat(ast.parse(text.strip(), mode="eval").body, expr)
+    except SyntaxError as exc:
+        msg = f"cannot read {expr!r} as arithmetic"
+        raise FortranError(msg) from exc
+    except (RecursionError, MemoryError) as exc:
+        msg = f"{expr[:60]!r}...: a term has more factors than can be read"
+        raise FortranError(msg) from exc
+
+
+def _tree(text: str, expr: str) -> ast.expr:
+    """The tree of ``text``, a part of ``expr`` with the literals replaced."""
+    if text.count("+") + text.count("-") <= _LONG_SUM:
+        return _parsed(text, expr)
+    terms, signs, groups = _cut(text)
+    parts = [_tree(group, expr) for group in groups]
+
+    class _Parts(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.expr:
+            group = _GROUP_RE.fullmatch(node.id)
+            return node if group is None else parts[int(group.group(1))]
+
+    trees = [_Parts().visit(_parsed(term, expr)) for term in terms]
+    return _Chain(trees, signs) if signs else trees[0]
+
+
+def _parse(expr: str, *, single_precision: bool) -> tuple[ast.expr, list[tuple[Value, str]]]:
     """The expression's tree, its numeric literals replaced by placeholders."""
     if "'" in expr or '"' in expr or re.search(r"\.[A-Za-z]+\.", expr):
         msg = f"{expr!r}: only arithmetic is evaluated"
@@ -336,14 +557,9 @@ def _parse(expr: str, *, single_precision: bool) -> tuple[ast.Expression, list[t
         literals.append((_literal(match, single_precision=single_precision), match.group(0)))
         return f"_L{len(literals) - 1}_"
 
-    try:
-        # An expression of a file may take several lines, which Python's may not.
-        text = _LITERAL_RE.sub(placeholder, " ".join(expr.split()))
-        tree = ast.parse(text, mode="eval")
-    except SyntaxError as exc:
-        msg = f"cannot read {expr!r} as arithmetic"
-        raise FortranError(msg) from exc
-    return tree, literals
+    # In this order: the literals are found as their text is replaced.
+    text = _LITERAL_RE.sub(placeholder, " ".join(expr.split()))
+    return _tree(text, expr), literals
 
 
 def _literal(match: re.Match[str], *, single_precision: bool) -> Value:

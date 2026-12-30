@@ -23,6 +23,13 @@ def test_assignments_follow_fortran_typing() -> None:
     assert m["Q"] == 0.35199999809265137
 
 
+def test_a_long_sum_is_computed_from_the_left() -> None:
+    m = Constants(R=2.0, S=1.0)
+    lines = "\n     &".join(["+R"] * 900)
+    _run(m, "S = 7 / 2" + "\n     &" + lines)
+    assert m["S"] == 1803.0
+
+
 def test_undeclared_names_take_the_implicit_type_with_a_warning() -> None:
     m = Constants(X=0.0, Y=0.0)
     interpreter = _run(m, "N = 7 / 2", "X = N", "A = 7 / 2.0D0", "Y = A")
