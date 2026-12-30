@@ -35,7 +35,8 @@ into one network (:func:`flatten`):
 * a routine of a submodel's ``$SUBROUTINES`` is written ``PATH__NAME`` too: two
   models may each have their own ``HEAT``, and the main model calls that of a
   submodel ``PANEL:HEAT``;
-* a submodel defined by ``$REPEAT name`` is a copy of that submodel.
+* a submodel defined by ``$REPEAT name`` is a copy of that submodel, with the unit its ``$MODEL``
+  line names; one named on the copy's own line changes nothing, in ESATAN-TMS either.
 
 What ESATAN-TMS refuses is reported by name: a view factor between submodels,
 a name of another model used without its concatenation, a constituent of a
@@ -251,6 +252,8 @@ class _Model:
     blocks: list[_Block] = field(default_factory=list)
     children: list[_Model] = field(default_factory=list)
     repeat: str | None = None
+    # The options of a $REPEAT model's own line; ``options`` are those of the model it copies.
+    copy_options: str | None = None
     end_line: int = 0
     end_text: str = ""
     path: tuple[str, ...] = ()
@@ -432,6 +435,7 @@ def _expand_repeats(main: _Model) -> None:
             raise EsatanParseError(msg)
         source = candidates[0]
         model.title = list(source.title)
+        model.copy_options, model.options = model.options, source.options
         model.blocks = copy.deepcopy(source.blocks)
         model.children = [_copy_model(child, model) for child in source.children]
         model.repeat = None
@@ -1496,11 +1500,20 @@ def split_operations(text: str) -> list[tuple[int, int, str]]:
 
 def _report_options(joiner: _Joiner) -> None:
     for model in joiner.main.walk():
-        if model is joiner.main or not model.options:
+        if model is joiner.main:
             continue
+        written = model.options if model.copy_options is None else model.copy_options
+        given = _temperature_unit(written)
+        unit = _temperature_unit(model.options) or "C"
+        if given is not None and given != unit:
+            joiner.warning(
+                "DECK_MODEL_OPTION",
+                f"$MODEL {model.name}: TEMP = {given} is not applied, as in ESATAN-TMS: the "
+                f"temperatures are in the unit of the model that $REPEAT copies, {unit}",
+            )
         others = [
             option.strip()
-            for option in _split_top_level(model.options, ",")
+            for option in _split_top_level(written, ",")
             if option.strip() and not _TEMP_RE.match(option)
         ]
         if others:

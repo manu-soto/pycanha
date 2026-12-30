@@ -320,7 +320,8 @@ read as one model, the way ESATAN-TMS joins them:
   warning);
 - a submodel defined by ``$REPEAT name`` is a copy of that submodel; a
   ``TEMP = unit`` on a submodel's ``$MODEL`` line is the unit of its literal
-  temperatures.
+  temperatures, and of those of its copies, whose own ``TEMP`` is not applied
+  (a warning when it is another), as in ESATAN-TMS.
 
 What ESATAN-TMS refuses is an error: a ``GV`` between submodels, a name of
 another model used without its concatenation, a constituent of a supernode named

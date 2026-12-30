@@ -503,6 +503,44 @@ def test_entities_and_constants_of_submodels_in_expressions(tmp_path: Path) -> N
     assert reader.submodel_nodes["MID:LEAF:12"] == "mid__leaf:12"
 
 
+@pytest.mark.parametrize(
+    ("unit", "on_the_copy", "kelvin", "warned"),
+    [
+        (", TEMP = K", "", 300.0, False),
+        (", TEMP = K", ", TEMP = C", 300.0, True),
+        ("", ", TEMP = K", 573.15, True),
+        ("", ", TEMP = C", 573.15, False),
+    ],
+)
+def test_a_repeated_submodel_keeps_the_unit_of_its_temperatures(
+    tmp_path: Path, unit: str, on_the_copy: str, kelvin: float, warned: bool
+) -> None:
+    subs = (
+        f"$MODEL SUB{unit}\n$NODES\nD1 = 'a', T = 300.0, C = 1.0;\n$ENDMODEL SUB\n"
+        f"$MODEL COPY{on_the_copy}\n$REPEAT SUB\n$ENDMODEL COPY\n"
+    )
+    tm, reader = _read(tmp_path, _model(_MAIN_NODES, submodels=subs), "copies")
+    for name in ("sub", "copy"):
+        submodel = tm.tmm.submodel_id(name)
+        assert submodel is not None
+        assert tm.tmm.nodes.get_T(1, submodel=submodel) == pytest.approx(kelvin)
+    assert ("DECK_MODEL_OPTION" in {d.code for d in reader.diagnostics}) == warned
+
+
+def test_the_options_of_a_repeated_submodel_are_reported_with_its_own_name(
+    tmp_path: Path,
+) -> None:
+    subs = (
+        "$MODEL SUB, GLOBALFILE = a.dat\n$NODES\nD1 = 'a', T = 300.0, C = 1.0;\n$ENDMODEL SUB\n"
+        "$MODEL COPY, REALLOC = b\n$REPEAT SUB\n$ENDMODEL COPY\n"
+    )
+    _, reader = _read(tmp_path, _model(_MAIN_NODES, submodels=subs), "options")
+    messages = [d.message for d in reader.diagnostics if d.code == "DECK_MODEL_OPTION"]
+    assert len(messages) == 2
+    assert "$MODEL SUB: options 'GLOBALFILE = a.dat'" in messages[0]
+    assert "$MODEL COPY: options 'REALLOC = b'" in messages[1]
+
+
 def test_operations_name_the_placed_nodes(tmp_path: Path) -> None:
     sub = _SUB.replace(
         "$ENDMODEL SUB",
