@@ -173,10 +173,7 @@ def _positions(
         track = _keplerian(spec, initial, 0.0)
         span = float(track.time_at(planet, final)[0] - track.time_at(planet, initial)[0])
         if method == "TIME_GAP":
-            gap = _real(spec, "time_gap")
-            times = np.arange(0.0, span, gap)
-            if span - times[-1] > _SAME_ANOMALY:
-                times = np.append(times, span)
+            times = orb.grid(0.0, span, step=_real(spec, "time_gap"))
         else:
             times = _with_ends(_reals(spec, "times"), 0.0, span)
         return PositionSpec(times=times + start, eclipse_offset=offset), initial

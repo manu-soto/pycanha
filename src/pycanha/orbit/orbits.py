@@ -36,6 +36,8 @@ __all__ = ["Ephemeris", "Keplerian", "grid", "sun_synchronous_inclination"]
 _TWO_PI = 2.0 * math.pi
 #: Tropical year [s] (365.24219 days): the default turn time of a sun-synchronous node.
 _TROPICAL_YEAR_S = 365.24219 * 86400.0
+#: The most values a step may give: beyond it, it is a slip and not a grid.
+_MOST_VALUES = 1_000_000
 
 
 def grid(
@@ -45,7 +47,8 @@ def grid(
 
     Give either ``step`` -- values ``step`` apart from ``start``, and ``stop``
     added as the last one when the step does not divide the span -- or
-    ``count``, the number of evenly spaced values.
+    ``count``, the number of evenly spaced values.  A step that gives more than
+    a million values is refused.
     """
     if (step is None) == (count is None):
         msg = "give exactly one of step and count"
@@ -59,7 +62,11 @@ def grid(
     if not step > 0.0 or stop < start:
         msg = f"need step > 0 and stop >= start, got step={step}, start={start}, stop={stop}"
         raise ValueError(msg)
-    n = math.floor((stop - start) / step * (1.0 + 1e-12) + 1e-9)
+    steps = (stop - start) / step
+    if not steps < _MOST_VALUES:
+        msg = f"a step of {step:g} from {start:g} to {stop:g} gives more than {_MOST_VALUES} values"
+        raise ValueError(msg)
+    n = math.floor(steps * (1.0 + 1e-12) + 1e-9)
     values = start + step * np.arange(n + 1)
     if stop - values[-1] > 1e-9 * max(1.0, abs(stop)):
         values = np.append(values, stop)
