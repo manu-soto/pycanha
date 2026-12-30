@@ -176,6 +176,7 @@ class RadiativeCaseSpec:
     selection: GeometrySelection
     environment: bool
     prop_env: str
+    """The property environment of its last CALCULATE: one named since is not used."""
     init_time: float
     configuration: str | None
     attributes: Mapping[str, AttributeValue]
@@ -186,6 +187,8 @@ class RadiativeCaseSpec:
     """The mission, when DEFINE_MISSION (or a mission attribute) set one."""
     source: str = ""
     line: int = 0
+    unused_prop_env: str = ""
+    """The property environment named after the last CALCULATE, when it is another."""
 
 
 @dataclass
@@ -205,6 +208,8 @@ class RadiativeCaseState:
     """The property tables the mission names, as they were when it named them."""
     frozen_mission: MissionSpec | None = None
     """The mission as the calculations saw it, once it changed after one."""
+    calculated_prop_env: str | None = None
+    """The property environment of the last CALCULATE; None before the first."""
 
     def set(self, key: str, value: Bound, *, expr: ast.Expr | None, source: str, line: int) -> None:
         """Set one attribute, as given in the file."""
@@ -227,6 +232,7 @@ class RadiativeCaseState:
 
     def calculate(self, request: CalculationRequest) -> None:
         """Record a CALCULATE, folding it into the previous one when only the position differs."""
+        self.calculated_prop_env = str(self._value("PROP_ENV"))
         if self.calculations:
             last = self.calculations[-1]
             if (last.calc_types, last.eclipse_check, last.validation, last.version) == (
@@ -266,6 +272,8 @@ class RadiativeCaseState:
             "Multiple Cavities": "cavities",
         }.get(geometry, "whole")
         configuration = self._value("CONFIGURATION")
+        named = str(self._value("PROP_ENV"))
+        prop_env = named if self.calculated_prop_env is None else self.calculated_prop_env
         return RadiativeCaseSpec(
             name=self.name,
             title=str(self._value("TITLE")),
@@ -275,7 +283,7 @@ class RadiativeCaseState:
                 method=_SELECTIONS[method], cavities=names if method == "cavities" else ()
             ),
             environment=bool(self._value("ENVIRONMENT")),
-            prop_env=str(self._value("PROP_ENV")),
+            prop_env=prop_env,
             init_time=_real(self._value("INIT_TIME")),
             configuration=configuration.name if isinstance(configuration, Reference) else None,
             attributes=MappingProxyType(attributes),
@@ -284,6 +292,7 @@ class RadiativeCaseState:
             mission=self.frozen_mission or self._mission(),
             source=self.source,
             line=self.line,
+            unused_prop_env=named if named != prop_env else "",
         )
 
     def _mission(self) -> MissionSpec | None:
