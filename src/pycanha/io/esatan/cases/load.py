@@ -120,6 +120,9 @@ class Case:
         spec = self.radiative_case(name)
         if spec.mission is not None:
             return spec.mission.to_mission(self.parity)
+        if spec.mission_type != "orbital":
+            msg = f"radiative case {spec.name} has no mission: its type is {spec.mission_type}"
+            raise CaseMissionError(msg)
         refused = [
             entry.describe()
             for entry in self.report.entries
