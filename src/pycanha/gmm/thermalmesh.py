@@ -66,11 +66,15 @@ def with_side(selector: pcc.gmm.ActiveSide, side: int, *, active: bool) -> pcc.g
 def is_single_node(mesh: pcc.gmm.ThermalMesh) -> bool:
     """Whether each side of the mesh puts all of its faces on one node.
 
-    True for a mesh of one face pair, and for any mesh whose node steps are
-    both 0 (every face of a side on its start node).
+    True for a mesh of one face pair, and for any mesh whose node numbers do
+    not step in a direction with more than one face, on either side.
     """
-    pairs = (len(mesh.dir1_mesh) - 1) * (len(mesh.dir2_mesh) - 1)
-    return pairs == 1 or (mesh.node1_step == 0 and mesh.node2_step == 0)
+    faces = (len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1)
+    return all(
+        count == 1 or mesh.node_step(direction, side) == 0
+        for direction, count in enumerate(faces, start=1)
+        for side in (1, 2)
+    )
 
 
 def subdivide(mesh: pcc.gmm.ThermalMesh, cells: int) -> pcc.gmm.ThermalMesh:
@@ -78,7 +82,8 @@ def subdivide(mesh: pcc.gmm.ThermalMesh, cells: int) -> pcc.gmm.ThermalMesh:
 
     Only for a single-node mesh (:func:`is_single_node`): its sides keep their
     start node and the node steps become 0, so every new face lies on the node
-    the old faces were on, and the cuts the mesh had stay where they were.
+    the old faces were on, and the cuts the mesh had stay where they were. The
+    faces cut from one with an optical material of its own have it too.
     The mesh is changed in place and returned; give it back to its item
     (``item.thermal_mesh = mesh``) so that the model meshes it again.
     """
@@ -96,8 +101,32 @@ def subdivide(mesh: pcc.gmm.ThermalMesh, cells: int) -> pcc.gmm.ThermalMesh:
             out.append(high)
         return out
 
+    rows = len(mesh.dir1_mesh) - 1
+    own = _own_face_opticals(mesh)
+    for pair, side, _ in own:
+        mesh.set_face_optical(pair, side, None)
     mesh.dir1_mesh = cut(list(mesh.dir1_mesh))
     mesh.dir2_mesh = cut(list(mesh.dir2_mesh))
-    mesh.node1_step = 0
-    mesh.node2_step = 0
+    for pair, side, optical in own:
+        first, second = pair % rows * cells, pair // rows * cells
+        for j in range(second, second + cells):
+            for i in range(first, first + cells):
+                mesh.set_face_optical(i + j * rows * cells, side, optical)
+    mesh.node1_step = mesh.node2_step = 0
+    mesh.node1_dir2_step = mesh.node2_dir2_step = None
     return mesh
+
+
+def _own_face_opticals(
+    mesh: pcc.gmm.ThermalMesh,
+) -> list[tuple[int, int, pcc.gmm.OpticalMaterial]]:
+    """The face pair, side and material of each face whose optical is not its side's."""
+    if mesh.num_face_opticals == 0:
+        return []
+    found = []
+    for side, common in ((1, mesh.side1_optical), (2, mesh.side2_optical)):
+        for pair in range(mesh.num_face_pairs):
+            optical = mesh.get_face_optical(pair, side)
+            if optical is not None and optical is not common:
+                found.append((pair, side, optical))
+    return found

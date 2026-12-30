@@ -64,6 +64,42 @@ def test_items_with_several_nodes_are_left_or_refused():
         model.subdivide_single_node_items(3, items=["absent"])
 
 
+def test_nodes_that_step_only_along_direction_2_are_several():
+    item = _item("strip", 10)
+    mesh = item.thermal_mesh
+    mesh.dir2_mesh = [0.0, 0.5, 1.0]
+    mesh.node1_dir2_step = 5
+    model = _model(item)
+    assert not gmm.is_single_node(mesh)
+    assert model.subdivide_single_node_items(2) == []
+    assert [len(model.faces_of_node(node)) for node in (10, 15)] == [1, 1]
+
+
+def test_a_step_that_reached_no_other_node_does_not_number_the_new_faces():
+    item = _item("panel", 100, step=3)
+    item.thermal_mesh.node1_dir2_step = 5
+    model = _model(item)
+    assert model.subdivide_single_node_items(2) == ["panel"]
+    assert [len(model.faces_of_node(node)) for node in (100, 101)] == [4, 4]
+
+
+def test_the_faces_cut_from_one_with_its_own_optical_have_it():
+    """A strip of two columns and two rows whose third face, on side 1, is taped."""
+    paint, tape = (gmm.OpticalMaterial(name, e, 0.3) for name, e in (("Paint", 0.8), ("Tape", 0.1)))
+    mesh = gmm.ThermalMesh([0.0, 0.25, 1.0], [0.0, 0.5, 1.0])
+    mesh.side1_optical = mesh.side2_optical = paint
+    mesh.set_face_optical(2, 1, tape)
+    gmm.subdivide(mesh, 3)
+    assert mesh.num_face_pairs == 36
+    taped = {
+        (pair % 6, pair // 6, side)
+        for pair in range(36)
+        for side in (1, 2)
+        if mesh.get_face_optical(pair, side).name == "Tape"
+    }
+    assert taped == {(i, j, 1) for i in range(3) for j in range(3, 6)}
+
+
 def test_subdivide_checks_its_input():
     mesh = gmm.ThermalMesh([0.0, 1.0], [0.0, 1.0])
     with pytest.raises(ValueError, match="at least 1"):
