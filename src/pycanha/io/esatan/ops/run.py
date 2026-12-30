@@ -68,7 +68,8 @@ the second iterate's (a warning, ``OPS_DAMPT_HEATER``).  A ``DAMPT`` outside
 (0, 2] is refused by name.
 
 The counters and times ``STEPCT``, ``LOOPCT``, ``TIMEO``, ``TIMEN`` and
-``TIMEM`` start at 0, as ESATAN's do.  During a solution ``SOLVER`` is
+``TIMEM`` start at 0, as ESATAN's do.  SLCRNC leaves ``TIMEO`` at the time it
+reached, so a second one goes on from there.  During a solution ``SOLVER`` is
 ``'SSTH'`` (steady state thermal) or ``'TRTH'`` (transient thermal) and
 ``MODULE`` the routine's name; ``SOLVER`` is blank again on exit.  ``NLOOP``
 bounds the iterations and ``RELXCA`` is the convergence criterion, when the
@@ -481,6 +482,7 @@ class OpsRun:
         if self._unconverged:
             steps = f"in {self._unconverged} of its {grid.steps} time steps"
             self._not_converged("SLCRNC", steps)
+        self._set("TIMEO", grid.end)  # Until now, the start of the last step.
         self._set("SOLVER", " ")
 
     def _define_waiting_heaters(self) -> None:
