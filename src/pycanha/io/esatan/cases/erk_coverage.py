@@ -639,6 +639,14 @@ _STATEMENTS = (
     ),
     _row(
         "mission",
+        "values outside the ranges the source tool gives them",
+        _APPROXIMATED,
+        "ERK_MISSION_RANGE",
+        effect=_RESULTS,
+        consequence="used as given; whether the source tool takes them is not established",
+    ),
+    _row(
+        "mission",
         "pointing vectors without an orientation",
         _APPROXIMATED,
         "ERK_ORIENTATION_DEFAULT",
