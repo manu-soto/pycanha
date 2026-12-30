@@ -102,3 +102,57 @@ class TestFoldIntegers:
             "2 * 1.0",
             {"IARR"},
         )
+
+
+@pytest.mark.parametrize("count", [150, 1000, 20000])
+def test_a_long_sum_is_evaluated_and_folded(count: int) -> None:
+    text = " + ".join(["K * 7 / 2"] * count)
+    value = fortran.evaluate(text, lambda _name: fortran.Value("R8", 2.0))
+    assert value == fortran.Value("R8", 7.0 * count)
+    folded, names = fortran.fold_integers(f"{text} - N / 2", {"N": 7}.get)
+    assert folded == f"{text} - 3"
+    assert names == {"N"}
+    assert fortran.truncating_literal_division(f"{text} + 7 / 2")
+    assert not fortran.truncating_literal_division(f"{text} + 8 / 2")
+
+
+@pytest.mark.parametrize("count", [150, 5000])
+def test_a_long_sum_in_parentheses_is_folded(count: int) -> None:
+    text = " - ".join(["K"] * count)
+    folded, _ = fortran.fold_integers(f"2.0 * ({text} - 7 / N) - MAX({text}, -K)", {"N": 2}.get)
+    assert folded == f"2.0 * ({text} - 3) - MAX({text}, -K)"
+    value = fortran.evaluate(f"-({text})**2 / 4", lambda _name: fortran.Value("R8", 1.0))
+    assert value == fortran.Value("R8", -((count - 2.0) ** 2) / 4.0)
+
+
+@pytest.mark.parametrize("text", ["K + (", "K + )", "K, Y", "(K + Y))"])
+def test_a_long_text_that_is_not_an_expression_is_refused(text: str) -> None:
+    with pytest.raises(FortranError):
+        fortran.evaluate(" + ".join(["K"] * 300) + f" + {text}", lambda _name: Value("R8", 1.0))
+
+
+@pytest.mark.parametrize(
+    ("factor", "expected"), [("*-K", 1.0), ("*-(K)", 1.0), ("*K**-2", 1.0), ("*K**(-N)", 1.0)]
+)
+def test_many_signs_in_one_term_are_read(factor: str, expected: float) -> None:
+    text = "K" + factor * 300
+    names = {"K": fortran.Value("R8", 1.0), "N": fortran.Value("I", 2)}
+    assert fortran.evaluate(text, names.__getitem__) == fortran.Value("R8", expected)
+    assert not fortran.truncating_literal_division(text)
+    folded, _ = fortran.fold_integers(f"{text} + 7 / 2", {"N": 2}.get)
+    assert folded.endswith(" + 3")
+
+
+def test_a_term_of_too_many_factors_is_an_error() -> None:
+    text = "K" + " * K" * 100000
+    with pytest.raises(FortranError, match="factors"):
+        fortran.evaluate(text, lambda _name: Value("R8", 1.0))
+    assert fortran.fold_integers(text, {}.get) == (text, set())
+
+
+def test_an_expression_over_several_lines_is_folded() -> None:
+    assert fortran.fold_integers("K * 2.0\n   + 7 / 2", {}.get)[0] == "K * 2.0 + 3"
+
+
+def test_a_negative_integer_keeps_its_sign_under_a_power() -> None:
+    assert fortran.fold_integers("K * N**X", {"N": -3}.get) == ("K * (-3) ** X", {"N"})

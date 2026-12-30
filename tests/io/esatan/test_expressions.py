@@ -23,6 +23,9 @@ class TestSafeArithmetic:
     def test_over_several_lines(self) -> None:
         assert safe_arithmetic("1.0 +\n  7 / 2") == 4.5
 
+    def test_long_sum(self) -> None:
+        assert safe_arithmetic(" + ".join(["0.5"] * 5000)) == 2500.0
+
     def test_undefined_name_raises(self) -> None:
         with pytest.raises(SafeEvalError):
             safe_arithmetic("missing")

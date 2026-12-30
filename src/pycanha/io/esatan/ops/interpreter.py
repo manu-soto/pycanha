@@ -878,8 +878,19 @@ class Interpreter:
         return not value
 
     def _binary(self, expr: ir.Binary, frame: _Frame, line: int) -> Value:
+        # Operations of one level lean to the left: a sum is as deep as it is long.
+        operations = [expr]
+        first = expr.left
+        while isinstance(first, ir.Binary):
+            operations.append(first)
+            first = first.left
+        value = self._eval(first, frame, line)
+        for operation in reversed(operations):
+            value = self._operation(operation, value, frame, line)
+        return value
+
+    def _operation(self, expr: ir.Binary, left: Value, frame: _Frame, line: int) -> Value:
         op = expr.op
-        left = self._eval(expr.left, frame, line)
         if op in (".AND.", ".OR.") and isinstance(left, bool) and left is (op == ".OR."):
             return left
         right = self._eval(expr.right, frame, line)

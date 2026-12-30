@@ -109,3 +109,17 @@ def test_an_expression_over_lines_is_the_one_in_a_line(tmp_path: Path) -> None:
     # Literals only: the preprocessor's real arithmetic.
     assert tm.tmm.nodes.get_qi(2) == pytest.approx(4.5)
     assert tm.tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(7.0)
+
+
+def test_a_sum_of_thousands_of_terms_is_read(tmp_path: Path) -> None:
+    total = "\n      + ".join(["K * 7 / 2"] * 2000)
+    tm, diagnostics = _read(
+        tmp_path,
+        f"$CONSTANTS\n$REAL\nK = 2.0;\nZ = {total};\n"
+        f"$NODES\nD1 = 'a', T = 20.0, C = 1.0, QI = {total};\n"
+        f"D2 = 'b', T = 20.0, C = 1.0, QI = MAX({total} + 7 / 2, 1.0);\n",
+    )
+    assert diagnostics.worst_severity() != Severity.ERROR
+    assert tm.tmm.parameters.get_parameter("Z") == pytest.approx(14000.0)
+    assert tm.tmm.nodes.get_qi(1) == pytest.approx(14000.0)
+    assert tm.tmm.nodes.get_qi(2) == pytest.approx(14003.0)
