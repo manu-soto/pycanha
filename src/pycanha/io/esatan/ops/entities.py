@@ -930,6 +930,13 @@ class ThermalModelView:
             kind = type(value)
 
             def write(key: str, new: Value) -> None:
+                if kind is int and new % 1:
+                    raise OpsRuntimeError(
+                        f"{name} = {float(new):g}: the model holds the {declared.name} constant "
+                        f"{name} as a whole number, which would lose the decimals; give the "
+                        "model a float",
+                        code="OPS_TYPE",
+                    )
                 parameters.set_parameter(key, kind(new))
 
             return _Stored(name, declared, None, parameters.get_parameter, write)
