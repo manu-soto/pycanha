@@ -15,7 +15,14 @@ from .. import log
 from ..orbit.eclipse import _EVENT_NAMES
 from ..tmm import keys as node_keys
 from .heaters import PREFIX as HEATER_PREFIX
-from .heaters import Heater, Thermostat, model_thermostats, node_of, other_load
+from .heaters import (
+    Heater,
+    ModelThermostat,
+    Thermostat,
+    model_thermostats,
+    node_of,
+    other_load,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -27,6 +34,8 @@ POWER_FACTOR: Final = "modes_power_factor"
 #: The parameter that keeps the names of the tables written, and what each begins with.
 _WRITTEN: Final = "modes_written"
 _PREFIX: Final = "mode_"
+#: Two instants closer than this [s] are the same in the tables.
+_SAME_TIME: Final = 1e-3
 #: The kinds of event of a time line.
 EVENTS: Final = tuple(kind for pair in _EVENT_NAMES.values() for kind in pair)
 
@@ -141,14 +150,12 @@ def write_modes(
     params, formulas = tmm.parameters, tmm.formulas
     targets = _targets(tmm, modes)
     thermostats = model_thermostats(tmm, heaters, {mode.name: mode.heaters for mode in modes})
-    # What each table is worth from each time of the schedule on.
-    values = {mode.table: [float(name == mode.name) for _, name in schedule] for mode in modes}
-    values |= {t.name: [t.power.get(name, 0.0) for _, name in schedule] for t in thermostats}
-    if len(values) != len(modes) + len(thermostats):
+    tables = _tables(modes, thermostats, schedule, end, periodic=periodic)
+    if len(tables) != len(modes) + len(thermostats):
         msg = "two heaters have thermostats of the same name; rename one of them"
         raise ValueError(msg)
     old, driven = _written(tmm), _driven(tmm)
-    taken = [name for name in values if name not in old and _is_taken(tmm, name)]
+    taken = [name for name in tables if name not in old and _is_taken(tmm, name)]
     if taken:
         msg = f"the model already has {', '.join(taken)}, which no scenario wrote"
         raise ValueError(msg)
@@ -169,18 +176,10 @@ def write_modes(
     held = {name: float(target.get_value()) for name, target in others.items()}
 
     _clear(tmm)
-    beyond = pcc.tmm.ExtrapolationMethod
-    x = np.array([*(time for time, _ in schedule), end])
-    for name, of_times in values.items():
-        table = pcc.tmm.LookupTable1D(
-            x,
-            np.array([*of_times, of_times[0] if periodic else of_times[-1]]),
-            pcc.tmm.InterpolationMethod.STEP,
-            beyond.PERIODIC if periodic else beyond.CONSTANT,
-        )
+    for name, table in tables.items():
         params.add_table(name, table)
-    if values:
-        params.add_parameter(_WRITTEN, " ".join(values))
+    if tables:
+        params.add_parameter(_WRITTEN, " ".join(tables))
     for thermostat in thermostats:
         tmm.heaters.define(thermostat.name, thermostat.definition)
     if targets and not params.contains(POWER_FACTOR):
@@ -201,9 +200,88 @@ def write_modes(
         schedule=schedule,
         nodes=len(targets),
         thermostats=names,
-        removed=tuple(name for name in old if name not in values),
+        removed=tuple(name for name in old if name not in tables),
         replaced=replaced,
     )
+
+
+def modes_are_in(
+    tmm: pcc.tmm.ThermalMathematicalModel,
+    modes: Sequence[OperatingMode],
+    heaters: Sequence[Heater],
+    schedule: tuple[tuple[float, str], ...],
+    end: float,
+    *,
+    periodic: bool,
+) -> bool:
+    """Whether ``tmm`` has what :func:`write_modes` would write into it."""
+    thermostats = model_thermostats(tmm, heaters, {mode.name: mode.heaters for mode in modes})
+    tables = _tables(modes, thermostats, schedule, end, periodic=periodic)
+    if set(tables) != set(_written(tmm)):
+        return False
+    for name, table in tables.items():
+        if not tmm.parameters.has_table(name):
+            return False
+        given = tmm.parameters.table(name).lookup_table
+        if not (
+            np.array_equal(given.y, table.y)
+            # An eclipse is not found to the last digit in every machine.
+            and np.allclose(given.x, table.x, rtol=1e-12, atol=_SAME_TIME)
+            and given.extrapolation_method == table.extrapolation_method
+        ):
+            return False
+    held = {name: tmm.formulas.find(target) for name, target in _driven(tmm).items()}
+    asked = {
+        name: tmm.formulas.create_formula(target, expression)
+        for name, (target, expression) in _targets(tmm, modes).items()
+    }
+    if {name: getattr(formula, "expression", None) for name, formula in held.items()} != {
+        name: getattr(formula, "expression", None) for name, formula in asked.items()
+    }:
+        return False
+    return all(
+        _described(tmm.heaters.thermostat(thermostat.name)) == _described(thermostat.definition)
+        for thermostat in thermostats
+    )
+
+
+def _described(thermostat: pcc.tmm.ThermostatHeater | None) -> tuple[object, ...]:
+    if thermostat is None:
+        return ()
+    nodes = thermostat.nodes
+    return (
+        thermostat.on_temperature,
+        thermostat.off_temperature,
+        list(nodes.sensors),
+        list(nodes.loads),
+        list(nodes.factors),
+        nodes.measure,
+    )
+
+
+def _tables(
+    modes: Sequence[OperatingMode],
+    thermostats: Sequence[ModelThermostat],
+    schedule: tuple[tuple[float, str], ...],
+    end: float,
+    *,
+    periodic: bool,
+) -> dict[str, pcc.tmm.LookupTable1D]:
+    """The table of time of each mode and of the power of each thermostat, by name."""
+    # What each one is worth from each time of the schedule on.
+    values = {mode.table: [float(name == mode.name) for _, name in schedule] for mode in modes}
+    values |= {t.name: [t.power.get(name, 0.0) for _, name in schedule] for t in thermostats}
+    x = np.array([*(time for time, _ in schedule), end])
+    beyond = pcc.tmm.ExtrapolationMethod
+    return {
+        name: pcc.tmm.LookupTable1D(
+            x,
+            np.array([*y, y[0] if periodic else y[-1]]),
+            pcc.tmm.InterpolationMethod.STEP,
+            beyond.PERIODIC if periodic else beyond.CONSTANT,
+        )
+        for name, y in values.items()
+    }
 
 
 def remove_modes(model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel) -> int:

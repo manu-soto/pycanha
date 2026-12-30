@@ -11,6 +11,7 @@ import numpy as np
 
 from .. import __version__
 from .. import orbit as orb
+from .calculations import Calculation
 from .heaters import Heater, Thermostat
 from .modes import ModeChange, OperatingMode
 
@@ -38,6 +39,7 @@ _CLASSES: Final[dict[str, type]] = {
         Thermostat,
         OperatingMode,
         ModeChange,
+        Calculation,
     )
 }
 #: What a file may hold in a field of each of these types.
@@ -151,7 +153,10 @@ def _checked(cls: type, given: dict[str, Any]) -> dict[str, Any]:
         if name not in kinds:
             msg = f"a {cls.__name__} has no {name}; it has {', '.join(kinds)}"
             raise ValueError(msg)
-        wanted = _PLAIN.get(kinds[name]) or _CLASSES.get(kinds[name])
+        kind = kinds[name].removesuffix(" | None")
+        if value is None and kind != kinds[name]:
+            continue
+        wanted = _PLAIN.get(kind) or _CLASSES.get(kind)
         if wanted is not None and not (
             # A bool is an int, but no number of a file.
             isinstance(value, wanted) and isinstance(value, bool) == (wanted is bool)

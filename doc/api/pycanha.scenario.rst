@@ -3,9 +3,9 @@
 
 .. currentmodule:: pycanha.scenario
 
-A mission, the operating modes of the spacecraft, its heaters and when each mode
-is on, in one object and one file, which may hold the thermal model too. See
-:doc:`/user_guide/scenarios`.
+A mission, the operating modes of the spacecraft, its heaters, when each mode is
+on and what to calculate, in one object and one file, which may hold the thermal
+model too. See :doc:`/user_guide/scenarios`.
 
 .. autoclass:: Scenario
    :members:
@@ -18,6 +18,9 @@ is on, in one object and one file, which may hold the thermal model too. See
 .. autoclass:: Thermostat
 
 .. autoclass:: ModeChange
+
+.. autoclass:: Calculation
+   :members: output_name
 
 .. autoclass:: ModeTables
 

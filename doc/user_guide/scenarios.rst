@@ -2,9 +2,9 @@ Scenarios and operating modes
 =============================
 
 A :class:`~pycanha.scenario.Scenario` keeps together what a thermal case adds
-to a model: the mission, the operating modes of the spacecraft, the heaters and
-when each mode is on. It writes the dissipations and the heaters into a thermal
-model and is saved in one file.
+to a model: the mission, the operating modes of the spacecraft, the heaters,
+when each mode is on, and what to calculate. It writes the dissipations and the
+heaters into a thermal model, solves it and is saved in one file.
 
 Modes and their changes
 -----------------------
@@ -133,6 +133,75 @@ pycanha-core do not reach.
   ``tolerance``: lower it to a thousandth of the damping, or the heater may stop
   short of its power.
 
+Calculations
+------------
+
+A :class:`~pycanha.scenario.Calculation` is a steady state, a transient or a
+periodic state, with the settings of its solver and what it stores:
+
+.. code-block:: python
+
+   hot = sc.Scenario(
+       ...,
+       calculations=[
+           sc.Calculation("start", "steady", {"tolerance": 1e-6}, time=0.0),
+           sc.Calculation(
+               "orbit",
+               "transient",
+               {
+                   "time_step": 10.0,
+                   "output_interval": 60.0,
+                   "output_attributes": ["T", "QI", "QR"],
+               },
+           ),
+           sc.Calculation("cycle", "periodic", {"time_step": 10.0}, periodic={"max_periods": 80}),
+       ],
+   )
+   hot.write(model)
+   solvers = hot.solve(model)
+
+   solvers["orbit"].converged
+   model.tmm.thermal_data.models.get_model("orbit").T.values
+   model.save_results("hot.h5")  # start, orbit and cycle
+
+:meth:`~pycanha.scenario.Scenario.solve` solves them in their order, each one
+from the temperatures that the one before left, and gives the same as the
+solver with those settings (:doc:`steady_state`, :doc:`transient`). The names of
+the settings are its own: ``solver.settings().to_dict()`` has those of a solver
+already set, and the options of a periodic state are apart, in
+``solver.periodic``. What they leave out has the default of the solver, except:
+
+* a transient or a periodic state starts at the first instant of the scenario
+  and lasts one period, or until the last position if the scenario is not
+  periodic. Give ``start_time`` and ``end_time`` for another time, such as ten
+  orbits. A periodic state is of whole periods;
+* a steady state is at the ``time`` of the calculation, by default the first
+  instant of the scenario;
+* the results have the name of the calculation in
+  ``model.tmm.thermal_data.models``. Those of a steady state are a single
+  instant.
+
+A transient and a periodic state need a ``time_step``. The steps of a periodic
+state are equal, so it takes the longest one, up to that given, that divides the
+period: 9.985 s for 10 s in an orbit of 5801.23 s. Without an
+``output_interval`` only the start and the end are stored, and without
+``output_attributes`` only the temperatures.
+
+The orbital loads and the modes have to be in the model already. After a change
+to the modes or the heaters of the scenario, or with those of another scenario
+in the model, it is refused until ``hot.write(model)``; nothing can tell whether
+the orbital loads are those of the scenario. To solve only one calculation, or
+to give the solver what a scenario does not have, such as a retracer,
+:meth:`~pycanha.scenario.Scenario.solver` returns it before its
+``initialize()``. The result of a steady state is then only in the nodes:
+
+.. code-block:: python
+
+   solver = hot.solver(model, "orbit")
+   solver.set_retracer(retracer)
+   solver.initialize()
+   solver.solve()
+
 The file
 --------
 
@@ -142,9 +211,11 @@ The file
    hot = sc.Scenario.load("hot.json")
 
 The file is JSON text with every setting of the mission, the positions, the
-heaters, the modes and the changes, so it can be compared, reviewed and edited by hand. The
-numbers are read back exactly. An attitude given as a Python function, or as a
-class of your own, cannot be saved.
+heaters, the modes, the changes and the calculations, so it can be compared,
+reviewed and edited by hand. The numbers are read back exactly. An attitude
+given as a Python function, or as a class of your own, cannot be saved. A
+setting of a solver that a calculation leaves out is not in the file either: it
+has the default of the pycanha that solves it.
 
 A whole case is the scenario and its thermal model, in the same file:
 
@@ -155,7 +226,11 @@ A whole case is the scenario and its thermal model, in the same file:
 
    hot = sc.Scenario.load("hot_case.json")
    model = sc.load_model("hot_case.json")
-   hot.write(model)  # again, after a change to the scenario
+   hot.solve(model)
+
+Save it before you solve it: the temperatures in the file are those of the model
+at that moment, and the first calculation starts from them. After a change to
+the scenario, ``hot.write(model)`` again.
 
 The model read is a new one, with the nodes, the couplings, the submodels, the
 parameters, the tables, the formulas and the heaters as they were when it was
@@ -179,5 +254,5 @@ then and another one each time the model is read:
 It refuses a model that could not be read back the same, and leaves a file that
 was there as it was. So it is with a formula that cannot run, or that has a
 parameter which was renamed later: add it again with the new name. The settings
-of the solvers, the totals of the heaters and the results are never in the file;
-the results have their own (:doc:`/import_export/results_hdf5`).
+of the model's own solvers, the totals of the heaters and the results are never
+in the file; the results have their own (:doc:`/import_export/results_hdf5`).

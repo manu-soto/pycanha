@@ -1,11 +1,12 @@
-"""Scenarios: a mission, the operating modes of the spacecraft and when each one is on.
+"""Scenarios: a mission, the operating modes of the spacecraft and what to calculate.
 
 An :class:`OperatingMode` is what the equipment dissipates and the
 :class:`Thermostat` of each :class:`Heater` while it is on; a
-:class:`ModeChange` switches to one at a time or at an eclipse. A
-:class:`Scenario` joins them to a :class:`~pycanha.orbit.Mission` and the
-positions to evaluate it at, writes the dissipations into a thermal model and
-is saved whole in one file::
+:class:`ModeChange` switches to one at a time or at an eclipse; a
+:class:`Calculation` is a steady state, a transient or a periodic state, with
+its settings and outputs. A :class:`Scenario` joins them to a
+:class:`~pycanha.orbit.Mission` and the positions to evaluate it at, writes the
+dissipations into a thermal model, solves it and is saved whole in one file::
 
     from pycanha import orbit as orb
     from pycanha import scenario as sc
@@ -32,8 +33,12 @@ is saved whole in one file::
             sc.ModeChange("safe", event="umbra_entry"),
             sc.ModeChange("science", event="umbra_exit", delay=600.0),
         ],
+        calculations=[
+            sc.Calculation("orbit", "transient", {"time_step": 10.0, "output_interval": 60.0}),
+        ],
     )
     hot.write(model)
+    hot.solve(model)["orbit"].output_model
     hot.save("hot.json")
     hot = sc.Scenario.load("hot.json")
 
@@ -63,12 +68,14 @@ The heaters, the tables and the formulas of a ``QI`` that read both
 
 from __future__ import annotations
 
+from .calculations import Calculation
 from .heaters import Heater, Thermostat
 from .modes import POWER_FACTOR, ModeChange, ModeTables, OperatingMode, remove_modes
 from .scenario import Scenario, load_model
 
 __all__ = [
     "POWER_FACTOR",
+    "Calculation",
     "Heater",
     "ModeChange",
     "ModeTables",

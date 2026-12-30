@@ -1,4 +1,4 @@
-"""A mission, the operating modes and when each one is on, in one object and one file."""
+"""A mission, the operating modes and the calculations, in one object and one file."""
 
 from __future__ import annotations
 
@@ -8,22 +8,25 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, Final, Self
 
 import numpy as np
+import pycanha_core as pcc
 
 from .. import log
 from ..orbit.eclipse import _EVENT_NAMES, EclipseModel
 from ..orbit.orbits import Keplerian
 from . import _file, _model
+from .calculations import Calculation, new_solver, store_steady
 from .heaters import Heater
-from .modes import EVENTS, ModeChange, ModeTables, OperatingMode, write_modes
+from .modes import EVENTS, ModeChange, ModeTables, OperatingMode, modes_are_in, write_modes
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    import pycanha_core as pcc
     from numpy.typing import ArrayLike
 
     from ..orbit.timeline import Mission, Timeline
+    from ..solvers.steady import SteadyState
+    from ..solvers.transient import CrankNicolson
     from ..thermalmodel import ThermalModel
 
 __all__ = ["Scenario", "load_model"]
@@ -32,13 +35,15 @@ __all__ = ["Scenario", "load_model"]
 _SAME_TIME: Final = 1e-6
 #: How far from a whole number of orbits, in orbits, a time line that repeats may be.
 _WHOLE_ORBITS: Final = 1e-3
+#: How far from a whole number of periods, in periods, a periodic state may be.
+_WHOLE_PERIODS: Final = 1e-6
 #: How long [s] the last mode is on when nothing says when it ends.
 _FOREVER: Final = 1e12
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Scenario:
-    """A mission, the positions to evaluate it at, the heaters, the modes and their changes.
+    """A mission, the positions to evaluate it at, the modes, their changes and what to calculate.
 
     ``anomalies``, ``times``, ``eclipse_offset`` and ``event_step`` are those of
     :meth:`Mission.timeline() <pycanha.orbit.Mission.timeline>`. Without a
@@ -50,6 +55,8 @@ class Scenario:
     last change. One that is not periodic starts in the mode of the last change
     at or before its first position. Where no change says it, the first mode is
     ``start``.
+
+    ``calculations`` are what :meth:`solve` solves, in that order.
     """
 
     name: str = ""
@@ -64,9 +71,15 @@ class Scenario:
     modes: Sequence[OperatingMode] = ()
     start: str | None = None
     changes: Sequence[ModeChange] = ()
+    calculations: Sequence[Calculation] = ()
 
     def __post_init__(self) -> None:
-        for name, kind in (("heaters", Heater), ("modes", OperatingMode), ("changes", ModeChange)):
+        for name, kind in (
+            ("heaters", Heater),
+            ("modes", OperatingMode),
+            ("changes", ModeChange),
+            ("calculations", Calculation),
+        ):
             listed = tuple(getattr(self, name))
             if not all(isinstance(item, kind) for item in listed):
                 msg = f"the {name} of a scenario are each a {kind.__name__}, got {listed!r}"
@@ -81,7 +94,16 @@ class Scenario:
 
         names = [mode.name for mode in self.modes]
         heaters = [heater.name for heater in self.heaters]
-        for what, given in (("modes", names), ("heaters", heaters)):
+        calculations = [calculation.name for calculation in self.calculations]
+        outputs = [calculation.output_name for calculation in self.calculations]
+        # That of the periods it settles in, which the solver removes.
+        outputs += [f"{c.output_name}_settling" for c in self.calculations if c.kind == "periodic"]
+        for what, given in (
+            ("modes", names),
+            ("heaters", heaters),
+            ("calculations", calculations),
+            ("outputs", outputs),
+        ):
             if len({name.lower() for name in given}) != len(given):
                 msg = f"two {what} have the same name, whatever the case: {', '.join(given)}"
                 raise ValueError(msg)
@@ -107,6 +129,9 @@ class Scenario:
             self.periodic and math.isfinite(self.period) and self.period > 0.0
         ):
             msg = f"a period is positive and of a periodic scenario, got {self.period}"
+            raise ValueError(msg)
+        if not self.periodic and any(given.kind == "periodic" for given in self.calculations):
+            msg = "a periodic state needs a periodic scenario"
             raise ValueError(msg)
         self._check_events()
 
@@ -180,8 +205,9 @@ class Scenario:
         """Write the scenario to a JSON file, which :meth:`load` reads back whole.
 
         Every setting is in the file, those left at their defaults too, so it
-        means the same to a later version. An attitude given as a Python
-        function or as a class of the user cannot be saved.
+        means the same to a later version, except the settings of a solver that a
+        calculation leaves out. An attitude given as a Python function or as a
+        class of the user cannot be saved.
 
         With ``model`` the thermal model is in the file too, as it is now, for
         :func:`load_model`. Returns what the model has and the file cannot keep,
@@ -203,12 +229,105 @@ class Scenario:
         """Read a file written by :meth:`save`, without its thermal model."""
         return cls(**_file.read(filepath, cls))
 
+    # ------------------------------------------------------------------ the calculations
+    def solver(
+        self, model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel, calculation: str
+    ) -> SteadyState | CrankNicolson:
+        """A new solver of ``model`` with the settings of the calculation of that name.
+
+        It is ready for its ``initialize()``, and for what a scenario does not
+        have, such as a retracer. The solvers of the model stay as they are. For
+        a steady state the clock of the model, ``model.tmm.time``, is set here:
+        solve it before another calculation changes it.
+
+        The modes have to be in the model as :meth:`write` leaves them, or it is
+        refused. The orbital loads are those that the model has.
+        """
+        tmm = model.tmm if isinstance(model, pcc.tmm.ThermalModel) else model
+        found = {given.name: given for given in self.calculations}
+        if calculation not in found:
+            msg = f"no calculation is named {calculation}; they are {', '.join(found) or 'none'}"
+            raise ValueError(msg)
+        self._check_written(tmm)
+        asked = found[calculation]
+        times = self._times_of(asked)
+        solver = new_solver(asked, tmm, times)
+        if asked.kind == "steady":
+            tmm.time = times["start_time"]
+        return solver
+
+    def solve(
+        self, model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel
+    ) -> dict[str, SteadyState | CrankNicolson]:
+        """Solve the calculations in ``model``, in their order, and return their solvers by name.
+
+        Each one starts from the temperatures that the one before left, and its
+        results are in ``model.tmm.thermal_data.models``, those of a steady state
+        as a single instant. ``converged`` and ``report()`` of its solver tell
+        how it went. The settings of all are checked before the first one is
+        solved. See :meth:`solver`.
+        """
+        tmm = model.tmm if isinstance(model, pcc.tmm.ThermalModel) else model
+        self._check_written(tmm)
+        ready = []
+        for calculation in self.calculations:
+            times = self._times_of(calculation)
+            ready.append((calculation, times["start_time"], new_solver(calculation, tmm, times)))
+        for calculation, start, solver in ready:
+            if calculation.kind == "steady":
+                tmm.time = start
+            solver.initialize()
+            solver.solve()
+            solver.deinitialize()
+            if calculation.kind == "steady":
+                store_steady(calculation, tmm)
+        return {calculation.name: solver for calculation, _, solver in ready}
+
+    def _check_written(self, tmm: pcc.tmm.ThermalMathematicalModel) -> None:
+        """Refuse a model without the modes, or with those of before a change."""
+        schedule, end = self._resolved() if self.modes else ((), 0.0)
+        if self.modes and not modes_are_in(
+            tmm, self.modes, self.heaters, schedule, end, periodic=self.periodic
+        ):
+            msg = "the model does not have the modes of this scenario as they are: write them"
+            raise ValueError(msg)
+
+    def _times_of(self, calculation: Calculation) -> dict[str, float]:
+        """When a calculation starts and ends; a steady state is where it starts."""
+        _, begin, span = self._positions()
+        if calculation.kind == "steady":
+            return {"start_time": begin if calculation.time is None else float(calculation.time)}
+        start = float(calculation.settings.get("start_time", begin))
+        end = calculation.settings.get("end_time")
+        whole = calculation.kind == "periodic"
+        if end is None or whole:
+            length = self._period_of(span) if self.periodic else span
+            if not length > 0.0:
+                msg = f"calculation {calculation.name} needs an end_time: there is no time line"
+                raise ValueError(msg)
+            if end is None:
+                end = (start if self.periodic else begin) + length
+            periods = (end - start) / length
+            if whole and abs(periods - max(round(periods), 1)) > _WHOLE_PERIODS:
+                msg = (
+                    f"calculation {calculation.name} lasts {periods:.7g} periods of the scenario, "
+                    "and a periodic state is of whole ones: leave its end_time out for one"
+                )
+                raise ValueError(msg)
+        return {"start_time": start, "end_time": end}
+
     # ------------------------------------------------------------------ the modes in time
+    def _positions(self) -> tuple[Timeline | None, float, float]:
+        """The time line, its first instant and its span [s], both 0 without a mission."""
+        if self.mission is None:
+            return None, 0.0, 0.0
+        timeline = self.timeline()
+        begin, last = map(float, timeline.time[[0, -1]])
+        return timeline, begin, last - begin
+
     def _resolved(self) -> tuple[tuple[tuple[float, str], ...], float]:
         """The schedule and the time it ends at."""
-        timeline = None if self.mission is None else self.timeline()
-        begin = 0.0 if timeline is None else float(timeline.time[0])
-        span = 0.0 if timeline is None else float(timeline.time[-1]) - begin
+        timeline, begin, span = self._positions()
         length = self._period_of(span) if self.periodic else span
         events = [] if timeline is None else self._events(timeline, length)
         found = self._changes_in(events, begin, length)
@@ -311,7 +430,7 @@ def load_model(filepath: str | Path) -> ThermalModel:
 
     It has the name, the nodes, couplings, submodels, parameters, tables,
     formulas and heaters of the one saved, and each value the same maker, so
-    that whoever wrote it can write it again. Results, the settings of the
+    that whoever wrote it can write it again. Results, the settings of its
     solvers and the totals of the heaters are not in the file.
     """
     return _model.decoded(_file.read_model(filepath), filepath)
