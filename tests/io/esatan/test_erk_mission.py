@@ -205,6 +205,19 @@ def test_the_sun_overrides(tmp_path: Path) -> None:
     assert mission.sun.light_distance == 1.0e30
 
 
+def test_a_finite_sun_ignores_the_distance_its_rays_come_from(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        "DEFINE_MISSION(radiative_case = A, sun_size_finite = TRUE, "
+        "sun_distance_override = 1.0e8);",
+    )
+    assert result.diagnostics.codes() == {"ERK_FINITE_SUN"}
+    spec = result.session.radiative_case("A").mission
+    assert spec is not None
+    mission, _ = spec.to_mission()
+    assert mission.sun.light_distance == PARITY_LIGHT_DISTANCE
+
+
 def test_deprecated_spellings_are_read(tmp_path: Path) -> None:
     result = read(
         tmp_path,
