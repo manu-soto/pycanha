@@ -3092,7 +3092,15 @@ class ESATANReader:
             self._node_labels[node_num] = head_match.group(3).replace("''", "'")
 
         pending = len(self._pending_formulas)
-        self._read_node_entities(node, rest)
+        if "T" not in self._read_node_entities(node, rest):
+            labels = self._joined.flat_labels if self._joined is not None else {}
+            placed = labels.get(node_num)
+            name = f"{prefix}{node_num}" if placed is None else f"node {placed}"
+            self._diagnostics.error(
+                "DECK_NODE_WITHOUT_TEMPERATURE",
+                f"{name}: has no temperature, which ESATAN-TMS refuses; it stays "
+                "at 0 K until it is given one",
+            )
         if prefix == "X":
             self._keep_inactive(node, pending)
             return
@@ -3118,10 +3126,14 @@ class ESATANReader:
             f"X{node.node_num}: inactive, kept aside on reader.inactive_nodes, outside the network",
         )
 
-    def _read_node_entities(self, node: Any, rest: str) -> None:
-        """Set the entities of a node definition, after its head, on ``node``."""
+    def _read_node_entities(self, node: Any, rest: str) -> set[str]:
+        """Set the entities of a node definition, after its head, on ``node``.
+
+        Returns the names of the entities the definition gives.
+        """
         node_num = node.node_num
-        for attr_name, written in _node_entity_assignments(node_num, rest, self._diagnostics):
+        assignments = _node_entity_assignments(node_num, rest, self._diagnostics)
+        for attr_name, written in assignments:
             if attr_name in _INCIDENT_FLUXES:
                 self._diagnostics.warning(
                     "DECK_INCIDENT_FLUX",
@@ -3153,6 +3165,7 @@ class ESATANReader:
                     value += self._tabs
                     self._initial_temps[node_num] = value
                 setattr(node, python_attr, value)
+        return {attr_name for attr_name, _ in assignments}
 
     def _resolve_node_attribute_value(
         self,

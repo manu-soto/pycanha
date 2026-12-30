@@ -384,9 +384,10 @@ The accessors named above expose what the last parse produced, with
 ``reader.diagnostics``. A reader forgets what an earlier file left when it
 parses the next one.
 
-A node defined twice and a conductor to a node that is not defined, which
-ESATAN-TMS refuses, are errors (the first definition is kept, the conductor
-dropped); a constant defined again gets a warning and keeps its first value.
+A node defined twice, a node without a temperature and a conductor to a node
+that is not defined, which ESATAN-TMS refuses, are errors (the first
+definition is kept, the node stays at 0 K, the conductor is dropped); a
+constant defined again gets a warning and keeps its first value.
 
 
 .. _esatan-deck-coverage:
