@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from . import (
         conduction,
         correlation,
+        flows,
         gmm,
         io,
         log,
@@ -52,6 +53,7 @@ __all__ = [
     "application_threads",
     "conduction",
     "correlation",
+    "flows",
     "gmm",
     "io",
     "log",
@@ -80,6 +82,7 @@ def __getattr__(name: str) -> Any:
     module_exports = {
         "conduction": ".conduction",
         "correlation": ".correlation",
+        "flows": ".flows",
         "gmm": ".gmm",
         "io": ".io",
         "log": ".log",

@@ -17,6 +17,8 @@ split so that everything except the widgets is testable without a display:
 :mod:`~pycanha.plot.scene` turns that into the cells VTK draws,
 :mod:`~pycanha.plot.properties` supplies the values they are colored by, and
 :mod:`~pycanha.plot.results` supplies the solved and live ones.
+:mod:`~pycanha.plot.flows`, imported by the window, places the arrows of the heat
+between groups of nodes.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ from .state import (
     Change,
     ColorScale,
     EdgeDisplay,
+    FlowDisplay,
     PickerMode,
     ResultSelection,
     Selection,
@@ -74,6 +77,7 @@ __all__ = [
     "EdgeDisplay",
     "FaceInfo",
     "FaceProperty",
+    "FlowDisplay",
     "PickerMode",
     "ResultCase",
     "ResultSelection",

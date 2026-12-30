@@ -8,10 +8,11 @@ to another panel, and none of them owns view state of its own.
 
 from __future__ import annotations
 
+from .flow_panel import FlowPanel
 from .info_panel import InfoPanel
 from .legend_panel import LegendPanel
 from .time_panel import TimePanel
 from .toolbar import ViewerToolBar
 from .tree_panel import TreePanel
 
-__all__ = ["InfoPanel", "LegendPanel", "TimePanel", "TreePanel", "ViewerToolBar"]
+__all__ = ["FlowPanel", "InfoPanel", "LegendPanel", "TimePanel", "TreePanel", "ViewerToolBar"]

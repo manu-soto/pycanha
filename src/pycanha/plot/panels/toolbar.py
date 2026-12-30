@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Signal
@@ -29,8 +30,8 @@ _NUMBER_BOX_WIDTH = 72
 
 
 class ViewerToolBar(QToolBar):
-    """Picker granularity, the edge and lighting toggles, the node filter, and
-    the two resets.
+    """Picker granularity, the edge, lighting and heat flow toggles, the node
+    filter, and the two resets.
 
     The granularity changes what a left-click in the 3D view selects,
     highlights and reports - nothing else. Hiding from the 3D view's
@@ -93,6 +94,14 @@ class ViewerToolBar(QToolBar):
             checkable=True,
         )
         self.lighting_action.setChecked(state.lighting)
+        self.flows_action = self._action(
+            "Heat flows",
+            "Draw the heat between groups of nodes over the geometry, which is "
+            "seen through while they are there, and show them as a table",
+            self._on_flows_changed,
+            checkable=True,
+        )
+        self.flows_action.setChecked(state.flows.shown)
 
         self.addSeparator()
         self.show_all_action = self._action(
@@ -193,6 +202,11 @@ class ViewerToolBar(QToolBar):
             return
         self._state.lighting = checked
 
+    def _on_flows_changed(self, checked: bool = False) -> None:
+        if self._syncing:
+            return
+        self._state.flows = replace(self._state.flows, shown=checked)
+
     def _on_edges_changed(self, checked: bool = False) -> None:
         del checked
         if self._syncing:
@@ -239,6 +253,16 @@ class ViewerToolBar(QToolBar):
             self._sync_lighting()
         elif change is Change.PICKER:
             self._sync_picker()
+        elif change is Change.FLOWS:
+            self._sync_flows()
+
+    def _sync_flows(self) -> None:
+        """Echo the heat flows toggle back, without coming round as a user click."""
+        self._syncing = True
+        try:
+            self.flows_action.setChecked(self._state.flows.shown)
+        finally:
+            self._syncing = False
 
     def _sync_picker(self) -> None:
         """Echo the granularity back, without coming round as a user choice."""

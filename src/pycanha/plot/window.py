@@ -33,10 +33,12 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 
+from .. import flows as heat
 from .. import log
-from . import edges, results
+from . import edges, flows, results
 from .depth import push_lines, push_surface
 from .icons import apply_window_icon
+from .panels.flow_panel import FlowPanel
 from .panels.info_panel import InfoPanel
 from .panels.legend_panel import LegendPanel
 from .panels.time_panel import TimePanel
@@ -51,7 +53,7 @@ from .state import Change, PickerMode, Selection, ViewState
 from .timehistory import TimeHistoryWindow
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
     import numpy.typing as npt
     from PySide6.QtGui import QCloseEvent
@@ -85,6 +87,18 @@ SELECTION_OUTLINE_WIDTH = 2.0
 #: Actor names of the two edge overlays.
 FACE_EDGES = "_face_edges"
 PRIMITIVE_EDGES = "_primitive_edges"
+
+#: Actor names of the heat flows: the arrows, what each carries, and the groups.
+FLOW_ARROWS = "_flows"
+FLOW_LABELS = "_flow_labels"
+FLOW_GROUPS = "_flow_groups"
+
+#: The arrows are one color, since the geometry under them has the coloring; how
+#: much heat each carries is in its width and in its label.
+FLOW_COLOR = "orangered"
+
+#: How solid the geometry is while there are arrows inside and behind it.
+FLOW_OPACITY = 0.3
 
 #: Color of both edge overlays. The two are told apart by weight rather than
 #: by hue: they are a technical drawing over the coloring, and a second color
@@ -142,6 +156,7 @@ class Coloring:
     clim: tuple[float, float] | None = None
     log_scale: bool = False
     lighting: bool = False
+    opacity: float = 1.0
 
 
 def _plotter_of(view: QWidget | None) -> Any:
@@ -169,6 +184,7 @@ class ViewerWindow(QMainWindow):
         view: QWidget | None = None,
         parent: QWidget | None = None,
         thermal_model: Any = None,
+        groups: Mapping[str, str | int | Sequence[int | str]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.model = model
@@ -194,6 +210,10 @@ class ViewerWindow(QMainWindow):
         if self.has_results:
             self.properties[RESULT_KEY] = results.empty_property(int(self.scene.mesh.nf()))
 
+        self.network = self._read_groups(groups)
+        self._flow_table: heat.FlowTable | None = None
+        self._no_flows = ""
+
         self.setWindowTitle(f"pycanha - {model.name or 'geometry'}")
         apply_window_icon(self)
         self.toolbar = ViewerToolBar(self.state, self)
@@ -215,11 +235,7 @@ class ViewerWindow(QMainWindow):
         self.legend_panel = LegendPanel(self.scene, self.properties, self.state, self)
         self._add_dock("Appearance", self.legend_panel, Qt.DockWidgetArea.RightDockWidgetArea)
 
-        # The results strip is always there so the window keeps its shape, and
-        # is live only while the geometry is colored by a result: what it
-        # controls is which instant of that coloring is on screen.
-        self.time_panel = TimePanel(thermal_model, self.state, self)
-        self._add_dock("Results", self.time_panel, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self._add_bottom_docks()
 
         self.state.subscribe(self._on_state_change)
         self._enable_picking()
@@ -234,6 +250,51 @@ class ViewerWindow(QMainWindow):
         # to a change, and an edge display that is on by default never gets one.
         self._draw_edges()
 
+    def _read_groups(
+        self, groups: Mapping[str, str | int | Sequence[int | str]] | None
+    ) -> heat.GroupedNetwork | None:
+        """The network between the groups given, or between the parts of the model.
+
+        ``None`` for a model without nodes. It also offers the groups as one more
+        color-by option, and finds where their arrows start and end.
+        """
+        self._anchors: npt.NDArray[np.float64] = np.empty((0, 3))
+        # A model with only stored results, such as those of a file, has no conductors.
+        if self.thermal_model is None or not self.thermal_model.tmm.nodes.num_nodes:
+            if groups is not None:
+                msg = "groups of nodes need a ThermalModel with nodes"
+                raise ValueError(msg)
+            return None
+        if groups is None:
+            groups = heat.default_groups(self.thermal_model)
+            if not groups:
+                return None
+        network = heat.GroupedNetwork(self.thermal_model, groups)
+        coloring = flows.group_property(network, self.scene)
+        self.properties[flows.GROUP_KEY] = coloring
+        self._anchors = flows.anchors(self.scene, coloring.values, len(network.names))
+        self._model_size = flows.model_size(self.scene)[1]
+        return network
+
+    def _add_bottom_docks(self) -> None:
+        """The results strip, and under it the table of the heat flows."""
+        # The results strip is always there so the window keeps its shape, and
+        # is live only while the geometry is colored by a result or the heat
+        # flows are drawn: what it controls is which instant of them is on screen.
+        self.time_panel = TimePanel(self.thermal_model, self.state, self)
+        bottom = Qt.DockWidgetArea.BottomDockWidgetArea
+        results_dock = self._add_dock("Results", self.time_panel, bottom)
+
+        # Under the strip that moves it, and there only while the flows are drawn:
+        # the toolbar opens and closes it, so it has no button of its own to do it.
+        self.flow_panel = FlowPanel(self.state, self)
+        self.flow_dock = self._add_dock("Heat flows", self.flow_panel, bottom)
+        features = QDockWidget.DockWidgetFeature
+        self.flow_dock.setFeatures(features.DockWidgetMovable | features.DockWidgetFloatable)
+        self.splitDockWidget(results_dock, self.flow_dock, Qt.Orientation.Vertical)
+        self.flow_dock.hide()
+        self.toolbar.flows_action.setEnabled(self.network is not None)
+
     def _add_dock(self, title: str, widget: QWidget, area: Qt.DockWidgetArea) -> QDockWidget:
         dock = QDockWidget(title, self)
         dock.setWidget(widget)
@@ -241,8 +302,11 @@ class ViewerWindow(QMainWindow):
         return dock
 
     def _sync_results_strip(self) -> None:
-        """Leave the strip live only while a result is what is being drawn."""
-        self.time_panel.setEnabled(self.has_results and self.state.color_by == RESULT_KEY)
+        """Leave the strip live only while a result, or the flows of one, is being drawn."""
+        drawn = self.state.color_by == RESULT_KEY or self.flows_shown
+        if not drawn:
+            self.time_panel.stop()
+        self.time_panel.setEnabled(self.has_results and drawn)
 
     # ── coloring ─────────────────────────────────────────────────────────
     def current_property(self) -> FaceProperty:
@@ -260,6 +324,7 @@ class ViewerWindow(QMainWindow):
         master = prop.per_cell(self.scene.face_ids)
         filtered = self.filtered_out()
         lighting = self.state.lighting
+        opacity = FLOW_OPACITY if self.flows_shown else 1.0
         if prop.categorical:
             # Colors resolved over *every* cell rather than the visible ones,
             # so hiding something does not recolor what is left.
@@ -267,7 +332,7 @@ class ViewerWindow(QMainWindow):
             if filtered is not None:
                 colors = colors.copy()
                 colors[filtered] = FILTERED_RGB
-            return Coloring(colors, rgb=True, title=prop.label, lighting=lighting)
+            return Coloring(colors, rgb=True, title=prop.label, lighting=lighting, opacity=opacity)
 
         scale = self.state.scale
         numbers = self.scene.visible_scalars(master).astype(np.float64)
@@ -289,6 +354,7 @@ class ViewerWindow(QMainWindow):
             clim=automatic if scale.auto else scale.limits,
             log_scale=scale.log,
             lighting=lighting,
+            opacity=opacity,
         )
 
     def cell_colors(self) -> npt.NDArray[np.uint8]:
@@ -399,6 +465,113 @@ class ViewerWindow(QMainWindow):
         self.time_history.show()
         self._sync_time_history()
 
+    # ── heat flows ────────────────────────────────────────────────────────
+    @property
+    def flows_shown(self) -> bool:
+        """Whether the heat between the groups of nodes is drawn."""
+        return self.state.flows.shown and self.network is not None
+
+    def refresh_flows(self) -> None:
+        """Read the flows of the case and the instant of the results strip."""
+        self._flow_table = None
+        if self.network is None or not self.flows_shown:
+            return
+        message = ""
+        try:
+            self._flow_table = self._read_flows(self.network)
+        except ValueError as error:
+            # A case without temperatures, or read from a file of another model.
+            message = f"No flows: {error}"
+            if message != self._no_flows:  # Once, and not at every instant.
+                log.warning(f"viewer: {message}")
+        self._no_flows = message
+        self.flow_panel.set_table(self._flow_table, message)
+
+    def _read_flows(self, network: heat.GroupedNetwork) -> heat.FlowTable:
+        selection, series = self.state.result, self.current_series()
+        if selection is not None and selection.case == results.LIVE_CASE:
+            return network.evaluate()
+        if selection is None or series is None or not series.times.size:
+            msg = "this case has no results"
+            raise ValueError(msg)
+        index = int(np.clip(selection.time_index, 0, series.times.size - 1))
+        data = self.thermal_model.tmm.thermal_data.models.get_model(selection.case)
+        if np.array_equal(data.T.times, series.times):
+            return network.at_step(selection.case, index)  # Two instants may be at the same time.
+        return network.evaluate(selection.case, time=float(series.times[index]))
+
+    def flow_arrows(self) -> list[flows.Arrow]:
+        """The arrows the heat flows are drawn with, the largest first."""
+        if self._flow_table is None or not self.flows_shown:
+            return []
+        display = self.state.flows
+        return flows.arrows(self._flow_table, self._anchors, kind=display.kind, pairs=display.pairs)
+
+    def _draw_flows(self) -> None:
+        """Put the arrows up with their labels and the names of their groups, or take them away."""
+        if self.plotter is None:
+            return
+        drawn = self.flow_arrows()
+        if not drawn:
+            for name in (FLOW_ARROWS, f"{FLOW_LABELS}-labels", f"{FLOW_GROUPS}-labels"):
+                self.plotter.renderer.remove_actor(name, render=False)
+            self.plotter.render()
+            return
+        self.plotter.add_mesh(
+            flows.arrow_polydata(drawn, self._model_size),
+            color=FLOW_COLOR,
+            pickable=False,
+            reset_camera=False,
+            show_scalar_bar=False,
+            name=FLOW_ARROWS,
+        )
+        ends = {arrow.first: arrow.start for arrow in drawn}
+        ends |= {arrow.second: arrow.end for arrow in drawn}
+        self._draw_labels(
+            FLOW_LABELS, [arrow.label_point for arrow in drawn], [arrow.label for arrow in drawn]
+        )
+        self._draw_labels(FLOW_GROUPS, list(ends.values()), list(ends), bold=True)
+
+    def _draw_labels(
+        self,
+        name: str,
+        points: list[npt.NDArray[np.float64]],
+        text: list[str],
+        *,
+        bold: bool = False,
+    ) -> None:
+        """Write over everything else, on a background of its own to be read on any color."""
+        actor = self.plotter.add_point_labels(
+            np.array(points),
+            text,
+            name=name,
+            bold=bold,
+            font_size=14 if bold else 12,
+            text_color="black",
+            shape="rounded_rect",
+            shape_color="white" if bold else "moccasin",
+            shape_opacity=0.8,
+            show_points=False,
+            always_visible=True,
+            pickable=False,
+            reset_camera=False,
+        )
+        # By default those that would cover another are left out: a number that is not
+        # there makes the picture say something else.
+        actor.GetMapper().PlaceAllLabelsOn()
+
+    def _show_flows(self) -> None:
+        """Draw what the state says, and open or close all that goes with it."""
+        if self.flows_shown != self.flow_dock.isHidden():
+            self._draw_flows()  # Neither opened nor closed: other arrows of the same table.
+            return
+        self.flow_dock.setVisible(self.flows_shown)
+        self._sync_results_strip()
+        self.refresh_flows()
+        self.rebuild_geometry()  # Seen through or solid.
+        self._draw_highlight()
+        self._draw_flows()
+
     def filtered_out(self) -> npt.NDArray[np.bool_] | None:
         """Per-visible-cell mask of the cells the node filter greys out.
 
@@ -450,6 +623,7 @@ class ViewerWindow(QMainWindow):
             scalars=SCALARS_NAME,
             rgb=coloring.rgb,
             lighting=coloring.lighting,
+            opacity=coloring.opacity,
             cmap=coloring.cmap,
             clim=coloring.clim,
             log_scale=coloring.log_scale,
@@ -495,6 +669,7 @@ class ViewerWindow(QMainWindow):
             and coloring.clim == drawn.clim
             and coloring.log_scale == drawn.log_scale
             and coloring.lighting == drawn.lighting
+            and coloring.opacity == drawn.opacity
             and coloring.title == drawn.title
         )
 
@@ -608,6 +783,12 @@ class ViewerWindow(QMainWindow):
         points = self.scene.points
         if points.shape[0] == 0:
             return
+        around = 0.0
+        if self.flows_shown:
+            # The groups without geometry are drawn outside of it, and the arrows are
+            # as thick around a flat model as around any other.
+            points = np.vstack([points, self._anchors])
+            around = flows.WIDEST * self._model_size
         camera = self.plotter.camera
         eye = np.asarray(camera.GetPosition(), dtype=np.float64)
         direction = np.asarray(camera.GetFocalPoint(), dtype=np.float64) - eye
@@ -617,14 +798,14 @@ class ViewerWindow(QMainWindow):
         direction /= reach
         # How far along the view direction each point lies, the camera at zero.
         depths = points @ direction - float(eye @ direction)
-        far = float(depths.max())
+        far = float(depths.max()) + around
         if far <= 0.0:
             # The whole model is behind the camera; there is nothing to fit to.
             return
         ahead = depths[depths > 0.0]
         # A hair in front of the nearest point and behind the furthest, so
         # neither is clipped by its own plane.
-        near = 0.99 * float(ahead.min()) if ahead.size else 0.0
+        near = 0.99 * (float(ahead.min()) - around) if ahead.size else 0.0
         far *= 1.01
         camera.SetClippingRange(max(near, FOCAL_NEAR_FRACTION * reach, NEAR_PLANE_FLOOR * far), far)
 
@@ -982,6 +1163,11 @@ class ViewerWindow(QMainWindow):
             if self.state.color_by == RESULT_KEY:
                 self.rebuild_geometry()
                 self._draw_highlight()
+            if self.flows_shown:
+                self.refresh_flows()
+                self._draw_flows()
+        elif change is Change.FLOWS:
+            self._show_flows()
         elif change in (Change.SELECTION, Change.PICKER):
             self._draw_highlight()
         log.flush()
@@ -1049,7 +1235,9 @@ def _finite_range(values: npt.NDArray[np.float64]) -> tuple[float, float] | None
     return None if low == high else (low, high)
 
 
-def explore(obj: Any) -> ViewerWindow:
+def explore(
+    obj: Any, *, groups: Mapping[str, str | int | Sequence[int | str]] | None = None
+) -> ViewerWindow:
     """Open the interactive viewer on a model and block until it is closed.
 
     ``obj`` may be a :class:`~pycanha.ThermalModel` or a
@@ -1061,13 +1249,17 @@ def explore(obj: Any) -> ViewerWindow:
     only it can offer the case and time controls. The geometry form opens the
     same window with the results strip simply absent.
 
+    ``groups`` names groups of nodes, as :func:`pycanha.flows.evaluate` takes
+    them, for *Heat flows* to draw the heat that goes from one to another. By
+    default they are the parts of the model (:func:`pycanha.flows.default_groups`).
+
     Not usable from a test or from inside another Qt application's event loop -
     build a :class:`ViewerWindow` directly there.
     """
     thermal_model = obj if isinstance(obj, pcc.tmm.ThermalModel) else None
     model = obj.gmm if thermal_model is not None else obj
     app = QApplication.instance() or QApplication([])
-    window = ViewerWindow(model, view=QtInteractor(), thermal_model=thermal_model)
+    window = ViewerWindow(model, view=QtInteractor(), thermal_model=thermal_model, groups=groups)
     log.info(f"explore: opened the viewer on '{model.name}'")
     window.show()
     app.exec()

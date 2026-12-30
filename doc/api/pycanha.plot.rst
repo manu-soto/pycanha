@@ -94,6 +94,10 @@ be inspected — and tested — without a display.
    :members:
    :exclude-members: __dict__, __weakref__, __module__
 
+.. autoclass:: FlowDisplay
+   :members:
+   :exclude-members: __dict__, __weakref__, __module__
+
 .. autoclass:: PickerMode
    :members:
 
@@ -137,6 +141,24 @@ scale and the property table need to know nothing about results.
 
 .. autofunction:: result_property
 
+Heat flows
+----------
+
+Where the arrows between groups of nodes start and end, and how thick they are. The
+flows themselves are of :mod:`pycanha.flows`.
+
+.. currentmodule:: pycanha.plot.flows
+
+.. autofunction:: anchors
+
+.. autofunction:: arrows
+
+.. autofunction:: arrow_polydata
+
+.. autoclass:: Arrow
+   :members:
+   :exclude-members: __dict__, __weakref__, __module__
+
 Edges
 -----
 
@@ -157,5 +179,5 @@ welded mesh cannot supply.
 The :mod:`pycanha.plot.polydata`, :mod:`pycanha.plot.picking`,
 :mod:`pycanha.plot.state`, :mod:`pycanha.plot.scene`,
 :mod:`pycanha.plot.properties`, :mod:`pycanha.plot.results`,
-:mod:`pycanha.plot.edges` and :mod:`pycanha.plot.timehistory` submodules hold
-the rest of the helpers.
+:mod:`pycanha.plot.edges`, :mod:`pycanha.plot.flows` and
+:mod:`pycanha.plot.timehistory` submodules hold the rest of the helpers.

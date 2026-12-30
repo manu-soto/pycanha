@@ -23,5 +23,6 @@ Reading and writing model files has its own section,
    uncertainty
    correlation
    margins
+   heat_flows
    callbacks
    logging

@@ -22,6 +22,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.correlation
    pycanha.margins
    pycanha.materials
+   pycanha.flows
    pycanha.io
    pycanha.log
 
