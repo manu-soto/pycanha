@@ -11,6 +11,7 @@ from its key.  On a model without submodels every key is the node's number.
 
 from __future__ import annotations
 
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -36,6 +37,7 @@ __all__ = [
     "label",
     "node_type",
     "number",
+    "one_way_couplings",
     "parse",
     "set_value",
     "set_values",
@@ -184,6 +186,33 @@ def coupling_values(couplings: Any) -> NDArray[np.float64]:
     without going through their nodes."""
     matrices, block = couplings.matrices(), pcc.tmm.CouplingBlock
     return np.concatenate([matrices.sparse(b).data for b in (block.DD, block.DB, block.BB)])
+
+
+def one_way_couplings(model: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every one-way coupling of a model as (upstream key, downstream key, values) arrays.
+
+    None for a pycanha-core without them.  They join nodes of no submodel, whose key is
+    their number.
+    """
+    tmm = _tmm(model)
+    store = getattr(tmm, "one_way_couplings", None)
+    if store is None or store.num_couplings == 0:
+        return np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0)
+    if not tmm.nodes.has_submodel_nodes():
+        first, second, values = store.to_arrays()
+        return np.asarray(first), np.asarray(second), np.asarray(values, dtype=np.float64)
+    # The core lists them only in a model without submodels: look for them pair by pair.
+    plain = [k for k in keys(tmm) if submodel(k) == ROOT]
+    pairs = (
+        (up, down)
+        for up in plain
+        for down in plain
+        if up != down and store.coupling_exists(up, down)
+    )
+    found = list(islice(pairs, int(store.num_couplings)))
+    ends = np.array(found, dtype=np.int64).reshape(-1, 2)
+    sums = [float(store.get_coupling_value(up, down)) for up, down in found]
+    return ends[:, 0], ends[:, 1], np.array(sums, dtype=np.float64)
 
 
 def columns(data_model: Any) -> np.ndarray:

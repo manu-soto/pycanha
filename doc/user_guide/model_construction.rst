@@ -192,6 +192,43 @@ gets its boundary nodes.
 Adding nodes, or changing their type, invalidates any value pointer handed out
 for formulas; bind formulas after the model is built.
 
+Comparing two models
+--------------------
+
+:func:`pycanha.tmm.compare` says what changes from one model to another, such as
+two versions of the same one:
+
+.. code-block:: python
+
+   changes = pc.tmm.compare(before, after)
+   print(changes)
+   changes.to_csv("changes.csv")        # every change, a row each
+
+.. code-block:: text
+
+   Changes from the first model to the second (relative tolerance 1e-06)
+     nodes: 1840 in both
+     nodes only in the second: 2 (5001, 5002)
+     C: 3 changed; the largest at 120, 85 -> 102
+     GL: 1 only in the first, 4 only in the second, 12 changed; the largest at 120 - 130, 0.8 -> 1.25
+
+``changes["GL"]`` has the pairs of nodes, the values in both models and their
+difference, and so do the other entities. The nodes are matched by their number
+and the name of their submodel, not by their order in the model.
+
+``rtol`` and ``atol`` set what counts as a change, for every entity or for some.
+The radiative couplings of two ray tracings, for instance, always differ by their
+statistical error, and the temperatures solved with them, by a little:
+
+.. code-block:: python
+
+   changes = pc.tmm.compare(before, after, rtol={"GR": 0.05}, atol={"T": 0.1})
+
+It compares the network: nodes, types, values and couplings, as the last
+evaluation of the formulas left them. Not the geometry, the parameters, the
+formulas, the heaters or the stored results. The temperatures are among the
+values, so two solved models also show how their temperatures differ.
+
 Accessing the model containers
 ------------------------------
 

@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     )
 
     from . import keys
+    from .comparison import Changes, ModelComparison, compare
     from .conductivecouplings import ConductiveCouplings
     from .coupling import Coupling
     from .couplingmatrices import CouplingMatrices
@@ -87,6 +88,7 @@ __all__ = [
     "MIN_NODE_NUM",
     "ROOT_SUBMODEL",
     "BulkReport",
+    "Changes",
     "ConductiveCouplings",
     "Coupling",
     "CouplingBlock",
@@ -118,6 +120,7 @@ __all__ = [
     "LookupTableVec1D",
     "LostItems",
     "MeasureMethod",
+    "ModelComparison",
     "ModelState",
     "ModelStatus",
     "NamedConstants",
@@ -142,6 +145,7 @@ __all__ = [
     "ThermalNetwork",
     "ThermostatHeater",
     "TransientMode",
+    "compare",
     "is_valid_node_num",
     "keys",
     "node_key_in_submodel",
@@ -232,10 +236,12 @@ def __getattr__(name: str) -> Any:
     # Resolve public symbols lazily so package-level re-exports do not trigger
     # circular imports during initialization of the tmm and parameters modules.
     module_exports = {
+        "Changes": (".comparison", "Changes"),
         "ConductiveCouplings": (".conductivecouplings", "ConductiveCouplings"),
         "Coupling": (".coupling", "Coupling"),
         "CouplingMatrices": (".couplingmatrices", "CouplingMatrices"),
         "Couplings": (".couplings", "Couplings"),
+        "ModelComparison": (".comparison", "ModelComparison"),
         "Node": (".node", "Node"),
         "NodeType": (".node", "NodeType"),
         "Nodes": (".nodes", "Nodes"),
@@ -243,6 +249,7 @@ def __getattr__(name: str) -> Any:
         "ThermalData": (".thermaldata", "ThermalData"),
         "ThermalMathematicalModel": (".thermalmathematicalmodel", "ThermalMathematicalModel"),
         "ThermalNetwork": (".thermalnetwork", "ThermalNetwork"),
+        "compare": (".comparison", "compare"),
         "keys": (".keys", None),
     }
 

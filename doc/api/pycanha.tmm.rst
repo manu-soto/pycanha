@@ -82,3 +82,16 @@ Thermal data
    :show-inheritance:
    :inherited-members: pycanha_core.tmm.ThermalData
    :exclude-members: __dict__, __weakref__, __module__
+
+Comparison of two models
+------------------------
+
+.. autofunction:: compare
+
+.. autoclass:: ModelComparison
+   :members:
+   :exclude-members: __dict__, __weakref__, __module__
+
+.. autoclass:: Changes
+   :members:
+   :exclude-members: __dict__, __weakref__, __module__
