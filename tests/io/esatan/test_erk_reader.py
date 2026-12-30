@@ -261,6 +261,22 @@ def test_what_is_not_read_is_named(tmp_path: Path, body: str, code: str) -> None
     assert not result.tally.unknown
 
 
+@pytest.mark.parametrize("mission_type", ["ORBITAL", "SURFACE", "ENCLOSURE"])
+def test_only_an_orbital_case_has_a_mission(tmp_path: Path, mission_type: str) -> None:
+    # DEFINE_MISSION gives the property environment of any case; it gives no orbit to an enclosure.
+    result = read(
+        tmp_path,
+        "RADIATIVE_CASE A;\n"
+        f'DEFINE_RADIATIVE_CASE(radiative_case = A, mission_type = "{mission_type}");\n'
+        'DEFINE_MISSION(radiative_case = A, prop_env = "AGED", angle_gap = 90.0);\n'
+        "REAL gap;\ngap = A.ANGLE_GAP;\n",
+    )
+    assert result.session.values.variables["gap"] == 90.0
+    case = result.session.radiative_case("A")
+    assert case.prop_env == "AGED"
+    assert (case.mission is not None) == (mission_type == "ORBITAL")
+
+
 def test_a_header_asking_for_bound_values_is_named(tmp_path: Path) -> None:
     result = read(tmp_path, "RADIATIVE_CASE A;", header="M WORKBENCH_V1")
     assert not result.diagnostics.items

@@ -47,7 +47,7 @@ from ..lang.signatures import (
 )
 from .cavities import DEFINE_CAVITY, GEOMETRY_REFERENCE_KINDS, CavitySpec, reference_base
 from .executor import CaseExecutor, Procedure, ReportedError, names_read, tally_structure
-from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, MissionNotReadError, refusals
+from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, MissionNotReadError
 from .session import CaseFileRead, WorkbenchSession
 from .specs import CalculationRequest, PropertySpec, RadiativeCaseState
 
@@ -492,7 +492,7 @@ class _ErkExecutor(CaseExecutor):
                 return value
         if state is not None and attribute in MISSION_ATTRIBUTES:
             self.met(f"read {attribute}", line)
-            mission = state.spec().mission
+            mission = state.frozen_mission or state.given_mission()
             value = None if mission is None else mission.value(MISSION_ATTRIBUTES[attribute])
             if isinstance(value, str | int | float | bool | tuple) and not isinstance(
                 value, Reference
@@ -833,7 +833,7 @@ def _define_mission(
         return
     line = call.line
     if state.calculations and state.frozen_mission is None and len(binding.arguments) > 1:
-        state.frozen_mission = state.spec().mission
+        state.frozen_mission = state.given_mission()
         executor.warning(
             "MISSION_CHANGED_AFTER_CALCULATE",
             f"the mission of {state.name} changes after it was calculated: as in the source tool "
@@ -869,10 +869,12 @@ def _define_mission(
             f"MISSION.{name.upper()}", value, expr=argument.expr, source=call.source, line=line
         )
         given[name] = value
-    for code, name, reason in refusals(given):
+    mission = state.given_mission()
+    for code, name, reason in () if mission is None else mission.refused(given):
         executor.unsupported(
             code,
-            f"{name} = {given[name]!r} is not read ({reason}); the case has no mission to build",
+            f"{name} = {mission.value(name)!r} is not read ({reason}); the case has no mission to "
+            "build",
             line,
         )
     if given.get("sun_size_finite") is True:

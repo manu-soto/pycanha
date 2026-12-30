@@ -231,7 +231,14 @@ def test_deprecated_spellings_are_read(tmp_path: Path) -> None:
         ("spinning_craft = TRUE", "ERK_SPIN"),
         ("rotation_rate = 0.5", "ERK_SPIN"),
         ('planet_temperature_method = "CALCULATED"', "ERK_PLANET_MAP"),
-        ("rotate_planet_albedo = TRUE", "ERK_ROTATING_MAP"),
+        (
+            'planet_albedo_method = "MATRIX", rotate_planet_albedo = TRUE',
+            "ERK_ROTATING_MAP",
+        ),
+        (
+            'planet_temperature_method = "MATRIX", rotate_planet_temperature = TRUE',
+            "ERK_ROTATING_MAP",
+        ),
     ],
 )
 def test_a_refused_mission_is_named_at_its_line_and_not_built(
@@ -243,6 +250,30 @@ def test_a_refused_mission_is_named_at_its_line_and_not_built(
     assert spec is not None
     with pytest.raises(MissionNotReadError, match=rf"\[{code}\].* at line 3"):
         spec.to_mission()
+
+
+@pytest.mark.parametrize("what", ["albedo", "temperature"])
+@pytest.mark.parametrize("map_first", [True, False])
+def test_a_map_and_its_turning_may_come_in_two_calls(
+    tmp_path: Path, what: str, map_first: bool
+) -> None:
+    calls = [f'planet_{what}_method = "MATRIX"', f"rotate_planet_{what} = TRUE"]
+    if not map_first:
+        calls.reverse()
+    source = [f"DEFINE_MISSION(radiative_case = A, {call});" for call in calls]
+    assert read(tmp_path, source[0]).diagnostics.codes() == set()
+    result = read(tmp_path, "\n".join([*source, "DEFINE_MISSION(radiative_case = A);"]))
+    said = [d for d in result.diagnostics.items if d.code == "ERK_ROTATING_MAP"]
+    assert len(said) == 1
+    assert f"rotate_planet_{what} = True" in said[0].message
+
+
+def test_a_planet_without_a_map_has_none_to_turn(tmp_path: Path) -> None:
+    spec = case(tmp_path, ", rotate_planet_temperature = TRUE, rotate_planet_albedo = TRUE").mission
+    assert spec is not None
+    mission, positions = spec.to_mission()
+    assert (mission.planet.albedo, mission.planet.ir_temperature) == (0.3, 288.0)
+    assert len(positions.timeline(mission)) == 7
 
 
 def test_a_finite_sun_is_read_as_a_point(tmp_path: Path) -> None:
