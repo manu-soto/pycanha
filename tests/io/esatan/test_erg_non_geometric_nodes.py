@@ -87,6 +87,24 @@ def test_a_node_whose_volume_is_not_defined_is_left_out(tmp_path: Path, override
     assert "'N704' was left out: its volume is not defined" in said.message
 
 
+def test_a_node_with_a_negative_volume_is_left_out(tmp_path: Path) -> None:
+    """It was read with a negative capacity and nothing said."""
+    body = node(704, "bulk = Ti, volume = -1.0e-4") + node(705, "bulk = Ti, volume = 0.0")
+    model, diagnostics = read(tmp_path, body, "P + N704 + N705")
+    assert [(n.node_number, n.capacity()) for n in model.gmm.non_geometric_nodes] == [(705, 0.0)]
+    (said,) = [d for d in diagnostics if d.code == "ERG_NON_GEOMETRIC_NODE"]
+    assert "'N704' was left out: its volume is negative" in said.message
+
+
+def test_a_negative_capacity_is_none(tmp_path: Path) -> None:
+    body = node(704, "capacitance_override = -9.0") + node(705, "capacitance_override = 9.0")
+    model, diagnostics = read(tmp_path, body, "P + N704 + N705")
+    capacities = {n.node_number: n.capacity() for n in model.gmm.non_geometric_nodes}
+    assert capacities == {704: 0.0, 705: 9.0}
+    (said,) = [d for d in diagnostics if d.code == "ERG_NEGATIVE_CAPACITY"]
+    assert "'N704'" in said.message
+
+
 def _auto_plate(name: str, cells: int, x: float) -> str:
     return (
         f"GEOMETRY {name};\n{name} = SHELL_RECTANGLE(point1 = [{x}, 0.0, 0.0], "

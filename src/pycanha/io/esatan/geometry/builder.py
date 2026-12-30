@@ -1355,10 +1355,12 @@ class _Builder:
                     reason = "its bulk is not defined"
                 elif "volume" not in args:
                     reason = "its volume is not defined"
+                elif args.real("volume") < 0.0:
+                    reason = "its volume is negative, which ESATAN does not accept"
                 else:
                     node.bulk, node.volume = bulk, args.real("volume")
             elif "capacitance_override" in given:
-                node.capacitance = args.real("capacitance_override")
+                node.capacitance = self._node_capacity(name, args, line)
         except EvaluationError as exc:
             reason = f"{exc} (a property table as capacitance_override is not read)"
         if not ({"bulk", "volume"} <= given or "capacitance_override" in given):
@@ -1383,6 +1385,23 @@ class _Builder:
                 line=line,
             )
         self._nodes[name] = node
+
+    def _node_capacity(self, name: str, args: Arguments, line: int) -> float:
+        """The ``capacitance_override`` of a node without geometry.
+
+        ESATAN takes a negative one without a word and writes the node with no
+        capacity at all (measured, ESATAN-TMS 2026): 0, and here it is said.
+        """
+        capacity = args.real("capacitance_override")
+        if capacity >= 0.0:
+            return capacity
+        self.diagnostics.warning(
+            "ERG_NEGATIVE_CAPACITY",
+            f"'{name}' has a negative capacitance_override ({capacity:g} J/K); it is read with "
+            "no capacity, as ESATAN writes it",
+            line=line,
+        )
+        return 0.0
 
     def _attach_nodes(self, model_name: str) -> None:
         """Hand the model its nodes without geometry: those its geometry reaches.
