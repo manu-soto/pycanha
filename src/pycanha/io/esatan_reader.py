@@ -4456,7 +4456,10 @@ def _parallel_counts(kind: str, pairs: np.ndarray) -> dict[tuple[str, int, int],
     }
 
 
-def _parallel_summary(source: str, counts: Mapping[tuple[str, int | str, int | str], int]) -> str:
+def _parallel_summary(
+    source: str,
+    counts: Mapping[tuple[str, int, int], int] | Mapping[tuple[str, int | str, int | str], int],
+) -> str:
     """One line on the parallel conductors added into one coupling ('' when none)."""
     if not counts:
         return ""

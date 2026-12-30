@@ -143,7 +143,9 @@ def test_submodels_that_share_node_numbers_keep_every_node(tmp_path: Path, engin
         node_models=[1, 2, 3, 3],
     )
     tmm = _read(path, engine)
-    panel, edge = (tmm.submodel_id(name) for name in ("panel", "panel__edge"))
+    panel, edge = tmm.submodel_id("panel"), tmm.submodel_id("panel__edge")
+    assert panel is not None
+    assert edge is not None
     assert tmm.nodes.num_nodes == 3
     assert tmm.nodes.get_T(1) == pytest.approx(283.15)
     assert tmm.nodes.get_T(1, submodel=panel) == pytest.approx(293.15)
@@ -327,7 +329,7 @@ def test_a_file_read_twice_gives_the_same_couplings(tmp_path: Path, engine: str)
     _write_tmd(path, [1, 2], "DD", temperatures, [(1, 2, 1, 2.0), (2, 1, 2, 1.0)], [(1, 2, 1, 0.5)])
     tm = pc.ThermalModel("twice")
     for _ in range(2):
-        tm.read_tmd(path, engine=engine)
+        tm.read_tmd(str(path), engine=engine)
     assert tm.tmm.conductive_couplings.get_coupling_value(1, 2) == 3.0
     assert tm.tmm.radiative_couplings.get_coupling_value(1, 2) == 0.5
 

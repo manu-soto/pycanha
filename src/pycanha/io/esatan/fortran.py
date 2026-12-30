@@ -149,8 +149,8 @@ def evaluate(
         if isinstance(node, ast.Name):
             return name_value(node.id)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-            operand = value_of(node.operand)
-            return operand if isinstance(node.op, ast.UAdd) else Value(operand.kind, -operand.value)
+            inner = value_of(node.operand)
+            return inner if isinstance(node.op, ast.UAdd) else Value(inner.kind, -inner.value)
         if isinstance(node, _Chain):
             value = value_of(node.operands[0])
             for op, operand in zip(node.operators, node.operands[1:], strict=True):
@@ -188,8 +188,8 @@ def in_reals(expr: str, names: Callable[[str], float]) -> float:
             power: float = value_of(node.left) ** value_of(node.right)
             return power
         if isinstance(node, ast.UnaryOp):
-            operand = value_of(node.operand)
-            return -operand if isinstance(node.op, ast.USub) else operand
+            inner = value_of(node.operand)
+            return -inner if isinstance(node.op, ast.USub) else inner
         msg = f"{expr!r}: a function is not known here"
         raise FortranError(msg)
 
@@ -368,7 +368,7 @@ def _function(name: str, args: tuple[Value, ...]) -> Value:
         raise FortranError(str(exc)) from exc
     if isinstance(value, int):
         return Value("I", value)
-    kind = "R4" if isinstance(value, np.float32) else "R8"
+    kind = "R4" if type(value) is np.float32 else "R8"
     number = float(value)  # type: ignore[arg-type]
     if not np.isfinite(number):
         msg = f"{name} has no value for {', '.join(str(arg.value) for arg in args)}"
@@ -472,9 +472,9 @@ def _text(node: ast.AST) -> str:
             f"{base} ** ({exponent})" if isinstance(node.right, _Chain) else f"{base} ** {exponent}"
         )
     if isinstance(node, ast.UnaryOp):
-        operand = _text(node.operand)
+        inner = _text(node.operand)
         sign = "-" if isinstance(node.op, ast.USub) else "+"
-        return f"{sign}({operand})" if isinstance(node.operand, _Chain) else f"{sign}{operand}"
+        return f"{sign}({inner})" if isinstance(node.operand, _Chain) else f"{sign}{inner}"
     if isinstance(node, ast.Call):
         return f"{_text(node.func)}({', '.join(_text(arg) for arg in node.args)})"
     return ast.unparse(node)

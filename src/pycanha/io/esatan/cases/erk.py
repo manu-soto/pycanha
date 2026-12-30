@@ -60,6 +60,7 @@ if TYPE_CHECKING:
 
     from ..lang.evaluate import Value
     from ..lang.signatures import Bound
+    from .mission import MissionSpec
 
 __all__ = [
     "ACCURACY_ATTRIBUTES",
@@ -736,7 +737,7 @@ def _calculate(
         executor.error("VALUE_RANGE", f"pos_index = {position}: positions count from 1", line)
         return
     if isinstance(position, int) and position > 1:
-        last = executor.number_of_positions(state)
+        last = executor.number_of_positions(state) if isinstance(executor, _ErkExecutor) else None
         if last is not None and position > last:
             executor.error(
                 "VALUE_RANGE",
@@ -845,6 +846,26 @@ def _special_mission_argument(
     return False
 
 
+def _report_mission_values(
+    executor: CaseExecutor, mission: MissionSpec, given: Mapping[str, Bound], line: int
+) -> None:
+    """Record the values given to a mission that are not read or are out of range."""
+    for code, name, reason in mission.refused(given):
+        executor.unsupported(
+            code,
+            f"{name} = {mission.value(name)!r} is not read ({reason}); the case has no mission to "
+            "build",
+            line,
+        )
+    for name, value, values in mission.out_of_range(given):
+        executor.warning(
+            "MISSION_RANGE",
+            f"{name} = {value:g} is outside the range the source tool gives it, {values}; the "
+            "value is kept",
+            line,
+        )
+
+
 def _define_mission(
     executor: CaseExecutor, binding: Binding, call: ast.Call, _target: str | None
 ) -> None:
@@ -899,20 +920,8 @@ def _define_mission(
         )
         given[name] = value
     mission = state.given_mission()
-    for code, name, reason in () if mission is None else mission.refused(given):
-        executor.unsupported(
-            code,
-            f"{name} = {mission.value(name)!r} is not read ({reason}); the case has no mission to "
-            "build",
-            line,
-        )
-    for name, value, values in () if mission is None else mission.out_of_range(given):
-        executor.warning(
-            "MISSION_RANGE",
-            f"{name} = {value:g} is outside the range the source tool gives it, {values}; the "
-            "value is kept",
-            line,
-        )
+    if mission is not None:
+        _report_mission_values(executor, mission, given, line)
     if given.get("sun_size_finite") is True:
         executor.warning(
             "FINITE_SUN",
