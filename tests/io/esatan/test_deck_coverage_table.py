@@ -367,7 +367,12 @@ EXAMPLES: dict[str, Example] = {
     "a REAL or INTEGER value passed to an interpolation function (20.0, not 20.0D0)": Example(
         _CX_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = INTRP1(20.0, CX, 1);\n"
     ),
-    "interpolation of another order, other intrinsic functions": Example(
+    "Fortran's functions of real numbers (SQRT, EXP, LOG, SIN, MAX, MIN, ABS, MOD...), "
+    "TIMEM": Example(
+        _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = MAX(SQRT(T1 + 5.0), 0.1 * TIMEM);\n",
+        probe=lambda tm, _r: _gl(tm, 1, 2) == pytest.approx(5.0),
+    ),
+    "interpolation of another order, INT, NINT and SIGN of a real, TIMEN, TIMEO, DTIMEU": Example(
         _CX_ARRAY + _TWO_NODES + "$CONDUCTORS\nGL(1, 2) = INTRP1(T1, CX, 0);\n"
     ),
     "GL, GR": Example(

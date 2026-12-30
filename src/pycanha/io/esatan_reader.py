@@ -18,7 +18,7 @@ import pycanha_core as pcc
 
 from pycanha import log
 from pycanha.io.esatan import arrays as deck_arrays
-from pycanha.io.esatan import control, fortran, initial, interpolation, submodels
+from pycanha.io.esatan import control, fortran, functions, initial, interpolation, submodels
 from pycanha.io.esatan.acd import AcdData, AcdError, acd_path, read_acd
 from pycanha.io.esatan.attributes import ESATAN_NODE_ATTRS, FORMULA_ENTITY_ATTRS
 from pycanha.io.esatan.codegen import emit_script
@@ -1761,7 +1761,8 @@ class ESATANReader:
                 text = head + match.group(0).rstrip(";")
                 self._report_no_definition(block, text, lost=match.group(2))
                 continue
-            yield match
+            if not self._names_a_function(block, match.group(2)):
+                yield match
         for text in section[end:].split(";"):
             self._report_no_definition(block, text)
 
@@ -1877,6 +1878,17 @@ class ESATANReader:
                     self._add_integer(name, expr, value, untyped=untyped)
                 else:
                     params.add_parameter(name, float(value))
+
+    def _names_a_function(self, block: str, name: str) -> bool:
+        """Report a definition called as a function of Fortran 77, which is not kept."""
+        if name not in functions.NAMES:
+            return False
+        self._diagnostics.error(
+            "DECK_RESERVED_NAME",
+            f"{block} '{name}': is a function of Fortran 77, which ESATAN-TMS takes for no "
+            "constant or array; skipped",
+        )
+        return True
 
     def _add_integer(self, name: str, expr: str, value: float, *, untyped: bool) -> None:
         """Add an INTEGER constant, or report the one that passes the largest INTEGER."""
@@ -2045,7 +2057,8 @@ class ESATANReader:
                 "definition file; skipped",
             )
             return
-        self._tables[parsed.name] = parsed
+        if not self._names_a_function("$ARRAYS", parsed.name):
+            self._tables[parsed.name] = parsed
 
     def _parse_one_array(
         self,
@@ -2064,6 +2077,8 @@ class ESATANReader:
                 f"$ARRAYS: {parsed} is /DEFERRED/: its values are in the analysis case "
                 "definition file; skipped",
             )
+            return
+        if self._names_a_function("$ARRAYS", parsed.name):
             return
         array = parsed.as_array()
         self._arrays[parsed.name] = array
@@ -2805,8 +2820,11 @@ class ESATANReader:
 
         try:
             return float(fortran.evaluate(written, value_of, element_of))
-        except fortran.FortranError:
-            return float(fortran.evaluate(folded, value_of))
+        except fortran.FortranError as exc:
+            try:
+                return float(fortran.evaluate(folded, value_of))
+            except fortran.FortranError:
+                raise exc from None  # What the file wrote says why.
 
     @property
     def node_expressions(self) -> list[tuple[str, int | str]]:
@@ -3585,6 +3603,8 @@ class ESATANReader:
 
         * parameter-only expressions (``k1*7.0+5.3``) -> kind ``PARAMETERS``
         * expressions referencing model entities (``3.0*C25``) -> kind ``ENTITIES``
+        * the functions of Fortran 77 and ``TIMEM`` are written as the core
+          names them (:mod:`pycanha.io.esatan.functions`);
         * the interpolation calls ``INTRP1``, ``NODFN1``, ``CNDFN1`` and
           ``INTRP2`` of order 1, the mean ``CNDFN3`` and the shorthands
           ``NODFNC`` / ``CNDFNC`` are first made calls of the model's tables
@@ -3614,7 +3634,12 @@ class ESATANReader:
                 continue
             try:
                 expr = self._interpolations_in(self._conductors_in(pending), pending)
-            except (interpolation.InterpolationError, _CircularConductorsError) as exc:
+                expr = functions.for_the_core(expr)
+            except (
+                interpolation.InterpolationError,
+                functions.FunctionError,
+                _CircularConductorsError,
+            ) as exc:
                 self._diagnostics.error(
                     "DECK_FORMULA_NOT_BUILT",
                     f"{pending.label} = {pending.expr!r}: no formula attached ({exc})",
@@ -3884,15 +3909,23 @@ class ESATANReader:
         Fortran's mixed arithmetic takes the widest operand.  A literal with a
         D exponent is double precision, one with a decimal point or an E
         exponent single precision, one without either an integer.  A node
-        entity, a REAL constant or local constant and a function's value count
+        entity, a REAL constant or local constant and an interpolation count
         as double precision (a REAL local is substituted as a double precision
         literal); an INTEGER constant or local and an element of an INTEGER
-        array as integers.
+        array as integers.  A function of Fortran 77 has its own type (``REAL``,
+        ``DBLE``) or that of its arguments (``SQRT``, ``MAX``).
         """
         kinds: set[str] = set()
-        for match in _KIND_TOKEN_RE.finditer(text):
+        position = 0
+        while (match := _KIND_TOKEN_RE.search(text, position)) is not None:
+            position = match.end()
             number, name = match.group("number"), match.group("name")
-            if number is not None:
+            if match.group("call") is not None and name in functions.NAMES:
+                kind = functions.result_kind(name)
+                if kind is not None:
+                    kinds.add(kind)
+                    position = interpolation.closing(text, position - 1) + 1
+            elif number is not None:
                 exponent = match.group("exponent") or ""
                 if exponent[:1] in ("D", "d"):
                     kinds.add("R8")
