@@ -2244,6 +2244,23 @@ def test_a_define_bulk_value_that_is_not_a_number_is_reported(tmp_path: Path) ->
     assert any("sp_heat" in d.message for d in _of(diagnostics, "ERG_BAD_BULK"))
 
 
+def test_a_negative_field_of_a_bulk_is_skipped(tmp_path: Path) -> None:
+    """The core refuses it, which stopped the read of the whole file."""
+    material, diagnostics = _read_bulk(
+        tmp_path, "BULK A;\nA = [10.0, 20.0, 30.0];\nA.DENSITY = -2.0;\n" + _shell("A")
+    )
+    assert (material.density, material.specific_heat, material.conductivity) == (10.0, 20.0, 30.0)
+    (said,) = _of(diagnostics, "ERG_BAD_BULK")
+    assert "bulk 'A': density = -2 is negative" in said.message
+
+
+def test_a_negative_bulk_written_in_a_shell_is_not_given(tmp_path: Path) -> None:
+    material, diagnostics = _read_bulk(tmp_path, _shell("[-1.0, 900.0, 100.0]"))
+    assert material is None
+    (said,) = _of(diagnostics, "ERG_BAD_BULK")
+    assert "density" in said.message
+
+
 def test_an_orthotropic_bulk_keeps_cond1(tmp_path: Path) -> None:
     material, diagnostics = _read_bulk(
         tmp_path,
