@@ -235,7 +235,7 @@ def test_maps_the_engine_reads_in_place(monkeypatch: pytest.MonkeyPatch) -> None
 def test_a_position_not_outside_the_planet_is_refused() -> None:
     maps = _maps(orb.DirectionGrid.octahedral(16))
     velocity = [[0.0, 7.5e3, 0.0], [0.0, 7.5e3, 0.0]]
-    for inside in (0.5 * R, R):  # within the planet, on its surface
+    for inside in (0.95 * R, R):  # within the planet, on its surface
         orbit = orb.Ephemeris(
             time=np.array([0.0, 60.0]),
             position=np.array([[R + 7.0e5, 0.0, 0.0], [inside, 0.0, 0.0]]),

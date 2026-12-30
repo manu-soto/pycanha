@@ -45,6 +45,10 @@ if TYPE_CHECKING:
 
 __all__ = ["Event", "Mission", "Timeline"]
 
+#: A position nearer to the planet's centre than this part of its radius is a
+#: mistake, of units most often.
+_INSIDE = 0.9
+
 
 @dataclass(frozen=True, kw_only=True)
 class Event:
@@ -107,6 +111,18 @@ class Timeline:
                 raise ValueError(msg)
             arr.setflags(write=False)
             object.__setattr__(self, name, arr)
+        # One that is not a number, or that is in kilometres, would read as a
+        # position in the planet's shadow. One on the ground lies a little
+        # inside the sphere where the planet is flattened.
+        distance = self.distance
+        outside = np.isfinite(distance) & (distance >= _INSIDE * self.planet.radius)
+        if not np.all(outside):
+            first = int(np.argmin(outside))
+            msg = (
+                f"position {first} is {distance[first]:.6g} m from the centre of a planet of "
+                f"radius {self.planet.radius:.6g} m: give positions in metres, outside the planet"
+            )
+            raise ValueError(msg)
 
     def __len__(self) -> int:
         return int(self.time.size)
@@ -385,6 +401,9 @@ def _increasing(values: ArrayLike, name: str) -> NDArray[np.float64]:
     arr = np.atleast_1d(np.asarray(values, dtype=np.float64)).reshape(-1)
     if arr.size == 0:
         msg = f"{name} is empty"
+        raise ValueError(msg)
+    if not np.all(np.isfinite(arr)):
+        msg = f"{name} must be finite, and entry {np.argmin(np.isfinite(arr))} is not"
         raise ValueError(msg)
     if np.any(np.diff(arr) <= 0.0):
         msg = f"{name} must increase strictly"
