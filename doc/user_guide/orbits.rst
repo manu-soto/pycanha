@@ -41,7 +41,9 @@ from there at ``precession_rate``. ``pointing_line`` chooses the line a body
 axis pointed at the Sun follows -- the planet-to-Sun line (default) or the
 spacecraft-to-Sun line -- and ``light_distance`` moves only the source of the
 rays to another distance along the planet-to-Sun line; the shadow is always
-cast by the Sun at its own distance.
+cast by the Sun at its own distance. ``Sun(epoch="2026-12-28T12:00:00")``, with
+the UTC date of time 0 of the clock, puts it instead where the Earth sees it at
+each time, within 0.015 degrees, distance included.
 
 Orbits and the clock
 --------------------

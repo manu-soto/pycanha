@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .. import log
+from ._dates import Instant
 from ._geometry import unit
 from .attitude import OrbitState
 from .bodies import STEFAN_BOLTZMANN
@@ -211,6 +213,21 @@ class Mission:
         if not self.stefan_boltzmann > 0.0:
             msg = f"stefan_boltzmann must be positive, got {self.stefan_boltzmann}"
             raise ValueError(msg)
+        of_orbit = self.orbit.epoch if isinstance(self.orbit, Ephemeris) else None
+        if of_orbit is None:
+            return
+        if self.sun.epoch is not None:
+            apart = Instant.from_text(self.sun.epoch).seconds_since(Instant.from_text(of_orbit))
+            if abs(apart) > 1.0:
+                msg = (
+                    f"the epoch of the Sun, {self.sun.epoch}, is not that of the orbit, {of_orbit}"
+                )
+                raise ValueError(msg)
+        elif self.sun.right_ascension == self.sun.declination == 0.0:
+            log.warning(
+                f"mission: the orbit is of {of_orbit} and the Sun is at right ascension and "
+                f'declination 0; Sun(epoch="{of_orbit}") puts it where it was'
+            )
 
     @property
     def period(self) -> float:
