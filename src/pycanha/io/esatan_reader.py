@@ -302,7 +302,6 @@ _NODE_T_REF_RE = re.compile(r"(?<![A-Za-z0-9_.:])T(\d+)\b")
 # ``TEMP = unit`` on the $MODEL line.
 _TEMP_OPTION_RE = re.compile(r"^TEMP\s*=\s*([A-Za-z])$", re.IGNORECASE)
 # A signed numeric literal and nothing else.
-_INTEGER_LITERAL_RE = re.compile(r"[+-]?\s*\d+")
 _ZERO_LITERAL_RE = re.compile(r"[+-]?\s*(?:0+(?:\.0*)?|\.0+)(?:[Ee][+-]?\d+)?")
 _SIGNED_LITERAL_RE = re.compile(r"^[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?$")
 # The TABS of a $CONTROL section (up to the next keyword).
@@ -458,7 +457,7 @@ class ESATANReader:
         # Parsed $ARRAYS: as numpy arrays, and as written (for their elements).
         self._arrays: dict[str, np.ndarray] = {}
         self._array_definitions: dict[str, deck_arrays.DeckArray] = {}
-        # User constants written without a type, which take the type of their value.
+        # User constants written without a type that are INTEGER.
         self._untyped_integers: set[str] = set()
         # $TABLE arrays of $ARRAYS.
         self._tables: dict[str, deck_arrays.DeckTable] = {}
@@ -592,10 +591,11 @@ class ESATANReader:
 
     @property
     def untyped_integers(self) -> frozenset[str]:
-        """User constants given an integer without a type: INTEGER in an operations block.
+        """User constants defined without a type that ESATAN-TMS takes for INTEGER.
 
-        ``MODE = 1;`` before any ``$REAL`` or ``$INTEGER``.  The model holds
-        them as real numbers.
+        ``MODE = 1;`` before any ``$REAL`` or ``$INTEGER``
+        (:func:`.fortran.untyped_kind`).  The model holds them as real
+        numbers, so that its formulas read them.
         """
         return frozenset(self._untyped_integers)
 
@@ -774,6 +774,8 @@ class ESATANReader:
             self._derived_constants[name], self._constant_value, self._element_value
         )
         # An assignment to an INTEGER truncates.
+        if name in self._untyped_integers:
+            return float(int(value.value))
         whole = isinstance(self._tmm.parameters.get_parameter(name), int)
         return int(value.value) if whole else float(value)
 
@@ -1755,16 +1757,20 @@ class ESATANReader:
         substitutions = self._effective_subs(subs)
         text = self._drop_functions(_apply_substitutions(text, substitutions))
 
-        # Walk type sections; default to REAL. A definition's own type
-        # (``INTEGER*N = 9;``) overrides its section's.
+        # Walk type sections. A definition's own type (``INTEGER*N = 9;``)
+        # overrides its section's; one without any takes its expression's.
         sections = self._split_by_type_header(text, default="")
         params = self._tmm.parameters
         for type_name, written in sections:
             section_text = self._convert_designators(written)
             for match in self._definitions("$CONSTANTS", section_text):
-                kind = (match.group(1) or type_name or "REAL").upper()
                 name = match.group(2)
                 expr = match.group(3).strip()
+                kind = (match.group(1) or type_name).upper()
+                untyped = not kind
+                if untyped:
+                    text_value = _character_literal(expr) is not None
+                    kind = "CHARACTER" if text_value else fortran.untyped_kind(expr)
                 if params.contains(name):
                     self._diagnostics.warning(
                         "DECK_REPEATED_CONSTANT",
@@ -1795,11 +1801,36 @@ class ESATANReader:
                     if name.upper() == "TABS":
                         value = self._take_tabs(float(value))
                 if kind == "INTEGER":
-                    params.add_parameter(name, int(value))
+                    self._add_integer(name, expr, value, untyped=untyped)
                 else:
                     params.add_parameter(name, float(value))
-                    if not (match.group(1) or type_name) and _INTEGER_LITERAL_RE.fullmatch(expr):
-                        self._untyped_integers.add(name)
+
+    def _add_integer(self, name: str, expr: str, value: float, *, untyped: bool) -> None:
+        """Add an INTEGER constant, or report the one that passes the largest INTEGER."""
+        if abs(value) <= fortran.INTEGER_MAX:
+            whole = int(value)
+            self._tmm.parameters.add_parameter(name, float(whole) if untyped else whole)
+            if untyped:
+                self._note_untyped_integer(name, expr, value)
+            return
+        self._derived_constants.pop(name, None)
+        self._constant_links = None
+        self._diagnostics.error(
+            "DECK_CONSTANT_NOT_READ",
+            f"$CONSTANTS '{name}': {expr!r} is INTEGER in ESATAN-TMS and {value:g} passes the "
+            f"largest one, {fortran.INTEGER_MAX}; skipped (write $REAL before it for a real "
+            "constant)",
+        )
+
+    def _note_untyped_integer(self, name: str, expr: str, value: float) -> None:
+        """Keep the name of an INTEGER constant without a type, and say when it cuts its value."""
+        self._untyped_integers.add(name)
+        if int(value) != value:
+            self._diagnostics.warning(
+                "DECK_CONSTANT_TRUNCATED",
+                f"$CONSTANTS '{name}': {expr!r} has no type and is INTEGER in ESATAN-TMS: "
+                f"{value} is held as {int(value)}; write $REAL before it for a real constant",
+            )
 
     def _set_temperature_scale(self, units: TemperatureUnits, constants: list[str]) -> None:
         """Settle the deck's ``TABS``; see :meth:`parse_analysis_file`.
@@ -2451,6 +2482,8 @@ class ESATANReader:
             return change
         if params.contains(target):
             current = params.get_parameter(target)
+            if target in self._untyped_integers:
+                return partial(params.set_parameter, target, float(int(value.value)))
             if isinstance(current, int) and not isinstance(current, bool):
                 # Fortran assignment to an INTEGER truncates.
                 return partial(params.set_parameter, target, int(value.value))
@@ -2557,7 +2590,9 @@ class ESATANReader:
         if isinstance(value, bool) or not isinstance(value, int | float):
             msg = f"{name} is not a numeric constant"
             raise fortran.FortranError(msg)
-        return fortran.Value("I", value) if isinstance(value, int) else fortran.Value("R8", value)
+        if isinstance(value, int) or name in self._untyped_integers:
+            return fortran.Value("I", int(value))
+        return fortran.Value("R8", value)
 
     def _control_value(self, name: str) -> float:
         """The value of the control constant ``name`` of :data:`control.DEFAULTS`."""
@@ -2784,6 +2819,8 @@ class ESATANReader:
         """The value of an INTEGER user constant, or None."""
         params = self._tmm.parameters
         value = params.get_parameter(name) if params.contains(name) else None
+        if name in self._untyped_integers and isinstance(value, int | float):
+            return int(value)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     def _note_literal_division(self, label: str, expr: str) -> None:
@@ -2807,14 +2844,19 @@ class ESATANReader:
         constant or an element of an INTEGER array with Fortran's integer
         division; the core's formulas compute in doubles and take no integer
         parameter, so those parts are folded into their values here (an info
-        diagnostic names the constants).  The elements of the other numeric
+        diagnostic names the constants).  An INTEGER constant written without
+        a type is a real parameter of the model: it is folded only where a
+        division or a power may truncate, and stays a name elsewhere, so that
+        the formula follows it.  The elements of the other numeric
         arrays then enter by value.  An expression of literals only is left to
         real arithmetic.
         """
         if not fortran.has_names(expr):
             return expr
         self._note_literal_division(label, expr)
-        folded, names = fortran.fold_integers(expr, self._integer_constant, self._integer_element)
+        folded, names = fortran.fold_integers(
+            expr, self._integer_constant, self._integer_element, self._untyped_integers
+        )
         if names:
             self._folded_constants.update(names)
             self._diagnostics.info(
