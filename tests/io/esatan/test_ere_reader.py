@@ -301,6 +301,13 @@ def test_moved_files_are_found_under_the_case_file_when_asked(tmp_path: Path) ->
     assert files.analysis.path == model / "Analyses" / "Hot" / "A.d"
     assert "ERE_FILE_RELOCATED" in moved.diagnostics.codes()
 
+    # A file elsewhere that only generates leaves them where they are.
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    later = read(runs, "GENERATE_ANALYSIS_FILE(analysis_case = A);\n", session=session)
+    assert "ERE_FILE_NOT_FOUND" not in later.diagnostics.codes()
+    assert later.session.analysis_case("A").files is files
+
 
 def test_legacy_and_fluid_procedures_are_named(tmp_path: Path) -> None:
     result = read(
