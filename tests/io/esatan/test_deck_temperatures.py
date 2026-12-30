@@ -143,6 +143,22 @@ class TestStoredInKelvin:
         assert tm.tmm.nodes.get_T(1) == pytest.approx(20.0)
         assert diagnostics.counts()["DECK_TABS"] == 1
 
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            "      TABS = 273.0\n     &     + 0.15\n",
+            "      TABS = 2\n     173.15\n",
+            "      TABS = 273.0 # the first part\n\u0020    +     + 0.15\n",
+            "      TABS = 270.0\n     1     + 3.0\n     2     + 0.15\n",
+        ],
+    )
+    def test_a_tabs_written_over_several_lines(self, tmp_path: Path, lines: str) -> None:
+        tm, reader, diagnostics = _read(tmp_path, f"$NODES\nD1 = 'a', T = 20.0;\n$INITIAL\n{lines}")
+        assert reader.tabs == pytest.approx(273.15)
+        assert tm.tmm.nodes.get_T(1) == pytest.approx(293.15)
+        counted = [d.message for d in diagnostics if d.code == "DECK_OPERATIONS_NOT_APPLIED"]
+        assert not counted or "1 statement" in counted[0]
+
 
 class TestControlConstantsInExpressions:
     def test_tabs_and_stefan_have_their_defaults(self, tmp_path: Path) -> None:

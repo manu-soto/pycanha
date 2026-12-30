@@ -29,6 +29,11 @@ import re
 from .attributes import ESATAN_NODE_ATTRS
 from .preprocessor import comment_start, is_fortran_comment_line, sanitise_d_notation
 
+# Fortran's fixed form: columns 1 to 5 hold a label, column 6 marks a
+# continuation line, and a tab counts as eight blanks (as in .ops.source).
+_LABEL_COLUMNS = 5
+_TAB = " " * 8
+
 # LHS of an entity assignment: an attribute prefix immediately followed by a
 # node number, e.g. ``QI1060``, ``T2000``, ``C27``.
 _ENTITY_LHS_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
@@ -53,7 +58,7 @@ def count_statements(text: str) -> int:
 def code_lines(text: str) -> list[str]:
     """The code of each logical line of an operations block, without its comment.
 
-    Comment lines and blank lines are left out; ``&`` continuations are joined.
+    Comment lines and blank lines are left out; continuation lines are joined.
     """
     out: list[str] = []
     for line in _logical_lines(text):
@@ -68,14 +73,28 @@ def code_lines(text: str) -> list[str]:
 
 
 def _logical_lines(text: str) -> list[str]:
-    """Split ``text`` into logical lines, joining ``&`` continuations.
+    """Split ``text`` into logical lines, joining the continuations.
 
-    Physical lines are preserved verbatim (no stripping) so the Fortran
-    column-1 comment marker can be detected by :func:`_translate_logical_line`.
+    A line goes on with the one before when that one ends in ``&``, or when it
+    has a mark in column 6 and nothing before it, as Fortran's fixed form
+    writes it.  After a line that ends in ``&`` only another ``&`` is a mark:
+    the line may start in any column.  Physical lines are preserved verbatim
+    (no stripping) so the
+    Fortran column-1 comment marker can be detected by
+    :func:`_translate_logical_line`.
     """
     out: list[str] = []
     parts: list[str] = []
     for physical in text.splitlines():
+        more = _continued_text(physical)
+        if parts and not physical.lstrip().startswith("&"):
+            more = None
+        if more is not None and (parts or (out and _code(out[-1]))):
+            # What follows column 6 joins what is written so far as it is:
+            # ``TABS = 2`` and ``&73.15`` make 273.15.
+            head = _join_parts(parts) if parts else out.pop()
+            parts = []
+            physical = _code(head) + more  # noqa: PLW2901 -- the line read so far
         stripped = physical.rstrip()
         if stripped.endswith("&"):
             parts.append(stripped[:-1])
@@ -86,6 +105,22 @@ def _logical_lines(text: str) -> list[str]:
     if parts:
         out.append(_join_parts(parts))
     return out
+
+
+def _continued_text(physical: str) -> str | None:
+    """What a line marked in column 6 adds to the one before; None for any other line."""
+    line = physical.replace("\t", _TAB).rstrip()
+    if line[:_LABEL_COLUMNS].strip() or line[_LABEL_COLUMNS : _LABEL_COLUMNS + 1] in ("", *" 0#"):
+        return None
+    return line[_LABEL_COLUMNS + 1 :]
+
+
+def _code(line: str) -> str:
+    """A line without its comment, its indentation kept; empty for a comment line."""
+    if is_fortran_comment_line(line):
+        return ""
+    cut = comment_start(line)
+    return (line if cut == -1 else line[:cut]).rstrip()
 
 
 def _join_parts(parts: list[str]) -> str:
