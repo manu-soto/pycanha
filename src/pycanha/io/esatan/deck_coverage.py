@@ -217,7 +217,8 @@ _ROWS: tuple[Row, ...] = (
         "$LOCALS",
         "dropped",
         "DECK_LOCAL_NOT_READ",
-        "e.g. one that reads a local defined after it; its references are left as names",
+        "e.g. one that reads a local defined after it; its references are left as names. "
+        "So is text that is no definition",
     ),
     Row(
         "$REAL / $INTEGER / $CHARACTER constants",
@@ -641,7 +642,8 @@ OTHER_CODES: dict[str, str] = {
     "DECK_CONDUCTOR_TYPE_FILTER": "a conductor kind the caller left out with conductor_type",
     "DECK_CONSTANT_NOT_COMPUTED": "a constant whose expression has no value once $INITIAL has "
     "changed what it reads",
-    "DECK_CONSTANT_NOT_READ": "a constant whose expression cannot be computed",
+    "DECK_CONSTANT_NOT_READ": "a constant whose expression cannot be computed, or text of "
+    "$CONSTANTS that is no definition",
     "DECK_COUPLINGS_REJECTED": "couplings the model refuses (a node coupled to itself, a "
     "negative or non-finite value)",
     "DECK_DESIGNATOR_NOT_READ": "a unit designator that cannot be converted",

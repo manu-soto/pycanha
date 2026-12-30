@@ -38,7 +38,7 @@ from pycanha.io.esatan.units import UNITS, convert_designators, has_designators,
 from pycanha.tmm import keys as node_keys
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 
     from pycanha.io.diagnostics import Diagnostic
     from pycanha.io.esatan.submodels import Flattened
@@ -182,7 +182,9 @@ _STRING_CONTINUATION_RE = re.compile(r"//[ \t]*$|^[ \t]*//", re.MULTILINE)
 _IMPLICIT_MODEL_RE = re.compile(
     r"^\s*\$(ELEMENT|EXTERNAL|REPEAT|VIRTUAL)\b", re.MULTILINE | re.IGNORECASE
 )
-_TYPE_HEADER_RE = re.compile(r"^\s*\$(REAL|INTEGER|CHARACTER|TABLE|CONTROL)\b", re.MULTILINE)
+_TYPE_HEADER_RE = re.compile(
+    r"^\s*\$(REAL|INTEGER|CHARACTER|TABLE|CONTROL)\b", re.MULTILINE | re.IGNORECASE
+)
 # A value that replaces a reference without parentheses: an unsigned number,
 # a name or a character string.
 _PLAIN_VALUE_RE = re.compile(
@@ -1678,7 +1680,7 @@ class ESATANReader:
         text = self._strip_comments(text)
         values: dict[str, fortran.Value | str] = {}
         for type_name, section in self._split_by_type_header(text, default=""):
-            for match in _CONSTANT_DEF_RE.finditer(section):
+            for match in self._definitions("$LOCALS", section):
                 kind = (match.group(1) or type_name).upper()
                 name = match.group(2)
                 value = self._local_value(name, kind, match.group(3).strip(), values)
@@ -1686,6 +1688,38 @@ class ESATANReader:
                     values[name] = value
         self._locals = {name: _local_text(value) for name, value in values.items()}
         return dict(self._locals)
+
+    def _definitions(self, block: str, section: str) -> Iterator[re.Match[str]]:
+        """The ``name = value;`` definitions of a section, in order.
+
+        Text that is none is reported and skipped, up to its ``;``.  The
+        block's own keyword may come first.
+        """
+        keyword = re.match(rf"\s*{re.escape(block)}\b", section, re.IGNORECASE)
+        end = keyword.end() if keyword else 0
+        for match in _CONSTANT_DEF_RE.finditer(section):
+            *others, head = section[end : match.start()].split(";")
+            end = match.end()
+            for text in others:
+                self._report_no_definition(block, text)
+            if head.strip():  # 5K = 2.0 is no definition of K.
+                text = head + match.group(0).rstrip(";")
+                self._report_no_definition(block, text, lost=match.group(2))
+                continue
+            yield match
+        for text in section[end:].split(";"):
+            self._report_no_definition(block, text)
+
+    def _report_no_definition(self, block: str, text: str, *, lost: str = "") -> None:
+        """Report *text*, and the name *lost* that would have been defined at its end."""
+        written = " ".join(text.split())
+        if written:
+            code = "DECK_LOCAL_NOT_READ" if block == "$LOCALS" else "DECK_CONSTANT_NOT_READ"
+            self._diagnostics.error(
+                code,
+                f"{block}: {written[:60]!r} is not a definition 'name = value;'; skipped"
+                + (f", and {lost} is not defined by it" if lost else ""),
+            )
 
     def _local_value(
         self, name: str, kind: str, expr: str, known: dict[str, fortran.Value | str]
@@ -1750,7 +1784,7 @@ class ESATANReader:
         params = self._tmm.parameters
         for type_name, written in sections:
             section_text = self._convert_designators(written)
-            for match in _CONSTANT_DEF_RE.finditer(section_text):
+            for match in self._definitions("$CONSTANTS", section_text):
                 kind = (match.group(1) or type_name or "REAL").upper()
                 name = match.group(2)
                 expr = match.group(3).strip()

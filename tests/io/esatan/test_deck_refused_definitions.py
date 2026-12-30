@@ -52,6 +52,44 @@ def test_the_documented_block_by_block_example_reads_its_conductor() -> None:
     assert not reader.diagnostics.codes()
 
 
+@pytest.mark.parametrize(
+    "written",
+    ["K2 = 2.0", "K2 2.0;", "5K = 2.0;", "A-B = 9.0;", "$INCLUDE more.d", "K2 2.0; K3 3.0;"],
+)
+@pytest.mark.parametrize("block", ["$CONSTANTS", "$LOCALS"])
+def test_text_that_is_no_definition_is_reported(tmp_path: Path, block: str, written: str) -> None:
+    tm, counts = _read(tmp_path, f"{block}\n$REAL\nK1 = 1.0;\n{written}\n$REAL\nK9 = 9.0;\n")
+    code = {"$CONSTANTS": "DECK_CONSTANT_NOT_READ", "$LOCALS": "DECK_LOCAL_NOT_READ"}[block]
+    assert counts == {code: written.count("; K") + 1}
+    if block == "$CONSTANTS":
+        names = {name for name in tm.tmm.parameters.data if len(name) < 3}
+        assert names == {"K1", "K9"}
+
+
+def test_the_name_lost_with_the_text_before_it_is_said(tmp_path: Path) -> None:
+    text = "A long remark that was meant to be a comment and has no dollar before it"
+    deck = tmp_path / "lost.d"
+    deck.write_text(f"$MODEL LOST\n$CONSTANTS\n$REAL\n{text}\nK3 = 3.0;\n$ENDMODEL LOST\n", "utf-8")
+    notes = [note.message for note in ESATANReader(pc.ThermalModel("m")).parse_analysis_file(deck)]
+    assert [note for note in notes if note.endswith("K3 is not defined by it")]
+
+
+@pytest.mark.parametrize("block", ["$CONSTANTS", "$LOCALS"])
+def test_type_headers_in_lower_case_are_headers(tmp_path: Path, block: str) -> None:
+    text = f"{block.lower()}\n$real\nK1 = 1.0;\n$integer\nK2 = 2;\n"
+    tm, counts = _read(tmp_path, text)
+    assert not counts
+    if block == "$CONSTANTS":
+        assert tm.tmm.parameters.get_parameter("K1") == 1.0
+        assert tm.tmm.parameters.get_parameter("K2") == 2
+
+
+def test_a_definition_after_text_that_is_none_is_read(tmp_path: Path) -> None:
+    tm, counts = _read(tmp_path, "$CONSTANTS\n$REAL\nK2 2.0;\nK3 = 3.0;\n")
+    assert counts == {"DECK_CONSTANT_NOT_READ": 1}
+    assert tm.tmm.parameters.get_parameter("K3") == 3.0
+
+
 def test_a_constant_defined_twice_keeps_the_first(tmp_path: Path) -> None:
     tm, counts = _read(
         tmp_path,
