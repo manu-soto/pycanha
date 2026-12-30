@@ -31,6 +31,29 @@ def test_a_node_defined_twice_keeps_the_first(tmp_path: Path) -> None:
     assert counts["DECK_REPEATED_NODE"] == 2
 
 
+def test_a_node_without_a_temperature_is_reported(tmp_path: Path) -> None:
+    tm, counts = _read(
+        tmp_path,
+        "$NODES\nD1 = 'none', C = 5.0;\nB2 = 'none either';\nX3 = 'nor off', C = 5.0;\n"
+        "D4 = 'by name', C = 5.0, T = 20.0;\nD5 = 'by position', 20.0, 5.0;\n"
+        "D6 = 'of another', T = T4 + 10.0;\n",
+    )
+    assert counts == {"DECK_NODE_WITHOUT_TEMPERATURE": 3, "DECK_INACTIVE_NODE": 1}
+    nodes = tm.tmm.nodes
+    assert [nodes.get_T(number) for number in (4, 5)] == pytest.approx([293.15, 293.15])
+    assert nodes.get_T(6) == pytest.approx(303.15)
+
+
+def test_a_submodels_node_without_a_temperature_is_named(tmp_path: Path) -> None:
+    deck = tmp_path / "refused.d"
+    panel = "$MODEL {name}\n$NODES\nD1 = 'n'{given}, C = 5.0;\n$ENDMODEL {name}\n"
+    submodels = panel.format(name="PA", given=", T = 1.0") + panel.format(name="PB", given="")
+    deck.write_text(f"$MODEL TOP\n{submodels}$ENDMODEL TOP\n", encoding="utf-8")
+    diagnostics = ESATANReader(pc.ThermalModel("refused")).parse_analysis_file(deck)
+    (record,) = [d for d in diagnostics if d.code == "DECK_NODE_WITHOUT_TEMPERATURE"]
+    assert record.message.startswith("node pb:1: has no temperature")
+
+
 def test_a_conductor_to_an_undefined_node_is_dropped(tmp_path: Path) -> None:
     tm, counts = _read(
         tmp_path,

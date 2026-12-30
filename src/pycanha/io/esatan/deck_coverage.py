@@ -271,6 +271,13 @@ _ROWS: tuple[Row, ...] = (
         "ESATAN-TMS refuses it; the first definition is kept",
     ),
     Row(
+        "node without a temperature",
+        "$NODES",
+        "lossy",
+        "DECK_NODE_WITHOUT_TEMPERATURE",
+        "ESATAN-TMS refuses it; the node is kept, at 0 K",
+    ),
+    Row(
         "conductor to a node that is not defined",
         "$CONDUCTORS",
         "lossy",

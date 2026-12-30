@@ -258,6 +258,7 @@ EXAMPLES: dict[str, Example] = {
         ),
     ),
     "node defined twice": Example(_TWO_NODES + "D1 = 'again', T = 50.0;\n"),
+    "node without a temperature": Example(_TWO_NODES + "D3 = 'none', C = 5.0;\n"),
     "conductor to a node that is not defined": Example(
         _TWO_NODES + "$CONDUCTORS\nGL(1, 7) = 0.5;\n"
     ),

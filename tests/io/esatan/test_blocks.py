@@ -397,7 +397,7 @@ class TestNodeValues:
         # The empty position is T; 3.0 keeps its own position, C.
         assert node.T == 0.0
         assert pytest.approx(3.0) == node.C
-        assert reader.diagnostics.codes() == {"DECK_EMPTY_VALUE"}
+        assert reader.diagnostics.codes() == {"DECK_EMPTY_VALUE", "DECK_NODE_WITHOUT_TEMPERATURE"}
 
     def test_negative_attribute_in_expression(self, reader: ESATANReader) -> None:
         reader.parse_nodes("D1 = 'a', T = 1.0, FX = 0.1;\nD2 = 'b', T = 2.0, FX = -0.5;\n")
