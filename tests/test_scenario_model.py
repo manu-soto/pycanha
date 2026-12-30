@@ -490,15 +490,25 @@ def test_a_formula_that_could_not_be_added_again(
 
 
 def test_a_parameter_with_another_name(tmp_path: Path) -> None:
-    """The formula goes on with it, and its text with the name it had."""
+    """The formula goes on with it, and so does the text that is saved.
+
+    Also when another parameter takes the name it had.
+    """
     model = _model()
-    parameters = model.tmm.parameters
-    parameters.rename_parameter("Power", "hot_power")
-    with pytest.raises(ValueError, match="QI30 could not be added again as Power"):
-        sc.Scenario().save(tmp_path / "case.json", model)
-    parameters.add_parameter("Power", 50.0)
-    with pytest.raises(ValueError, match=r"QI30 gives .* add it again if one of its parameters"):
-        sc.Scenario().save(tmp_path / "case.json", model)
+    path = tmp_path / "case.json"
+    tmm = model.tmm
+    tmm.parameters.rename_parameter("Power", "hot_power")
+    for taken in (False, True):
+        if taken:
+            tmm.parameters.add_parameter("Power", 50.0)
+        sc.Scenario().save(path, model)
+        again = sc.load_model(path).tmm
+        again.parameters.set_parameter("hot_power", 11.0)
+        tmm.parameters.set_parameter("hot_power", 11.0)
+        for network in (tmm, again):
+            network.formulas.apply_formulas()
+        assert again.nodes.get_qi(30) == pytest.approx(tmm.nodes.get_qi(30), rel=1e-12)
+        assert again.nodes.get_qi(30) != 0.0
 
 
 def test_a_model_that_could_not_be_read(tmp_path: Path) -> None:
