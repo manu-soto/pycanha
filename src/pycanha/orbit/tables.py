@@ -437,7 +437,7 @@ def _write(
         pcc.tmm.ExtrapolationMethod.PERIODIC if periodic else pcc.tmm.ExtrapolationMethod.CONSTANT
     )
     linear = pcc.tmm.InterpolationMethod.LINEAR
-    entity: dict[str, Callable[[pcc.tmm.ThermalNetwork, int, int], pcc.parameters.Entity]] = {
+    entity: dict[str, Callable[..., pcc.parameters.Entity]] = {
         "solar": pcc.parameters.Entity.qs,
         "albedo": pcc.parameters.Entity.qa,
         "infrared": pcc.parameters.Entity.qe,

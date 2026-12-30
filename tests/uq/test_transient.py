@@ -257,10 +257,10 @@ def test_the_model_is_left_at_its_time_with_its_loads_and_couplings() -> None:
     tmm.formulas.add_formula("QI1", "load")
     tmm.formulas.apply_formulas()
 
-    def state() -> tuple[float, ...]:
+    def state() -> tuple[object, ...]:
         return (
             tmm.time,
-            float(model.parameters.get_parameter("time")),
+            model.parameters.get_parameter("time"),
             tmm.nodes.get_T(1),
             tmm.nodes.get_qi(1),
             tmm.conductive_couplings.get_coupling_value(1, 9),

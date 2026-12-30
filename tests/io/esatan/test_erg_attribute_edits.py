@@ -9,7 +9,7 @@ them is what ESATAN-TMS 2026 gave the nodes and capacities of when asked.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -62,13 +62,13 @@ def _named(name: str, body: str) -> str:
     return re.sub(r"\bX\b", name, body)
 
 
-def _read(tmp_path: Path, body: str) -> dict[str, object]:
+def _read(tmp_path: Path, body: str) -> dict[str, tuple[Any, ...]]:
     """Every shell of the model: its cuts, node numbers and composition."""
     path = tmp_path / "model.erg"
     path.write_text(f"BEGIN_MODEL M\n{_BULKS}{body}M = X;\nEND_MODEL\n", encoding="utf-8")
     model = GeometryModel("M")
     model.io.read_esatan_erg(path, on_diagnostic=lambda _note: None)
-    shells: dict[str, object] = {}
+    shells: dict[str, tuple[Any, ...]] = {}
     for item in model.children_recursive():
         if not isinstance(item, GeometryItem):
             continue

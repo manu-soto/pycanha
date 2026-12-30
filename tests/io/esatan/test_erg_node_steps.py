@@ -40,8 +40,9 @@ def plate(steps: str, cells: tuple[int, int] = (3, 2)) -> str:
     )
 
 
-def numbers(item: pcc.gmm.GeometryItem, side: int = 1) -> list[list[int]]:
+def numbers(item: pcc.gmm.GeometryItem | None, side: int = 1) -> list[list[int]]:
     """Node numbers row by row: direction 1 along a row, direction 2 down the rows."""
+    assert item is not None
     mesh = item.thermal_mesh
     cells1, cells2 = len(mesh.dir1_mesh) - 1, len(mesh.dir2_mesh) - 1
     return [[mesh.node_of(i, j, side) for i in range(cells1)] for j in range(cells2)]

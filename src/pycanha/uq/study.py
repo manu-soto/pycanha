@@ -757,7 +757,8 @@ class TransientStudy(_Study):
                 raise ValueError(msg)
             self._mask = mask
             self._window_times = times[mask]
-        return values[np.ix_(self._mask, np.asarray(columns, dtype=np.intp))]
+        inside: NDArray[np.float64] = values[np.ix_(self._mask, np.asarray(columns, dtype=np.intp))]
+        return inside
 
     @staticmethod
     def _extremes(history: NDArray[np.float64]) -> NDArray[np.float64]:

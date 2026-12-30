@@ -179,7 +179,8 @@ def test_a_flow_asked_again_follows_the_network(model: ThermalModel) -> None:
 
     def asked() -> float:
         run_block(view, flow, library=default_library())
-        value: float = tmm.parameters.get_parameter("Q1")
+        value = tmm.parameters.get_parameter("Q1")
+        assert isinstance(value, float)
         return value
 
     assert asked() == pytest.approx(0.25 * 10.0 + 0.2 * 20.0, rel=1e-14)

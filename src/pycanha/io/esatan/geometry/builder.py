@@ -1263,8 +1263,8 @@ class _Builder:
         core = self._core_name(name)
         try:
             if call.name.upper() == "SOLID_RECTANGLE_POINTS":
-                corners = [args.point(f"point{p}") for p in (1, 2, 4, 5)]
-                solid = LumpedSolid.box(core, *corners, counts, base, step, bulk)
+                p1, p2, p4, p5 = (args.point(f"point{p}") for p in (1, 2, 4, 5))
+                solid = LumpedSolid.box(core, p1, p2, p4, p5, counts, base, step, bulk)
             else:
                 end = args.point("point4") if "point4" in args else None
                 solid = LumpedSolid.cylinder(
@@ -1833,7 +1833,11 @@ class _Builder:
         for shells in self._sides.sequences.values():
             numbered = shells.pop(id(first), None)
             if numbered is not None:
-                faces = numbered.faces if first is not geometry else [renamed]
+                faces = (
+                    [renamed]
+                    if first is geometry and isinstance(renamed, GeometryItem)
+                    else numbered.faces
+                )
                 shells[id(faces[0])] = _Numbered(new, faces)
         self._order[self._order.index(old)] = new
         for names in (self.consumed, self._released, self.tools.half_spaces, self._plane_cutters):
@@ -2187,7 +2191,8 @@ class _Builder:
             material = self.bulks[name] = bulk_from_triple(name, values)
         else:
             material.density, material.specific_heat, material.conductivity = values
-        self._follow_tables(name, material)
+        if material is not None:  # None is that of a triple refused above
+            self._follow_tables(name, material)
 
     def _bulk_field(self, name: str, field: str, expr: ast.Expr, line: int) -> None:
         """``X.COND = <expr>;``: one field of a bulk."""
@@ -4322,12 +4327,12 @@ class _Builder:
             return
         members = self._sides.sequences.setdefault((number, side), {})
         members.update(shells)
-        for shell in sorted(members.values(), key=lambda member: member.name):
-            for face in shell.faces:
+        for member in sorted(members.values(), key=lambda member: member.name):
+            for face in member.faces:
                 # What a later edit of the shell starts from.
                 self._sides.given[face.name].values[f"nbase{side}"] = number
                 setattr(face.thermal_mesh, f"node{side}_start", number)
-            number += _number_on(shell.faces, [side])
+            number += _number_on(member.faces, [side])
 
     def _edit_attributes(
         self,
