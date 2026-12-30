@@ -4,9 +4,12 @@
 pycanha-core counterparts and add operator overloads:
 
 * ``a + b`` -> a new anonymous ``GeometryGroup`` whose children are the flattened
-  operands (never mutating the operands).
+  operands (never mutating the operands). A group that has been placed stays a
+  child with its transform.
 * ``target - cutter`` -> a new ``GeometryGroupCutted``; chaining ``- cutter``
-  appends further cutters to the same cut group. That flattening is sugar, not
+  appends further cutters to the same cut group, unless it has been placed: the
+  cutter is where it says, not in the group's frame, so it cuts the group from
+  outside. That flattening is sugar, not
   a requirement: since core 0.20 a cut group may itself be cut, so
   ``(a - c1) - c2`` is a legal nested pair and resolves the same way.
   ``-`` cuts holes; for a cutter that keeps what it encloses, call
@@ -34,8 +37,12 @@ CutSense = pcc.gmm.CutSense
 
 
 def _flatten(geometry: pcc.gmm.Geometry) -> list[pcc.gmm.Geometry]:
-    """Unwrap an anonymous group into its children, else return ``[geometry]``."""
-    if isinstance(geometry, pcc.gmm.GeometryGroup) and geometry.name == "":
+    """Unwrap an anonymous group not placed into its children, else return ``[geometry]``."""
+    if (
+        isinstance(geometry, pcc.gmm.GeometryGroup)
+        and geometry.name == ""
+        and geometry.transform.is_identity()
+    ):
         return list(geometry.children)
     return [geometry]
 
@@ -46,7 +53,7 @@ def _union(left: pcc.gmm.Geometry, right: pcc.gmm.Geometry) -> GeometryGroup:
 
 
 def _cut(target: pcc.gmm.Geometry, cutter: pcc.gmm.GeometryItem) -> GeometryGroupCutted:
-    if isinstance(target, GeometryGroupCutted):
+    if isinstance(target, GeometryGroupCutted) and target.transform.is_identity():
         target.cut_with(cutter)
         return target
     cut: GeometryGroupCutted = GeometryGroupCutted("", [target], [cutter])

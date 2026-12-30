@@ -16,6 +16,12 @@ def _cutter(name: str) -> gmm.GeometryItem:
     return gmm.GeometryItem(name, solid, gmm.ThermalMesh())
 
 
+def _area(geometry: gmm.Geometry) -> float:
+    corners = np.asarray(geometry.mesh.vertices)[np.asarray(geometry.mesh.triangles)]
+    sides = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    return float(np.linalg.norm(sides, axis=1).sum() / 2.0)
+
+
 def test_union_builds_flat_group() -> None:
     a, b, c = _rect_item("a"), _rect_item("b"), _rect_item("c")
     group = a + b + c
@@ -36,6 +42,25 @@ def test_subtraction_builds_cut_group() -> None:
     assert isinstance(cut, gmm.GeometryGroupCutted)
     assert [c.name for c in cut.cutters] == ["hole"]
     assert [t.name for t in cut.targets] == ["panel"]
+
+
+def test_a_sum_keeps_where_a_group_was_placed() -> None:
+    pair = _rect_item("a") + _rect_item("b")
+    pair.transform = gmm.CoordinateTransformation.from_translation((0.0, 0.0, 5.0))
+    for total in (pair + _rect_item("c"), _rect_item("c") + pair):
+        heights = np.unique(np.round(np.asarray(total.mesh.vertices)[:, 2], 6))
+        assert heights.tolist() == [0.0, 5.0]
+
+
+def test_a_cutter_of_a_placed_cut_group_is_where_it_says() -> None:
+    first = _rect_item("panel") - _cutter("hole")
+    area = _area(first)
+    first.transform = gmm.CoordinateTransformation.from_translation((100.0, 0.0, 0.0))
+    # Where the panel was, not where it is: this one cuts nothing.
+    again = first - _cutter("elsewhere")
+    assert [c.name for c in first.cutters] == ["hole"]
+    assert _area(again) == pytest.approx(area)
+    assert np.asarray(again.mesh.vertices)[:, 0].min() > 50.0
 
 
 def test_chained_subtraction_appends_cutters() -> None:

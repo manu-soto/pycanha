@@ -140,9 +140,9 @@ moves its whole content.
 Cutting
 -------
 
-The ``-`` operator cuts a geometry with one or more closed solids. Chaining
-``-`` adds more cutters. The result is a
-:class:`~pycanha.gmm.GeometryGroupCutted`:
+The ``-`` operator cuts a geometry with one or more closed solids. The result
+is a :class:`~pycanha.gmm.GeometryGroupCutted`, to which another ``-`` adds one
+more cutter:
 
 .. code-block:: python
 
@@ -151,6 +151,12 @@ The ``-`` operator cuts a geometry with one or more closed solids. Chaining
 Valid cutters are the closed solids: :class:`~pycanha.gmm.Cube`,
 :class:`~pycanha.gmm.Cylinder`, :class:`~pycanha.gmm.Sphere` and
 :class:`~pycanha.gmm.Cone`.
+
+A cutter cuts where it stands, not in the frame of what it cuts. A cut group
+that has a transformation is therefore cut like any other geometry: ``-`` leaves
+it as it is and gives a new group with it inside, so it has to be done before
+the group is added to a model. ``cut_with`` takes a cutter placed in the frame of
+the group, which moves with it.
 
 The ``+`` operator groups geometries. It is aggregation, not a union.
 
