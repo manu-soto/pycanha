@@ -28,9 +28,9 @@ to HDF5 and read back by :meth:`~pycanha.ThermalModel.save_results` and
      - :doc:`esatan_results`
    * - ESATAN-TMS ``.d``
      - yes
-     - no
+     - yes
      - Analysis source
-     - :doc:`esatan_results`; :doc:`esatan_run` solves it
+     - :doc:`esatan_results`; :doc:`esatan_run` solves it, :doc:`esatan_write` writes it
    * - STEP-TAS ``.stp``
      - yes
      - yes
@@ -159,6 +159,7 @@ code works for both. See :doc:`/user_guide/conduction`.
    esatan_geometry
    esatan_results
    esatan_run
+   esatan_write
    steptas_geometry
    results_hdf5
    csv_paraview
