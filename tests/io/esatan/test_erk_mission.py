@@ -321,6 +321,68 @@ def test_a_planet_without_a_map_has_none_to_turn(tmp_path: Path) -> None:
     assert len(positions.timeline(mission)) == 7
 
 
+@pytest.mark.parametrize(
+    ("arguments", "named"),
+    [
+        ("final_anomaly = 540.0", "final_anomaly = 540"),
+        ("init_anomaly = 90.0, final_anomaly = 60.0", "final_anomaly = 60"),
+        ("init_anomaly = -400.0, final_anomaly = -300.0", "init_anomaly = -400"),
+        ("init_anomaly = -90.0", "final_anomaly = 360 is outside the range the source tool gives"),
+        ("angle_gap = 400.0", "angle_gap = 400"),
+        ("angle_gap = 0.0", "angle_gap = 0"),
+        ('position_method = "TIME_GAP", time_gap = 0.0', "time_gap = 0"),
+        ("planet_albedo = 1.7", "planet_albedo = 1.7"),
+    ],
+)
+def test_a_value_out_of_its_range_is_named(tmp_path: Path, arguments: str, named: str) -> None:
+    result = read(tmp_path, f"DEFINE_MISSION(radiative_case = A, {arguments});")
+    (diagnostic,) = result.diagnostics.items
+    assert diagnostic.code == "ERK_MISSION_RANGE"
+    assert named in diagnostic.message
+
+
+def test_the_ends_of_the_ranges_are_in_them(tmp_path: Path) -> None:
+    case(tmp_path, ", init_anomaly = -90.0, final_anomaly = 270.0, planet_albedo = 1.0")
+    case(tmp_path, ", init_anomaly = -359.8, final_anomaly = 0.2")  # -359.8 + 360.0 < 0.2
+
+
+def test_a_value_after_a_calculate_is_the_one_looked_at(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        "DEFINE_MISSION(radiative_case = A, planet_albedo = 0.3);\n"
+        'CALCULATE(radiative_case = A, calc_types = "SAF", pos_index = 1);\n'
+        "DEFINE_MISSION(radiative_case = A, planet_albedo = 1.7);\n"
+        "DEFINE_MISSION(radiative_case = A, planet_albedo = 0.4);\n",
+    )
+    (said,) = [d for d in result.diagnostics.items if d.code == "ERK_MISSION_RANGE"]
+    assert "planet_albedo = 1.7" in said.message
+
+
+def test_a_position_of_a_case_whose_mission_cannot_be_built(tmp_path: Path) -> None:
+    """The file is read to its end, as before the positions were counted."""
+    result = read(
+        tmp_path,
+        'DEFINE_MISSION(radiative_case = A, position_method = "TIME_GAP", time_gap = 0.0);\n'
+        'CALCULATE(radiative_case = A, calc_types = "SAF", pos_index = 2);\n',
+    )
+    assert result.diagnostics.codes() == {"ERK_MISSION_RANGE"}
+    assert len(result.session.radiative_case("A").calculations) == 1
+
+
+def test_a_position_the_case_does_not_have_is_not_calculated(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        "DEFINE_MISSION(radiative_case = A, angle_gap = 90.0);\n"
+        "INTEGER i = 0;\n"
+        "FOR(i = 1; i <= 6; i = i + 1)\n"
+        '    CALCULATE(radiative_case = A, calc_types = "SAF", pos_index = i);\n'
+        "END_FOR\n",
+    )
+    assert result.diagnostics.codes() == {"ERK_VALUE_RANGE"}
+    done = result.session.radiative_case("A").calculations
+    assert [position for request in done for position in request.positions] == [1, 2, 3, 4, 5]
+
+
 def test_a_finite_sun_is_read_as_a_point(tmp_path: Path) -> None:
     result = read(tmp_path, "DEFINE_MISSION(radiative_case = A, sun_size_finite = TRUE);")
     assert result.diagnostics.codes() == {"ERK_FINITE_SUN"}

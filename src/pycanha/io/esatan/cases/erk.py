@@ -313,24 +313,34 @@ class _ErkExecutor(CaseExecutor):
 
     def timeline(self, state: RadiativeCaseState, what: str, line: int) -> orb.Timeline:
         """The case's positions as the source tool computes them; reported and raised if none."""
+        found = self._timeline(state)
+        if not isinstance(found, str):
+            return found
+        self.unsupported(
+            "NO_MISSION", f"{what} has no value: {found}; what uses it is not read", line
+        )
+        raise ReportedError(what)
+
+    def number_of_positions(self, state: RadiativeCaseState) -> int | None:
+        """How many positions the case has; None when it has no mission to build."""
+        found = self._timeline(state)
+        return None if isinstance(found, str) else len(found)
+
+    def _timeline(self, state: RadiativeCaseState) -> orb.Timeline | str:
+        """The case's positions, or why it has none."""
         cached = self._orbits.get(state.name)
         if cached is not None and cached[0] is state and cached[1] == state.version:
             return cached[2]
         spec = state.spec().mission
-        reason = "the case has no mission"
-        if spec is not None:
-            try:
-                mission, positions = spec.to_mission("esatan")
-                timeline = positions.timeline(mission)
-            except (MissionNotReadError, ValueError, TypeError) as exc:
-                reason = f"its mission cannot be built ({exc})"
-            else:
-                self._orbits[state.name] = (state, state.version, timeline)
-                return timeline
-        self.unsupported(
-            "NO_MISSION", f"{what} has no value: {reason}; what uses it is not read", line
-        )
-        raise ReportedError(what)
+        if spec is None:
+            return "the case has no mission"
+        try:
+            mission, positions = spec.to_mission("esatan")
+            timeline = positions.timeline(mission)
+        except (MissionNotReadError, ValueError, TypeError) as exc:
+            return f"its mission cannot be built ({exc})"
+        self._orbits[state.name] = (state, state.version, timeline)
+        return timeline
 
     def orbit_value(self, state: RadiativeCaseState, attribute: str, line: int) -> Value:
         """An attribute the orbit answers: positions, period, solar constant, eclipse anomalies."""
@@ -725,6 +735,16 @@ def _calculate(
     if isinstance(position, int) and position < 1:
         executor.error("VALUE_RANGE", f"pos_index = {position}: positions count from 1", line)
         return
+    if isinstance(position, int) and position > 1:
+        last = executor.number_of_positions(state)
+        if last is not None and position > last:
+            executor.error(
+                "VALUE_RANGE",
+                f"pos_index = {position}: {state.name} has {last} positions; the request is not "
+                "recorded",
+                line,
+            )
+            return
     found = state.get("MISSION_TYPE")
     if found is not None and found.value == "ENCLOSURE":
         orbital = [kind for kind in types if kind not in _ENCLOSURE_CALC_TYPES]
@@ -884,6 +904,13 @@ def _define_mission(
             code,
             f"{name} = {mission.value(name)!r} is not read ({reason}); the case has no mission to "
             "build",
+            line,
+        )
+    for name, value, values in () if mission is None else mission.out_of_range(given):
+        executor.warning(
+            "MISSION_RANGE",
+            f"{name} = {value:g} is outside the range the source tool gives it, {values}; the "
+            "value is kept",
             line,
         )
     if given.get("sun_size_finite") is True:

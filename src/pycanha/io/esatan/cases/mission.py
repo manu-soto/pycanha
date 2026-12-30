@@ -487,6 +487,35 @@ class MissionSpec:
         found = self.attributes.get(name)
         return None if found is None else found.value
 
+    def out_of_range(self, arguments: Collection[str]) -> list[tuple[str, float, str]]:
+        """``(argument, value, range)`` of the values outside ESATAN-TMS's range.
+
+        Only of those that *arguments* decide: the first anomaly also decides
+        the range of the last.  A ``time_gap`` longer than the arc is not
+        named: the time of the arc is only known with the whole mission.
+        """
+        start = self.value("init_anomaly")
+        first = start if isinstance(start, float) else 0.0
+        slack = 1.0e-9  # -359.8 + 360.0 is a little under 0.2
+        ranges: dict[str, tuple[Callable[[float], bool], str]] = {
+            "init_anomaly": (lambda value: -360.0 <= value <= 360.0, "-360 to 360"),
+            "final_anomaly": (
+                lambda value: first - slack <= value <= first + 360.0 + slack,
+                f"{first:g} to {first + 360.0:g}",
+            ),
+            "angle_gap": (lambda value: 0.0 < value <= 360.0, "above 0, up to 360"),
+            "time_gap": (lambda value: value > 0.0, "above 0"),
+            "planet_albedo": (lambda value: 0.0 <= value <= 1.0, "0 to 1"),
+        }
+        decided = {*arguments, *(["final_anomaly"] if "init_anomaly" in arguments else [])}
+        return [
+            (name, value, text)
+            for name, (inside, text) in ranges.items()
+            if name in decided
+            and isinstance(value := self.value(name), float)
+            and not inside(value)
+        ]
+
     def refused(self, given: Collection[str] | None = None) -> list[tuple[str, str, str]]:
         """``(code, argument, reason)`` of every refusal this mission meets (:func:`refusals`)."""
         return refusals({name: found.value for name, found in self.attributes.items()}, given)
