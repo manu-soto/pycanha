@@ -375,6 +375,10 @@ _TRANSFORMS = frozenset({"ROTATE", "TRANSLATE"})
 #: Both surfaces, in the order ESATAN numbers them.
 _BOTH_SIDES = (1, 2)
 
+#: The movements of an assembly's moving component, in ESATAN's default order.
+_MOVEMENTS = ("xt", "yt", "zt", "xr", "yr", "zr")
+_MOVEMENT_ORDER = "".join(_MOVEMENTS)
+
 #: Where each attribute sits in a POINT's and a COORDINATE's value, lower-cased.
 #: A COORDINATE holds its three angles first, then its origin.
 _VALUE_PARTS: dict[str, dict[str, int]] = {
@@ -3718,20 +3722,25 @@ class _Builder:
     def _assemble(self, name: str, call: ast.Call, line: int) -> None:
         """Bind two components with a relative placement.
 
-        A static assembly -- no automatic orientation and no spin -- is exactly a
-        group with the moving component transformed, and is imported without
-        loss.  Anything kinematic is imported in its initial pose with the
-        motion dropped.
+        A static assembly -- one without an orientation -- is exactly a group
+        with the moving component transformed, and is imported without loss; its
+        ``rotation_rate`` is not used, in ESATAN either.  A kinematic one is
+        imported with its components where they are defined and the motion
+        dropped: ESATAN turns the moving one about ``rot_point`` and does not use
+        the translations and the rotations.
         """
         args = self._arguments(call)
         self._report_unread(call, args, ("xt", "yt", "zt", "xr", "yr", "zr"))
         orientation = args.text("orientation", "NO_ORIENTATION").upper()
-        rotation_rate = args.real("rotation_rate", 0.0)
-        if orientation != "NO_ORIENTATION" or rotation_rate != 0.0:
+        if orientation != "NO_ORIENTATION":
+            turned = args.real("initial_angle", 0.0)
             self.diagnostics.unsupported(
                 "ERG_KINEMATIC_ASSEMBLY",
                 f"'{name}' is a kinematic assembly (orientation {orientation!r}, rate "
-                f"{rotation_rate}); it is imported in its initial pose and the motion is dropped",
+                f"{args.real('rotation_rate', 0.0)}); its components are imported where they are "
+                "defined"
+                + (f", not turned by its initial_angle of {turned:g} deg," if turned else "")
+                + " and the motion is dropped",
                 line=line,
             )
         reference = call.args.get("ref_comp")
@@ -3748,12 +3757,45 @@ class _Builder:
         for expr in (reference, moving):
             if isinstance(expr, ast.Ref):
                 self.consumed.add(expr.name)
-        placement = _transformation(
-            [args.real("xt", 0.0), args.real("yt", 0.0), args.real("zt", 0.0)],
-            _rotation_matrix(args.angle("xr", 0.0), args.angle("yr", 0.0), args.angle("zr", 0.0)),
-        )
-        second.transform = second.transform.compose(placement)
+        if orientation == "NO_ORIENTATION":
+            placement = self._assembly_placement(name, args, line)
+            second.transform = second.transform.compose(placement)
         self._register(name, GeometryGroup(self._core_name(name), [first, second]))
+
+    def _assembly_placement(
+        self, name: str, args: Arguments, line: int
+    ) -> pcc.gmm.CoordinateTransformation:
+        """The six movements of an assembly in the order it gives, about ``rot_point``."""
+        shift = args.reals("coord_shift") or [0.0] * 6
+        if any(shift[:3]):
+            self.diagnostics.unsupported(
+                "ERG_COORD_SHIFT",
+                f"'{name}' turns its moving component by coord_shift; only the translation of "
+                "coord_shift is read",
+                line=line,
+            )
+        order = args.text("order", _MOVEMENT_ORDER).lower().replace(" ", "")
+        steps = [order[i : i + 2] for i in range(0, len(order), 2)]
+        if sorted(steps) != sorted(_MOVEMENTS):
+            self.diagnostics.error(
+                "ERG_BAD_ASSEMBLY",
+                f"'{name}' has order {order!r}, which is not {', '.join(_MOVEMENTS)} once each; "
+                f"it is moved in the default order, {_MOVEMENT_ORDER!r}",
+                line=line,
+            )
+            steps = list(_MOVEMENTS)
+        pivot = args.optional_point("rot_point")
+        turned_about = np.zeros(3) if pivot is None else pivot
+        placement = CoordinateTransformation.from_translation(np.array(shift[3:6]))
+        for step in steps:
+            along = np.array([float(axis == step[0]) for axis in "xyz"])
+            if step[1] == "t":
+                change = CoordinateTransformation.from_translation(along * args.real(step, 0.0))
+            else:
+                rotation = _rotation_matrix(*(along * args.angle(step, 0.0)))
+                change = _transformation(turned_about - rotation @ turned_about, rotation)
+            placement = placement.compose(change)
+        return placement
 
     # -- transformations ---------------------------------------------------
 

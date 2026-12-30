@@ -513,6 +513,83 @@ def names(model: GeometryModel) -> set[str]:
     return {child.name for child in model.children_recursive()}
 
 
+# A plate from the origin to (1, 2, 0), by its corner at the origin and the far
+# one: moved 10 along x and turned 90 degrees about z, in one order or the other.
+_MOVED_THEN_TURNED = [[0.0, 10.0, 0.0], [-2.0, 11.0, 0.0]]
+_TURNED_THEN_MOVED = [[10.0, 0.0, 0.0], [8.0, 1.0, 0.0]]
+
+
+@pytest.mark.parametrize(
+    ("movement", "corners"),
+    [
+        ("xt = 10.0, zr = 90.0", _MOVED_THEN_TURNED),
+        ('xt = 10.0, zr = 90.0, order = "xtytztxryrzr"', _MOVED_THEN_TURNED),
+        ('xt = 10.0, zr = 90.0, order = "XTZRYTZTXRYR"', _MOVED_THEN_TURNED),
+        ('xt = 10.0, zr = 90.0, order = "xryrzrxtytzt"', _TURNED_THEN_MOVED),
+        ("xr = 90.0, zr = 90.0", [[0.0, 0.0, 0.0], [0.0, 1.0, 2.0]]),
+        ('xr = 90.0, zr = 90.0, order = "zryrxrxtytzt"', [[0.0, 0.0, 0.0], [-2.0, 0.0, 1.0]]),
+        ("zr = 90.0, rot_point = [5.0, 0.0, 0.0]", [[5.0, -5.0, 0.0], [3.0, -4.0, 0.0]]),
+        ("coord_shift = SHIFT", [[10.0, 0.0, 0.0], [11.0, 2.0, 0.0]]),
+        # The rate says nothing without an orientation.
+        ("xt = 10.0, rotation_rate = 2.0", [[10.0, 0.0, 0.0], [11.0, 2.0, 0.0]]),
+        # An assembly ESATAN orients itself takes none of the movements.
+        ('xt = 10.0, zr = 90.0, orientation = "NADIR"', [[0.0, 0.0, 0.0], [1.0, 2.0, 0.0]]),
+    ],
+)
+def test_an_assembly_moves_its_component_in_the_order_it_says(
+    tmp_path: Path, movement: str, corners: list[list[float]]
+) -> None:
+    body = """
+COORDINATE SHIFT;
+SHIFT = [0.0, 0.0, 0.0, 10.0, 0.0, 0.0];
+GEOMETRY FIXED;
+FIXED = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 1);
+GEOMETRY MOVING;
+MOVING = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 2.0, nbase1 = 2);
+"""
+    model, diagnostics = build(
+        tmp_path, body, f"ASSEMBLE(ref_comp = FIXED, moving_comp = MOVING, {movement})"
+    )
+    transform = model.get_item("MOVING").transform
+    placed = [transform.apply(np.array(point)) for point in ([0.0, 0.0, 0.0], [1.0, 2.0, 0.0])]
+    np.testing.assert_allclose(placed, corners, atol=1e-12)
+    assert ("ERG_KINEMATIC_ASSEMBLY" in diagnostics.codes()) == ("NADIR" in movement)
+
+
+def test_an_oriented_assembly_names_the_initial_angle_it_leaves_out(tmp_path: Path) -> None:
+    body = """
+GEOMETRY FIXED;
+FIXED = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 1);
+GEOMETRY MOVING;
+MOVING = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 2.0, nbase1 = 2);
+"""
+    turned = 'orientation = "ROTATE", initial_angle = 90.0'
+    _, diagnostics = build(
+        tmp_path, body, f"ASSEMBLE(ref_comp = FIXED, moving_comp = MOVING, {turned})"
+    )
+    [message] = [d.message for d in diagnostics if d.code == "ERG_KINEMATIC_ASSEMBLY"]
+    assert "initial_angle of 90 deg" in message
+
+
+def test_an_assembly_reports_the_movements_it_cannot_read(tmp_path: Path) -> None:
+    body = """
+COORDINATE SHIFT;
+SHIFT = [90.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+GEOMETRY FIXED;
+FIXED = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 1.0, nbase1 = 1);
+GEOMETRY MOVING;
+MOVING = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 2.0, nbase1 = 2);
+"""
+    for movement, code in (
+        ("coord_shift = SHIFT", "ERG_COORD_SHIFT"),
+        ('xt = 1.0, order = "xtyt"', "ERG_BAD_ASSEMBLY"),
+    ):
+        _, diagnostics = build(
+            tmp_path, body, f"ASSEMBLE(ref_comp = FIXED, moving_comp = MOVING, {movement})"
+        )
+        assert code in diagnostics.codes()
+
+
 def test_the_corpus_reports_every_construct_it_cannot_represent(corpus: tuple) -> None:
     _, diagnostics = corpus
     assert diagnostics.codes() >= EXPECTED_CODES

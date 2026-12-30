@@ -201,7 +201,9 @@ _INVENTORY: Mapping[str, _Entry] = {
     ),
     "ASSEMBLE, static": _Entry("structure", "orientation NO_ORIENTATION", status="supported"),
     "ASSEMBLE, kinematic": _Entry(
-        "structure", "imported in its initial pose; the motion is dropped", status="lossy"
+        "structure",
+        "components imported where they are defined; the motion and initial_angle are dropped",
+        status="lossy",
     ),
     # -- meshing and node numbering
     'meshType "regular" + nodes/ratio': _Entry("mesh", status="supported"),
