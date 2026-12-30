@@ -29,6 +29,9 @@ output (the temperatures by default), and ``capacity_delta`` adds a capacity
 
 ``tolerance`` and ``max_iterations`` bound the iterations of each time step.
 
+A :class:`~pycanha.scenario.Scenario` keeps these settings in a file with the
+rest of the case (:doc:`scenarios`).
+
 Factorisation
 -------------
 

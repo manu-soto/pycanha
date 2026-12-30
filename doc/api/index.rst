@@ -15,6 +15,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.plot
    pycanha.conduction
    pycanha.orbit
+   pycanha.scenario
    pycanha.parameters
    pycanha.solvers
    pycanha.uq

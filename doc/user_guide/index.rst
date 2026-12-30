@@ -15,6 +15,7 @@ Reading and writing model files has its own section,
    geometry
    conduction
    orbits
+   scenarios
    steady_state
    transient
    parameters_formulas
