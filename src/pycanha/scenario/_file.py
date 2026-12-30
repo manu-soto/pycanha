@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -43,22 +42,61 @@ _CLASSES: Final[dict[str, type]] = {
 }
 #: What a file may hold in a field of each of these types.
 _PLAIN: Final[dict[str, type | UnionType]] = {"bool": bool, "float": int | float, "str": str}
-#: A list of numbers alone. No string of a JSON text holds a line break.
-_NUMBERS: Final = re.compile(r"\[\n([^\[\]{}\"]+)\]")
+_ON_ONE_LINE: Final = json.JSONEncoder(allow_nan=False).encode
 
 
-def write(filepath: str | Path, values: Mapping[str, object]) -> None:
-    """Write ``values`` by name."""
+def write(
+    filepath: str | Path, values: Mapping[str, object], model: Mapping[str, Any] | None = None
+) -> None:
+    """Write ``values`` by name, and ``model``, of numbers, texts, lists and dictionaries."""
     head = {"format": _FORMAT, "format_version": _FORMAT_VERSION, "pycanha_version": __version__}
     saved = head | {name: _encoded(value) for name, value in values.items()}
-    text = json.dumps(saved, indent=2, allow_nan=False)
-    # A list of numbers in one line, not in one line each.
-    text = _NUMBERS.sub(lambda found: f"[{' '.join(found[1].split())}]", text)
-    Path(filepath).write_text(text + "\n", encoding="utf-8")
+    if model is not None:
+        saved["model"] = model
+    text = _text(saved)
+    # Beside the file and then in its place, so that one that fails leaves the old file as it was.
+    path = Path(filepath).resolve()
+    part = path.with_name(f"{path.name}.part")
+    try:
+        part.write_text(text + "\n", encoding="utf-8")
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _text(value: Any, indent: str = "") -> str:
+    """``value`` as JSON: a list of plain values in one line, all else with an item in each."""
+    inner = indent + "  "
+    if isinstance(value, dict) and value:
+        items = [f"{_ON_ONE_LINE(str(name))}: {_text(item, inner)}" for name, item in value.items()]
+        first, last = "{}"
+    elif isinstance(value, list) and any(isinstance(item, list | dict) for item in value):
+        items = [_text(item, inner) for item in value]
+        first, last = "[]"
+    else:
+        return _ON_ONE_LINE(value)
+    return f"{first}\n{inner}" + f",\n{inner}".join(items) + f"\n{indent}{last}"
 
 
 def read(filepath: str | Path, cls: type) -> dict[str, Any]:
     """The values :func:`write` was given, which are fields of ``cls``."""
+    saved = _saved(filepath)
+    saved.pop("model", None)
+    return _checked(cls, {name: _decoded(value) for name, value in saved.items()})
+
+
+def read_model(filepath: str | Path) -> dict[str, Any]:
+    """The model :func:`write` was given."""
+    saved = _saved(filepath)
+    if "model" not in saved:
+        msg = f"{filepath!s} has no thermal model"
+        raise ValueError(msg)
+    model: dict[str, Any] = saved["model"]
+    return model
+
+
+def _saved(filepath: str | Path) -> dict[str, Any]:
+    """What is in the file, without its head."""
     text = Path(filepath).read_text(encoding="utf-8")
     saved = json.loads(text, object_pairs_hook=_without_repeats)
     if not isinstance(saved, dict) or saved.pop("format", None) != _FORMAT:
@@ -69,7 +107,7 @@ def read(filepath: str | Path, cls: type) -> dict[str, Any]:
         msg = f"{filepath!s} is format version {file_version}; this pycanha reads {_FORMAT_VERSION}"
         raise ValueError(msg)
     saved.pop("pycanha_version", None)
-    return _checked(cls, {name: _decoded(value) for name, value in saved.items()})
+    return saved
 
 
 def _encoded(value: object) -> Any:

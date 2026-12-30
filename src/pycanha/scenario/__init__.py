@@ -37,6 +37,9 @@ is saved whole in one file::
     hot.save("hot.json")
     hot = sc.Scenario.load("hot.json")
 
+``hot.save("hot.json", model)`` puts the thermal model in the file too, and
+:func:`load_model` reads it.
+
 In the model each mode is a table of time, ``mode_science``, that is 1 while
 the mode is on and 0 otherwise, and the ``QI`` of each node a formula of them::
 
@@ -62,7 +65,7 @@ from __future__ import annotations
 
 from .heaters import Heater, Thermostat
 from .modes import POWER_FACTOR, ModeChange, ModeTables, OperatingMode, remove_modes
-from .scenario import Scenario
+from .scenario import Scenario, load_model
 
 __all__ = [
     "POWER_FACTOR",
@@ -72,5 +75,6 @@ __all__ = [
     "OperatingMode",
     "Scenario",
     "Thermostat",
+    "load_model",
     "remove_modes",
 ]

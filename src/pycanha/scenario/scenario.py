@@ -12,7 +12,7 @@ import numpy as np
 from .. import log
 from ..orbit.eclipse import _EVENT_NAMES, EclipseModel
 from ..orbit.orbits import Keplerian
-from . import _file
+from . import _file, _model
 from .heaters import Heater
 from .modes import EVENTS, ModeChange, ModeTables, OperatingMode, write_modes
 
@@ -24,8 +24,9 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike
 
     from ..orbit.timeline import Mission, Timeline
+    from ..thermalmodel import ThermalModel
 
-__all__ = ["Scenario"]
+__all__ = ["Scenario", "load_model"]
 
 #: Two instants closer than this [s] are the same.
 _SAME_TIME: Final = 1e-6
@@ -171,18 +172,35 @@ class Scenario:
             )
         return write_modes(model, self.modes, self.heaters, schedule, end, periodic=self.periodic)
 
-    def save(self, filepath: str | Path) -> None:
+    def save(
+        self,
+        filepath: str | Path,
+        model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel | None = None,
+    ) -> tuple[str, ...]:
         """Write the scenario to a JSON file, which :meth:`load` reads back whole.
 
         Every setting is in the file, those left at their defaults too, so it
         means the same to a later version. An attitude given as a Python
         function or as a class of the user cannot be saved.
+
+        With ``model`` the thermal model is in the file too, as it is now, for
+        :func:`load_model`. Returns what the model has and the file cannot keep,
+        which is also a warning here and when it is read: its geometry, the
+        formulas that are Python functions, the callbacks, the tables of
+        ``thermal_data``, the one-way couplings if a submodel has nodes and that
+        a thermostat was left in another state than its ``initially_on``. A model
+        that could not be read back the same is refused with a ValueError.
         """
-        _file.write(filepath, {f.name: getattr(self, f.name) for f in fields(self)})
+        saved = None if model is None else _model.encoded(model)
+        _file.write(filepath, {f.name: getattr(self, f.name) for f in fields(self)}, saved)
+        left_out = () if saved is None else tuple(saved["left_out"])
+        if left_out:
+            log.warning(f"{filepath!s} does not have these of the model: {'; '.join(left_out)}")
+        return left_out
 
     @classmethod
     def load(cls, filepath: str | Path) -> Self:
-        """Read a file written by :meth:`save`."""
+        """Read a file written by :meth:`save`, without its thermal model."""
         return cls(**_file.read(filepath, cls))
 
     # ------------------------------------------------------------------ the modes in time
@@ -286,3 +304,14 @@ def _wrapped(since: float, length: float) -> float:
     """The instant of the first period that ``since`` repeats; just before it, for its end."""
     within = since % length
     return within - length if length - within <= _SAME_TIME else within
+
+
+def load_model(filepath: str | Path) -> ThermalModel:
+    """The thermal model of a file written by :meth:`Scenario.save`, as a new one.
+
+    It has the name, the nodes, couplings, submodels, parameters, tables,
+    formulas and heaters of the one saved, and each value the same maker, so
+    that whoever wrote it can write it again. Results, the settings of the
+    solvers and the totals of the heaters are not in the file.
+    """
+    return _model.decoded(_file.read_model(filepath), filepath)

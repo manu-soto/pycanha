@@ -146,5 +146,38 @@ heaters, the modes and the changes, so it can be compared, reviewed and edited b
 numbers are read back exactly. An attitude given as a Python function, or as a
 class of your own, cannot be saved.
 
-The thermal model and the geometry are not in it, nor the results, which have
-their own file (:doc:`/import_export/results_hdf5`).
+A whole case is the scenario and its thermal model, in the same file:
+
+.. code-block:: python
+
+   hot.write(model)
+   left_out = hot.save("hot_case.json", model)
+
+   hot = sc.Scenario.load("hot_case.json")
+   model = sc.load_model("hot_case.json")
+   hot.write(model)  # again, after a change to the scenario
+
+The model read is a new one, with the nodes, the couplings, the submodels, the
+parameters, the tables, the formulas and the heaters as they were when it was
+saved, and a solve that starts there gives the same temperatures. Who made each
+value is in the file too, so the loads of an orbit or the modes of a scenario
+can be written into it again, and what the user gave stays. For a model alone,
+save it with an empty scenario: ``sc.Scenario().save("model.json", model)``.
+
+``save`` returns what the model has and the file cannot keep, with a warning
+then and another one each time the model is read:
+
+* the geometry: the nodes and the couplings made from it are in the file, its
+  surfaces and materials are not;
+* the formulas that are Python functions, and the callbacks;
+* the tables of ``model.tmm.thermal_data``;
+* the one-way couplings of a model with nodes in submodels, which pycanha-core
+  neither lists nor solves;
+* that a thermostat was left on, or off, when a transient of the model read will
+  start with the other, its ``initially_on``.
+
+It refuses a model that could not be read back the same, and leaves a file that
+was there as it was. So it is with a formula that cannot run, or that has a
+parameter which was renamed later: add it again with the new name. The settings
+of the solvers, the totals of the heaters and the results are never in the file;
+the results have their own (:doc:`/import_export/results_hdf5`).

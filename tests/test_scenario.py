@@ -487,6 +487,16 @@ class NamedAttitude(NamedTuple):
         return orb.LocalFrame().body_to_inertial(state)
 
 
+def test_a_number_put_among_the_nodes_of_a_mode(tmp_path: Path) -> None:
+    """The names of a JSON file are texts, those of a dictionary may be anything."""
+    mode = sc.OperatingMode("on", {10: 1.0})
+    power: Any = mode.power
+    power[20] = 30.0
+    sc.Scenario(modes=[mode], start="on").save(tmp_path / "case.json")
+    again = sc.Scenario.load(tmp_path / "case.json").modes[0]
+    assert again.power == {"10": 1.0, "20": 30.0}
+
+
 def test_a_file_that_cannot_be_written_or_read(tmp_path: Path) -> None:
     path = tmp_path / "scenario.json"
     by_time(periodic=False).save(path)
