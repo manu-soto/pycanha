@@ -59,6 +59,15 @@ pycanha results (HDF5)
 
 The file layout is described in :doc:`/import_export/results_hdf5`.
 
+CSV files and ParaView
+----------------------
+
+.. autofunction:: save_csv
+
+.. autofunction:: save_paraview
+
+:doc:`/import_export/csv_paraview` describes the files.
+
 Reports
 -------
 

@@ -123,14 +123,9 @@ def save_results(
         If a data model name cannot be an HDF5 group name (empty, ``"."`` or
         containing ``"/"``).
     """
-    tmm = _tmm_of(model)
+    tmm = tmm_of(model)
     store = tmm.thermal_data.models
-    names = list(store.model_names) if models is None else list(dict.fromkeys(models))
-
-    missing = [name for name in names if not store.has_model(name)]
-    if missing:
-        msg = f"No data model named {missing} in the model; it has {list(store.model_names)}"
-        raise KeyError(msg)
+    names = named_models(tmm, models)
     for name in names:
         _check_group_name(name)
 
@@ -201,7 +196,7 @@ def load_results(
         version; if a data model name is already taken and ``overwrite`` is
         false; or if ``state`` is true and a saved node is not in ``model``.
     """
-    tmm = _tmm_of(model)
+    tmm = tmm_of(model)
     store = tmm.thermal_data.models
 
     with h5py.File(Path(filepath), "r") as handle:
@@ -441,12 +436,24 @@ def _read_matrix(group: Any, series: pcc.tmm.DenseMatrixTimeSeries) -> None:
 # ---------------------------------------------------------------------- checks
 
 
-def _tmm_of(
+def tmm_of(
     model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel,
 ) -> pcc.tmm.ThermalMathematicalModel:
+    """The TMM of a model, or the TMM given."""
     if isinstance(model, pcc.tmm.ThermalModel):
         return model.tmm
     return model
+
+
+def named_models(tmm: pcc.tmm.ThermalMathematicalModel, models: Sequence[str] | None) -> list[str]:
+    """The data models named, every one of the model by default; refuses an unknown name."""
+    store = tmm.thermal_data.models
+    names = list(store.model_names) if models is None else list(dict.fromkeys(models))
+    missing = [name for name in names if not store.has_model(name)]
+    if missing:
+        msg = f"No data model named {missing} in the model; it has {list(store.model_names)}"
+        raise KeyError(msg)
+    return names
 
 
 def _check_group_name(name: str) -> None:
