@@ -1,0 +1,248 @@
+"""A mission, the operating modes and when each one is on, in one object."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from itertools import pairwise
+from typing import TYPE_CHECKING, Final
+
+import numpy as np
+
+from ..orbit.eclipse import _EVENT_NAMES, EclipseModel
+from ..orbit.orbits import Keplerian
+from .modes import EVENTS, ModeChange, ModeTables, OperatingMode, write_modes
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import pycanha_core as pcc
+    from numpy.typing import ArrayLike
+
+    from ..orbit.timeline import Mission, Timeline
+
+__all__ = ["Scenario"]
+
+#: Two instants closer than this [s] are the same.
+_SAME_TIME: Final = 1e-6
+#: How far from a whole number of orbits, in orbits, a time line that repeats may be.
+_WHOLE_ORBITS: Final = 1e-3
+#: How long [s] the last mode is on when nothing says when it ends.
+_FOREVER: Final = 1e12
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Scenario:
+    """A mission, the positions to evaluate it at, the operating modes and their changes.
+
+    ``anomalies``, ``times``, ``eclipse_offset`` and ``event_step`` are those of
+    :meth:`Mission.timeline() <pycanha.orbit.Mission.timeline>`. Without a
+    mission the clock starts at 0 and the changes have times.
+
+    A ``periodic`` scenario repeats: every ``period`` [s], by default the span of
+    the time line, which then has to be of whole orbits. What an eclipse changes
+    is still so when the next period starts, so its first mode is that of the
+    last change. One that is not periodic starts in the mode of the last change
+    at or before its first position. Where no change says it, the first mode is
+    ``start``.
+    """
+
+    name: str = ""
+    mission: Mission | None = None
+    anomalies: ArrayLike | None = None
+    times: ArrayLike | None = None
+    eclipse_offset: float | None = None
+    event_step: float = 0.1
+    periodic: bool = True
+    period: float | None = None
+    modes: Sequence[OperatingMode] = ()
+    start: str | None = None
+    changes: Sequence[ModeChange] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("modes", "changes"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
+        for name in ("anomalies", "times"):
+            given = getattr(self, name)
+            if given is not None:
+                values = np.array(given, dtype=np.float64)
+                values.setflags(write=False)
+                object.__setattr__(self, name, values)
+
+        names = [mode.name for mode in self.modes]
+        if len({name.lower() for name in names}) != len(names):
+            msg = f"two modes have the same name, whatever the case: {', '.join(names)}"
+            raise ValueError(msg)
+        used = [change.mode for change in self.changes]
+        used += [] if self.start is None else [self.start]
+        unknown = sorted({name for name in used if name not in names})
+        if unknown:
+            msg = f"no mode is named {', '.join(unknown)}; the modes are {', '.join(names)}"
+            raise ValueError(msg)
+        if names and self.start is None:
+            msg = "a scenario with modes needs its start: the mode before any change"
+            raise ValueError(msg)
+        if not isinstance(self.periodic, bool):
+            msg = f"periodic is True or False, got {self.periodic!r}"
+            raise TypeError(msg)
+        if self.period is not None and not (
+            self.periodic and math.isfinite(self.period) and self.period > 0.0
+        ):
+            msg = f"a period is positive and of a periodic scenario, got {self.period}"
+            raise ValueError(msg)
+        self._check_events()
+
+    def _check_events(self) -> None:
+        """Refuse an event the time line would never have, which would leave a mode out."""
+        events = {change.event for change in self.changes if change.event is not None}
+        if self.mission is None:
+            if events or self.anomalies is not None or self.times is not None:
+                msg = "events, anomalies and times need a mission"
+                raise ValueError(msg)
+            return
+        binary = self.mission.eclipse is not EclipseModel.PENUMBRA
+        known = [kind for kind in EVENTS if kind.startswith("eclipse") == binary]
+        absent = sorted(events.difference(known))
+        if absent:
+            msg = (
+                f"the {self.mission.eclipse.value} eclipse model has no {', '.join(absent)}; "
+                f"its events are {', '.join(known)}"
+            )
+            raise ValueError(msg)
+
+    def timeline(self) -> Timeline:
+        """The mission evaluated at the positions."""
+        if self.mission is None:
+            msg = "a scenario without a mission has no time line"
+            raise ValueError(msg)
+        return self.mission.timeline(
+            anomalies=self.anomalies,
+            times=self.times,
+            eclipse_offset=self.eclipse_offset,
+            event_step=self.event_step,
+        )
+
+    def schedule(self) -> tuple[tuple[float, str], ...]:
+        """The time [s] each mode starts at, from the first position on.
+
+        A periodic scenario gives one period.
+        """
+        return self._resolved()[0]
+
+    def write(self, model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel) -> ModeTables:
+        """Write the modes and their dissipations into ``model``.
+
+        Each mode is a table of time and the ``QI`` of each node of a mode a
+        formula of them (see :mod:`pycanha.scenario`). They replace what an
+        earlier write left, and a load the node held: ``replaced`` lists those.
+        The orbital loads of :meth:`timeline` are written on their own, with
+        :meth:`OrbitalLoads.write() <pycanha.orbit.OrbitalLoads.write>` and the
+        same period.
+
+        Nothing in the model changes when a node, a formula or a name is
+        refused, or a node whose ``QI`` has a formula of the user.
+        """
+        schedule, end = self._resolved()
+        return write_modes(model, tuple(self.modes), schedule, end, periodic=self.periodic)
+
+    # ------------------------------------------------------------------ the modes in time
+    def _resolved(self) -> tuple[tuple[tuple[float, str], ...], float]:
+        """The schedule and the time it ends at."""
+        timeline = None if self.mission is None else self.timeline()
+        begin = 0.0 if timeline is None else float(timeline.time[0])
+        span = 0.0 if timeline is None else float(timeline.time[-1]) - begin
+        length = self._period_of(span) if self.periodic else span
+        events = [] if timeline is None else self._events(timeline, length)
+        found = self._changes_in(events, begin, length)
+        for (first, mode), (second, other) in pairwise(found):
+            if first == second and mode != other:
+                msg = f"the changes to {mode} and to {other} are both at {begin + first:.6g} s"
+                raise ValueError(msg)
+        if self.start is None:
+            return (), begin + length
+
+        schedule = [(0.0, found[-1][1] if self.periodic and found else self.start)]
+        for since, mode in found:
+            if since <= schedule[-1][0] + _SAME_TIME:
+                schedule[-1] = (schedule[-1][0], mode)
+            elif mode != schedule[-1][1]:
+                schedule.append((since, mode))
+        if length <= schedule[-1][0]:
+            length = schedule[-1][0] + _FOREVER
+        return tuple((begin + since, mode) for since, mode in schedule), begin + length
+
+    def _period_of(self, span: float) -> float:
+        """The period of a periodic scenario whose positions last ``span``."""
+        if self.period is not None:
+            if self.period < span * (1.0 - 1e-9):
+                msg = (
+                    f"the time line spans {span:.6g} s, more than the period of {self.period:.6g} s"
+                )
+                raise ValueError(msg)
+            return self.period
+        if not span > 0.0:
+            msg = "a periodic scenario needs a period, or a time line of one"
+            raise ValueError(msg)
+        if self.mission is not None and isinstance(self.mission.orbit, Keplerian):
+            orbits = span / self.mission.period
+            if abs(orbits - max(round(orbits), 1)) > _WHOLE_ORBITS:
+                msg = (
+                    f"the time line spans {orbits:.4g} orbits and would repeat out of step with "
+                    "them: give a time line of whole orbits, the period, or periodic=False"
+                )
+                raise ValueError(msg)
+        return span
+
+    def _events(self, timeline: Timeline, length: float) -> list[tuple[float, str]]:
+        """The edges of the shadow in ``length`` [s] from the first position: when and which."""
+        begin, last = map(float, timeline.time[[0, -1]])
+        mission = self.mission
+        gap = length - (last - begin) > _SAME_TIME
+        if gap and mission is not None and isinstance(mission.orbit, Keplerian):
+            timeline = mission.timeline(times=(begin, begin + length), event_step=self.event_step)
+            gap = False
+        events = [(event.time - begin, event.kind) for event in timeline.events]
+        if not self.periodic:
+            return events
+        # Around a period the edges of a shadow alternate. When the first and the last are of
+        # the same kind, the one between them is where the period closes, which no position
+        # shows. (If they are one edge, seen at both ends, the first comes after it and stands.)
+        for entry, leave in _EVENT_NAMES.values():
+            edges = [event for event in events if event[1] in (entry, leave)]
+            if not edges or edges[0][1] != edges[-1][1]:
+                continue
+            if gap:
+                msg = (
+                    f"an eclipse starts or ends between the last position, at {last:.6g} s, and "
+                    f"the end of the period, at {begin + length:.6g} s: add positions up to it"
+                )
+                raise ValueError(msg)
+            events.append((-0.5 * _SAME_TIME, leave if edges[0][1] == entry else entry))
+        return events
+
+    def _changes_in(
+        self, events: Sequence[tuple[float, str]], begin: float, length: float
+    ) -> list[tuple[float, str]]:
+        """Every change in time order, in seconds from ``begin``.
+
+        Those of a periodic scenario are within its period, or just before it.
+        """
+        found: list[tuple[float, str]] = []
+        for change in self.changes:
+            if change.time is None:
+                at = [since + change.delay for since, kind in events if kind == change.event]
+                found += [(since, change.mode) for since in at]
+            elif self.periodic and not 0.0 <= change.time - begin <= length:
+                msg = f"the change to {change.mode} at {change.time:.6g} s is out of the period"
+                raise ValueError(msg)
+            else:
+                found.append((change.time - begin, change.mode))
+        if self.periodic:
+            found = [(_wrapped(since, length), mode) for since, mode in found]
+        return sorted(found, key=lambda change: change[0])
+
+
+def _wrapped(since: float, length: float) -> float:
+    """The instant of the first period that ``since`` repeats; just before it, for its end."""
+    within = since % length
+    return within - length if length - within <= _SAME_TIME else within
