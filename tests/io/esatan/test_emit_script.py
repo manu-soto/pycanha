@@ -37,7 +37,8 @@ def test_generated_script_is_valid_python(tmp_path: Path) -> None:
 def test_initial_block_translates_heater_assignments(tmp_path: Path) -> None:
     text = _parse_with_emit(tmp_path).read_text(encoding="utf-8")
     assert "model.nodes.set_qi(1060, 1.0)" in text
-    assert "model.nodes.set_T(2000, -10.0)" in text
+    # The file writes degrees Celsius, the model holds kelvin.
+    assert "model.nodes.set_T(2000, -10.0 + 273.15)" in text
 
 
 def test_execution_block_comments_call_and_keeps_globals(tmp_path: Path) -> None:

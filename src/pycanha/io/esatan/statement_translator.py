@@ -37,6 +37,10 @@ _TAB = " " * 8
 # LHS of an entity assignment: an attribute prefix immediately followed by a
 # node number, e.g. ``QI1060``, ``T2000``, ``C27``.
 _ENTITY_LHS_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
+# A string, or a node temperature read in an expression.
+_STRING_OR_TEMPERATURE_RE = re.compile(
+    r"""'[^']*'|"[^"]*"|(?<![A-Za-z0-9_.:])(T\d+)\b""", re.IGNORECASE
+)
 # The word CALL, whatever follows it: ``CALL = 5`` is taken for a call too.
 _CALL_RE = re.compile(r"CALL\b", re.IGNORECASE)
 # ``NAME = <anything>``. A name holds ASCII letters only, and only blanks and
@@ -44,10 +48,15 @@ _CALL_RE = re.compile(r"CALL\b", re.IGNORECASE)
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*=(.+)")
 
 
-def translate_block(block_name: str, text: str) -> list[str]:
-    """Translate one imperative block body to a list of Python source lines."""
+def translate_block(block_name: str, text: str, *, tabs: float = 0.0) -> list[str]:
+    """Translate one imperative block body to a list of Python source lines.
+
+    ``tabs`` is added to the temperatures the block sets, and taken from the
+    ones it reads (``T5`` on a right side): the model holds them in kelvin,
+    the file less its TABS.
+    """
     _ = block_name  # reserved for future block-specific handling (M2/M3)
-    return [_translate_logical_line(line) for line in _logical_lines(text)]
+    return [_translate_logical_line(line, tabs) for line in _logical_lines(text)]
 
 
 def count_statements(text: str) -> int:
@@ -132,7 +141,7 @@ def _join_parts(parts: list[str]) -> str:
     return f"{head} {tail}" if tail else head
 
 
-def _translate_logical_line(line: str) -> str:
+def _translate_logical_line(line: str, tabs: float) -> str:
     if is_fortran_comment_line(line):
         return _comment(line[1:])
     stripped = line.strip()
@@ -144,27 +153,33 @@ def _translate_logical_line(line: str) -> str:
     code = (stripped if cut == -1 else stripped[:cut]).strip()
     if not code:
         return ""
-    return _translate_statement(code)
+    return _translate_statement(code, tabs)
 
 
-def _translate_statement(code: str) -> str:
+def _translate_statement(code: str, tabs: float) -> str:
     if _CALL_RE.match(code):
         # Recognised, but intentionally not executed: comment it verbatim.
         return f"# {code}"
     assignment = _ASSIGNMENT_RE.fullmatch(code)
     if assignment is None:
         return f"# UNTRANSLATED: {code}"
-    return _translate_assignment(assignment.group(1), assignment.group(2))
+    return _translate_assignment(assignment.group(1), assignment.group(2), tabs)
 
 
-def _translate_assignment(name: str, value: str) -> str:
+def _translate_assignment(name: str, value: str, tabs: float) -> str:
     rhs = sanitise_d_notation(value.strip())
+    if tabs:
+        rhs = _STRING_OR_TEMPERATURE_RE.sub(
+            lambda read: f"({read.group(1)} - {tabs!r})" if read.group(1) else read.group(0), rhs
+        )
 
     match = _ENTITY_LHS_RE.match(name)
     if match:
         python_attr = ESATAN_NODE_ATTRS.get(match.group(1).upper())
         if python_attr is not None:
             node_num = int(match.group(2))
+            if python_attr == "T" and tabs:
+                rhs = f"{rhs} + {tabs!r}"
             # Setter is uniformly "set_" + python attribute (set_T, set_qi, ...).
             return f"model.nodes.set_{python_attr}({node_num}, {rhs})"
     return f"{name} = {rhs}"

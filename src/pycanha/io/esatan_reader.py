@@ -2187,7 +2187,7 @@ class ESATANReader:
         if self._initial_applied:
             # Applied already: translated for the script, not reported as lost.
             self._block_texts["$INITIAL"] = text
-            self._translated_blocks["$INITIAL"] = translate_block("$INITIAL", text)
+            self._translated_blocks["$INITIAL"] = translate_block("$INITIAL", text, tabs=self._tabs)
             return
         self._translate_operations("$INITIAL", text)
 
@@ -2451,7 +2451,7 @@ class ESATANReader:
     def _translate_operations(self, block: str, text: str) -> None:
         """Keep and translate an operations block; say that it is not applied."""
         self._block_texts[block] = text
-        self._translated_blocks[block] = translate_block(block, text)
+        self._translated_blocks[block] = translate_block(block, text, tabs=self._tabs)
         # A call of VFAC is applied when the view factors are read, and a TABS
         # sets the scale of the temperatures or has a warning of its own.
         applied = len(_VFAC_ALONE_RE.findall(text)) + len(_assignments("TABS", text))

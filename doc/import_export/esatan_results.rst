@@ -267,6 +267,10 @@ file is a warning.
 
    reader.parse_analysis_file("model.d", emit_python_script=True)
 
+A temperature a block sets is written there with the offset of the file to
+kelvin, ``set_T(2000, -10.0 + 273.15)``, as the model holds it. One it reads is
+written without it, ``(T5 - 273.15)``: give ``T5`` in kelvin.
+
 ``$INITIAL`` runs once, before the solution. ``parse_analysis_file(...,
 apply_initial=True)`` applies it to the model when it is straight-line --
 assignments to node entities, conductors and constants, ``CALL STATST`` and
