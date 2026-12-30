@@ -26,15 +26,16 @@ from __future__ import annotations
 import csv
 import io
 import math
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import pycanha_core as pcc
 
+from pycanha import _tables
 from pycanha.tmm import keys as node_keys
 
 if TYPE_CHECKING:
@@ -45,8 +46,6 @@ if TYPE_CHECKING:
 __all__ = ["Equipment", "Extreme", "Margin", "MarginTable", "evaluate", "read_equipment"]
 
 _ZERO_CELSIUS = 273.15
-#: ``12``, ``100-110`` and the same of a submodel, ``panel:12``.
-_NODES_RE = re.compile(r"(?:(?P<owner>.+):)?(?P<first>-?\d+)(?:-(?P<last>-?\d+))?")
 #: Decimals of a margin [K]: a node at its limit is within it whatever the last bits say.
 _DECIMALS = 6
 _COLUMNS = (
@@ -102,7 +101,7 @@ class Equipment:
     @property
     def node_text(self) -> str:
         """The nodes as text, as a CSV file gives them."""
-        return " ".join(_tokens(self.nodes))
+        return " ".join(_tables.node_tokens(self.nodes))
 
 
 class Extreme(NamedTuple):
@@ -174,15 +173,7 @@ class MarginTable:
 
     def __str__(self) -> str:
         lines = [_HEADING, *(_line(row) for row in self.rows)]
-        widths = [max(map(len, column)) for column in zip(*lines, strict=True)]
-        text = [
-            "  ".join(
-                [line[0].ljust(widths[0])]
-                + [cell.rjust(width) for cell, width in zip(line[1:-1], widths[1:-1], strict=True)]
-                + [line[-1]]
-            ).rstrip()
-            for line in lines
-        ]
+        text = _tables.aligned(lines, left=(0, len(_HEADING) - 1))
         return "\n".join([*text, "Limits and temperatures in degC, uncertainty and margins in K."])
 
 
@@ -351,15 +342,9 @@ class _Case:
         times: NDArray[np.float64] | None = None
         if isinstance(source, pcc.tmm.DataModel):
             labels = node_keys.column_labels(source)
-            times = np.asarray(source.T.times, dtype=np.float64)
-            temperatures = np.asarray(source.T.values, dtype=np.float64)
-            # The solver makes room for every time before it starts.
-            if temperatures.size and not np.all(np.any(temperatures != 0.0, axis=1)):
-                msg = f"{_case_text(name)} has times at 0 K: was its run interrupted?"
-                raise ValueError(msg)
+            times, temperatures = _tables.stored_temperatures(source, _case_text(name))
             if start is not None:
-                # Output times are sums of time steps: compare them with a tolerance.
-                kept = times >= start - 1e-9 * max(1.0, abs(start))
+                kept = times >= start - _tables.time_tolerance(start)
                 times, temperatures = times[kept], temperatures[kept]
         else:
             labels = [node_keys.label(source, key) for key in node_keys.keys(source)]
@@ -370,8 +355,7 @@ class _Case:
             after = "" if start is None else f" from {start:g} s on"
             msg = f"{_case_text(name)} has no temperatures{after}"
             raise ValueError(msg)
-        owners, _, numbers = np.strings.rpartition(np.array(labels), ":")
-        return cls(name, times, temperatures, owners, numbers.astype(np.int64))
+        return cls(name, times, temperatures, *_tables.split_labels(labels))
 
     @property
     def text(self) -> str:
@@ -390,7 +374,7 @@ class _Case:
         )
         return self._at(columns, *coldest), self._at(columns, *hottest)
 
-    def _at(self, columns: NDArray[np.intp], step: int, position: int) -> Extreme:
+    def _at(self, columns: NDArray[np.int64], step: int, position: int) -> Extreme:
         column = int(columns[position])
         return Extreme(
             float(self.temperatures[step, column]),
@@ -403,45 +387,33 @@ class _Case:
         owner, number = str(self.owners[column]), int(self.numbers[column])
         return f"{owner}:{number}" if owner else str(number)
 
-    def _columns(self, item: Equipment) -> NDArray[np.intp]:
-        wanted = np.zeros(len(self.numbers), dtype=np.bool_)
-        for text, owner, first, last in _parse(item):
-            found = (self.owners == owner) & (self.numbers >= first) & (self.numbers <= last)
-            if not found.any():
-                msg = f"{item.name}: {self.text} has no node {text}"
-                raise ValueError(msg)
-            wanted |= found
-        return np.flatnonzero(wanted)
+    @cached_property
+    def _places(self) -> _tables.NodePlaces:
+        return _tables.NodePlaces(self.owners, self.numbers)
+
+    def _columns(self, item: Equipment) -> NDArray[np.int64]:
+        found, missing = self._places.find(_parse(item))
+        if missing is not None:
+            msg = f"{item.name}: {self.text} has no node {missing}"
+            raise ValueError(msg)
+        return found
 
 
 def _case_text(name: str) -> str:
     return f"the case {name!r}" if name else "the case"
 
 
-def _tokens(nodes: str | Sequence[int | str]) -> list[str]:
-    return nodes.split() if isinstance(nodes, str) else [str(node).strip() for node in nodes]
-
-
 def _margin(value: float) -> float:
     return round(value, _DECIMALS) + 0.0  # Not -0.0.
 
 
-def _parse(item: Equipment) -> list[tuple[str, str, int, int]]:
-    """The nodes of an equipment: each as written, its submodel and its first and last number."""
-    found = []
-    for text in _tokens(item.nodes):
-        match = _NODES_RE.fullmatch(text)
-        if match is None:
-            msg = f"{item.name}: {text!r} is not a node, such as 12, 100-110 or panel:12"
-            raise ValueError(msg)
-        first = int(match["first"])
-        # The names of the submodels do not tell upper from lower case, and are kept in lower.
-        owner = (match["owner"] or "").lower()
-        found.append((text, owner, first, int(match["last"] or first)))
-    if not found:
-        msg = f"{item.name}: it has no nodes"
-        raise ValueError(msg)
-    return found
+def _parse(item: Equipment) -> list[_tables.NodeRange]:
+    """The nodes of an equipment."""
+    try:
+        return _tables.parse_nodes(item.nodes)
+    except ValueError as error:
+        msg = f"{item.name}: {error}"
+        raise ValueError(msg) from error
 
 
 # -- the table as text ---------------------------------------------------------

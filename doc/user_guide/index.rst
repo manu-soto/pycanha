@@ -21,5 +21,6 @@ Reading and writing model files has its own section,
    parameters_formulas
    uncertainty
    margins
+   heat_flows
    callbacks
    logging
