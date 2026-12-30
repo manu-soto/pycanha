@@ -243,6 +243,33 @@ X = P - B;
 """
 
 
+@pytest.mark.parametrize(("height", "reported"), [("0.0", False), ("0.5", True)])
+def test_a_paraboloid_cut_off_above_its_vertex_is_reported(
+    tmp_path: Path, height: str, reported: bool
+) -> None:
+    body = f"""
+S = SHELL_PARABOLOID(point1 = [0.0, 0.0, 0.0], point2 = [0.0, 0.0, 1.0],
+    point3 = [1.0, 0.0, 1.0], point5 = [0.0, 0.0, {height}], sense = 1);
+"""
+    _, diagnostics = build(tmp_path, body)
+    assert ("ERG_PARABOLOID_TRUNCATION" in {d.code for d in diagnostics}) == reported
+
+
+def test_a_truncation_that_a_new_value_brings_is_reported(tmp_path: Path) -> None:
+    body = """
+POINT Q;
+Q = [0.0, 0.0, 0.0];
+GEOMETRY S;
+S = SHELL_PARABOLOID(point1 = [0.0, 0.0, 0.0], point2 = [0.0, 0.0, 1.0],
+    point3 = [1.0, 0.0, 1.0], point5 = Q, sense = 1);
+Q = [0.0, 0.0, 0.5];
+"""
+    _, diagnostics = build(tmp_path, body)
+    codes = [d.code for d in diagnostics]
+    assert "ERG_FOLLOWED_VARIABLE" in codes
+    assert codes.count("ERG_PARABOLOID_TRUNCATION") == 1
+
+
 def test_a_shape_that_encloses_nothing_cannot_cut(tmp_path: Path) -> None:
     """The refusal is about the shape, not about the statement asking for it.
 

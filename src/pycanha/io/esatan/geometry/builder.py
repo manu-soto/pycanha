@@ -25,6 +25,7 @@ geometry rather than raising:
 from __future__ import annotations
 
 import bisect
+import contextlib
 import dataclasses
 import itertools
 import math
@@ -2568,8 +2569,13 @@ class _Builder:
             if value is not None:
                 values[key] = value
         args = Arguments(binding.call.name, values)
+        shape = PRIMITIVES[binding.call.name.upper()]
+        said: list[Note] = []
+        with contextlib.suppress(EvaluationError):
+            shape(built, said)
+        notes: list[Note] = []
         try:
-            primitive = PRIMITIVES[binding.call.name.upper()](args, [])
+            primitive = shape(args, notes)
         except EvaluationError as exc:
             self.diagnostics.error(
                 "ERG_BAD_PRIMITIVE",
@@ -2577,6 +2583,9 @@ class _Builder:
                 line=line,
             )
             return False
+        for code, message in notes:
+            if (code, message) not in said:
+                self.diagnostics.warning(code, f"'{binding.item.name}': {message}", line=line)
         binding.item.primitive = primitive
         followed = {key: values[key] for key in live & _FOLLOWED_THICKNESS if key in values}
         if followed:
