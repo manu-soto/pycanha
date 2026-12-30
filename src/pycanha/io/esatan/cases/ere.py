@@ -990,29 +990,11 @@ def _environment_table(
 
 def _property_table(session: WorkbenchSession, name: str) -> PropertyTable | None:
     """Dependence, rows, interpolation and period of the property *name*, from any file read."""
-    spec = session.properties.get(name)
-    if spec is not None:
-        rows = [(row[0], row[1]) for row in spec.data.rows() if len(row) == 2]
-        return spec.dependence, rows, spec.interpolation, spec.period
-    deferred = session.deferred
-    records = [] if deferred is None else [r for r in deferred.property_tables if r.name == name]
-    if not records:
+    spec = session.property_table(name)
+    if spec is None:
         return None
-    arguments = records[-1].arguments
-    data = arguments.get("data")
-    flat = (
-        [item for item in data if isinstance(item, int | float)] if isinstance(data, tuple) else []
-    )
-    if not flat or len(flat) % 2:
-        return None
-    rows = [(float(flat[i]), float(flat[i + 1])) for i in range(0, len(flat), 2)]
-    period = arguments.get("period")
-    return (
-        str(arguments.get("dependence", "")).upper(),
-        rows,
-        str(arguments.get("interpolation", "linear")),
-        float(period) if isinstance(period, int | float) else None,
-    )
+    rows = [(row[0], row[1]) for row in spec.data.rows() if len(row) == 2]
+    return spec.dependence, rows, spec.interpolation, spec.period
 
 
 def _check_header(parsed: ast.ModelFile, session: WorkbenchSession, executor: CaseExecutor) -> None:

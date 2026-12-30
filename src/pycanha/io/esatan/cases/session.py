@@ -26,6 +26,7 @@ from ..lang.evaluate import EvaluationError, evaluate
 from ..lang.parser import INCLUDE_SUFFIXES, parse_file
 from ..lang.signatures import Matrix, matrix_from
 from .analysis import ConditionRecord
+from .specs import PropertySpec
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
     from ..lang.evaluate import Value
     from .analysis import AnalysisCaseSpec, AnalysisCaseState, RecordedAction
     from .cavities import CavitySpec
-    from .specs import PropertySpec, RadiativeCaseSpec, RadiativeCaseState
+    from .specs import RadiativeCaseSpec, RadiativeCaseState
 
 __all__ = ["VALUE_KINDS", "CaseFileRead", "ValueStore", "WorkbenchSession", "read_erg_session"]
 
@@ -258,6 +259,36 @@ class WorkbenchSession:
                         line=record.line,
                     )
         return None
+
+    def property_table(self, name: str) -> PropertySpec | None:
+        """The table of the property *name*, from a case file or from the geometry.
+
+        None when neither defines it, or the geometry's has no rows of two numbers.
+        """
+        found = self.properties.get(name)
+        if found is not None or self.deferred is None:
+            return found
+        record = next((r for r in reversed(self.deferred.property_tables) if r.name == name), None)
+        if record is None:
+            return None
+        data = record.arguments.get("data")
+        values = tuple(
+            float(item)
+            for item in (data if isinstance(data, tuple) else ())
+            if isinstance(item, int | float)
+        )
+        if not values or len(values) % 2:
+            return None
+        period = record.arguments.get("period")
+        return PropertySpec(
+            name=name,
+            dependence=str(record.arguments.get("dependence", "")).upper(),
+            data=Matrix((len(values) // 2, 2), values),
+            interpolation=str(record.arguments.get("interpolation", "linear")).lower(),
+            period=float(period) if isinstance(period, int | float) else None,
+            source=record.source,
+            line=record.line,
+        )
 
     def select_property_environment(self, prop_env: str) -> tuple[str, ...]:
         """Give every optical the row of *prop_env*, or its default row; no second read.

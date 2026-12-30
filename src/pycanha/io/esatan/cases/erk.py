@@ -846,11 +846,12 @@ def _define_mission(
         if name == "radiative_case" or _special_mission_argument(executor, state, argument, call):
             continue
         if isinstance(value, Reference) and value.kind == "PROPERTY":
-            table = executor.session.properties.get(value.name)
+            table = executor.session.property_table(value.name)
             if table is None:
                 executor.error(
                     "PROPERTY_UNDEFINED",
-                    f"{name} names the PROPERTY {value.name}, which has no table; it is not read",
+                    f"{name} names the PROPERTY {value.name}, which has no table against time; it "
+                    "is not read",
                     line,
                 )
                 continue
@@ -859,6 +860,14 @@ def _define_mission(
                     "PROPERTY_DEPENDENCE",
                     f"{name} names the {table.dependence} property {value.name}; an angle needs "
                     "a TIME or TIME_CYCLIC one; it is not read",
+                    line,
+                )
+                continue
+            if table.dependence == "TIME_CYCLIC" and not (table.period or 0.0) > 0.0:
+                executor.error(
+                    "PROPERTY_PERIOD",
+                    f"{name} names the TIME_CYCLIC property {value.name}, which has no positive "
+                    "period; it is not read",
                     line,
                 )
                 continue
