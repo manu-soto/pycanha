@@ -172,7 +172,9 @@ def compare(
     index = {name: position for position, name in enumerate(names)}
     places = [np.fromiter((index[n] for n in m.names), np.int64, len(m.names)) for m in models]
     labels = list(names)
-    common, in_first, in_second = np.intersect1d(*places, assume_unique=True, return_indices=True)
+    common, in_first, in_second = np.intersect1d(
+        places[0], places[1], assume_unique=True, return_indices=True
+    )
 
     def changes(entity: str, nodes: NDArray[np.int64], a: ArrayLike, b: ArrayLike) -> Changes:
         """The rows of ``nodes`` (places in ``labels``) where ``a`` and ``b`` differ."""
