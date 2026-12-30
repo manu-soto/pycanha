@@ -138,6 +138,38 @@ def test_positions_by_time_gap_span_the_kepler_time_of_the_arc(tmp_path: Path) -
     assert timeline.anomaly[-1] == pytest.approx(200.0)
 
 
+def test_a_time_gap_on_an_arc_of_one_point_gives_that_position(tmp_path: Path) -> None:
+    spec = case(
+        tmp_path,
+        ', position_method = "TIME_GAP", time_gap = 300.0, init_anomaly = 30.0, '
+        "final_anomaly = 30.0, init_time = 100.0",
+    ).mission
+    assert spec is not None
+    _, positions = spec.to_mission()
+    assert positions.times is not None
+    assert list(positions.times) == [100.0]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "",
+        ", time_gap = 0.0",
+        ", time_gap = -60.0",
+        ", time_gap = 1.0e-9",
+        ", time_gap = 1.0e-320",
+        ", time_gap = 60.0, final_anomaly = -90.0",
+    ],
+)
+def test_a_time_gap_that_gives_no_positions_is_reported(tmp_path: Path, arguments: str) -> None:
+    result = read(
+        tmp_path,
+        f'DEFINE_MISSION(radiative_case = A, position_method = "TIME_GAP"{arguments});\n'
+        "REAL p = 0.0;\np = A.ORBIT.ORBIT_PERIOD;\n",
+    )
+    assert "ERK_NO_MISSION" in result.diagnostics.codes()
+
+
 def test_an_ephemeris_starts_at_the_case_init_time(tmp_path: Path) -> None:
     rows = "0.0, 7.0e6, 0.0, 0.0, 0.0, 7.5e3, 0.0, 60.0, 6.9e6, 4.5e5, 0.0, -4.9e2, 7.4e3, 0.0"
     spec = case(

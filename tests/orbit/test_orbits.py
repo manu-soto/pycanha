@@ -25,6 +25,9 @@ def test_grid() -> None:
     np.testing.assert_allclose(orb.grid(0.0, 1.0, step=0.1)[-1], 1.0)
     np.testing.assert_allclose(orb.grid(0.0, 10.0, step=4.0), [0.0, 4.0, 8.0, 10.0])
     assert orb.grid(0.0, 0.3, step=0.1).size == 4  # no near-duplicate end from round-off
+    for step in (1e-9, 1e-320):  # these ended in an error of memory and of overflow
+        with pytest.raises(ValueError, match="gives more than 1000000 values"):
+            orb.grid(0.0, 360.0, step=step)
     np.testing.assert_allclose(orb.grid(5.0, 6.0, count=3), [5.0, 5.5, 6.0])
     with pytest.raises(ValueError, match="exactly one"):
         orb.grid(0.0, 1.0)

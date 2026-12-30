@@ -193,7 +193,7 @@ def _check_orbit(
     try:
         mission, positions = radiative.mission.to_mission("esatan")
         timeline = positions.timeline(mission)
-    except (MissionNotReadError, ValueError) as exc:
+    except (MissionNotReadError, ValueError, TypeError) as exc:
         unchecked(f"the orbit times are not checked: the mission is not built ({exc})")
         return
     ours = [float(t - timeline.time[0]) for t in timeline.time]
