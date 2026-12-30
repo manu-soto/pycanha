@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pycanha_core as pcc
 import pytest
 
 from pycanha import orbit as orb
@@ -241,3 +242,10 @@ def test_scene_tracer_maps_faces_to_nodes() -> None:
     np.testing.assert_allclose(per_node, [6.0, 17.0, 8.0])
     with pytest.raises(ValueError, match="6 entries for a scene of 5 faces"):
         orb.SceneTracer(scene=_StubScene(5), settings=None, face_nodes=faces)  # type: ignore[arg-type]
+
+
+def test_scene_tracer_refuses_to_leave_the_reflected_light_out() -> None:
+    settings = pcc.radiative.TraceSettings(solar_diffuse=pcc.radiative.SolarDiffuse.TALLY)
+    tracer = orb.SceneTracer(scene=_StubScene(1), settings=settings, face_nodes=np.array([1]))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="TALLY"):
+        tracer(np.array([0.0, 0.0, 1.0]))
