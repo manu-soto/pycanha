@@ -515,6 +515,28 @@ def test_absent_node_base_is_numbered_in_the_order_of_the_model(tmp_path: Path) 
     assert "1 to 8" in note.message
 
 
+@pytest.mark.parametrize(
+    ("edit", "first"),
+    [
+        ('RENAME(old_name = "A", new_name = "Z");\n', "Z"),
+        ("A = SHELL_SCS_RECTANGLE(xmax = 1.0, ymax = 5.0);\n", "A"),
+    ],
+    ids=["renamed", "assigned again"],
+)
+def test_a_part_keeps_its_place_in_its_group(tmp_path: Path, edit: str, first: str) -> None:
+    """The order of a group numbers its nodes, and a new name or shape does not change it."""
+    model, _ = build(
+        tmp_path,
+        _auto_plate("A")
+        + _auto_plate("B", "nodes1 = 2")
+        + _auto_plate("C")
+        + f"GEOMETRY G;\nG = A + B + C;\n{edit}GEOMETRY M;\nM = G;",
+    )
+    assert _numbers(model, first, 1) == [1]
+    assert _numbers(model, "B", 1) == [2, 3]
+    assert _numbers(model, "C", 1) == [4]
+
+
 def test_automatic_numbers_after_an_item_left_out_are_reported(tmp_path: Path) -> None:
     """ESATAN numbers a torus too, where it stands; the numbers after it are uncertain."""
     _, diagnostics = build(
