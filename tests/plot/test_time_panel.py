@@ -156,7 +156,7 @@ def test_the_coloring_is_the_values_of_the_selected_node(window: ViewerWindow) -
 
 def test_the_property_table_says_what_is_drawn(window: ViewerWindow) -> None:
     """The table of a selected face follows the case and the instant."""
-    face = list(window.scene.face_nodes).index(100)
+    face = window.scene.face_nodes.tolist().index(100)
     cell = list(window.scene.face_ids).index(face)
     window.state.selection = Selection(face_id=face, node_number=100, cell=cell)
 

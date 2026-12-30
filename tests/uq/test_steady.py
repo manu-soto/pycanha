@@ -234,7 +234,9 @@ def _chain_with_code(how: str) -> pc.ThermalModel:
     tmm.formulas.remove_formula("QI2")
 
     def heat(*_: object) -> float:
-        return QB + params.get_parameter("qa")
+        qa = params.get_parameter("qa")
+        assert isinstance(qa, float)
+        return QB + qa
 
     if how == "general formula":
         tmm.formulas.add_general_formula("QI2", update=heat)

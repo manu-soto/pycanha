@@ -666,7 +666,7 @@ def test_the_initial_temperature_of_a_submodel_is_computed_with_its_first_statem
 # -- constants computed from others ------------------------------------------------------
 
 DERIVED = "\n$REAL\nQTW = QLD * 2.0; QPL = QTW + 1.0;"
-OF_DERIVED = {"constants": DERIVED, "hot": "T = 20.0, C = 100.0, QI = QTW"}
+OF_DERIVED: dict[str, Any] = {"constants": DERIVED, "hot": "T = 20.0, C = 100.0, QI = QTW"}
 OF_DERIVED["two"] = "T = 20.0, C = 100.0, QI = QPL"
 
 
@@ -690,7 +690,7 @@ def test_a_constant_computed_from_one_that_variables1_changes(tmp_path: Path) ->
     assert _deg_c(result)[-1] == pytest.approx([40.0, 42.0, 0.0], abs=1e-5)
     # From a temperature: QLD = 0.1 T1 gives 0.2 T1 of the 0.5 T1 the sink takes; with 9 W more, 30.
     hot = "T = 20.0, C = 100.0, QI = QTW + 9.0"
-    result = _run(tmp_path, variables1=("QLD = 0.1D0 * T1",), **(OF_DERIVED | {"hot": hot}))
+    result = _run(tmp_path, variables1=("QLD = 0.1D0 * T1",), **{**OF_DERIVED, "hot": hot})
     assert _deg_c(result)[-1] == pytest.approx([30.0, 14.0, 0.0], abs=1e-4)
 
 
@@ -794,9 +794,13 @@ def test_a_constant_without_a_value_stops_only_what_reads_it(tmp_path: Path) -> 
 
 
 def test_the_constant_of_a_submodel_computed_from_another(tmp_path: Path) -> None:
-    data = {"panel_constants": " QTW = QLD * 2.0;", "panel_q": "QTW"}
+    data: dict[str, Any] = {"panel_constants": " QTW = QLD * 2.0;", "panel_q": "QTW"}
     assert _tree(tmp_path, **data) == pytest.approx([2.0, 20.0, 6.0, 14.0])
-    for block in ({"panel": ("QLD = 8.0D0",)}, {"main": ("PANEL:QLD = 8.0D0",)}):
+    blocks: tuple[dict[str, Any], ...] = (
+        {"panel": ("QLD = 8.0D0",)},
+        {"main": ("PANEL:QLD = 8.0D0",)},
+    )
+    for block in blocks:
         assert _tree(tmp_path, **block, **data) == pytest.approx([2.0, 32.0, 6.0, 14.0])
 
 

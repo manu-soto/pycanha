@@ -119,7 +119,8 @@ def _run(
             now = interpreter.model
             assert isinstance(now, ThermalModelView)
             of_nodes = [getattr(now.tmm.nodes, f"get_{q}")(n).hex() for q in LOADS for n in NODES]
-            of_panel = [now.lookup(f"{q.upper()}:panel:1").get().hex() for q in LOADS]
+            lookup: Any = now.lookup
+            of_panel = [lookup(f"{q.upper()}:panel:1").get().hex() for q in LOADS]
             loads.append(of_nodes + of_panel)
     said: list[tuple[Any, ...]] = [(d.severity, d.code, d.message, d.line) for d in diagnostics]
     said += [(str(w.message),) for w in warned]

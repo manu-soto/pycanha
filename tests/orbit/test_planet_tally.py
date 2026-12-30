@@ -212,6 +212,7 @@ def test_scene_provider_keeps_the_nodes_of_submodels(monkeypatch: pytest.MonkeyP
     tmm = tm.tmm
     tmm.add_submodel("panel")
     panel = tmm.submodel_id("panel")
+    assert panel is not None
     tmm.add_node(12)
     tmm.add_node(12, submodel=panel)
     faces = np.array([12, keys.key(12, panel)], dtype=np.int64)

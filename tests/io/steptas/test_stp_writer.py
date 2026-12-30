@@ -671,8 +671,8 @@ def test_what_the_file_cannot_carry_is_named(tmp_path: Path) -> None:
     bulk.specific_heat_table = "C_OF_T"
     ends = np.array([1.0, 0.0, 0.0]), np.array([1.0, 1.0, 0.0])
     model.add_edge_interface(pcc.gmm.EdgeInterface("JOINT", "P", "Q", *ends))
-    corners = 2.0 * np.array([[0, 0, 1.0], [1, 0, 1], [0, 1, 1], [0, 0, 2]])
-    solid = pcc.gmm.LumpedSolid.box("BLOCK", *corners, [1, 1, 1], 100, 1, bulk)
+    p0, p1, p2, p3 = 2.0 * np.array([[0, 0, 1.0], [1, 0, 1], [0, 1, 1], [0, 0, 2]])
+    solid = pcc.gmm.LumpedSolid.box("BLOCK", p0, p1, p2, p3, [1, 1, 1], 100, 1, bulk)
     model.add_lumped_solid(solid)
     notes = [
         (note.code, note.message) for note in model.io.write_steptas(target, on_diagnostic=quiet)
