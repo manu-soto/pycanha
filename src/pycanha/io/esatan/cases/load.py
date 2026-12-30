@@ -245,18 +245,33 @@ def _property_environment(
     """Give the geometry's opticals the rows of the case's property environment.
 
     A radiative case may name a property environment (``prop_env``), whose
-    optical rows replace the default ones for its faces.  Without a geometry
-    there is nothing to change; with radiative cases naming different ones,
-    none is applied and the report says so.
+    optical rows replace the default ones for its faces; one that names none
+    uses the default rows.  Without a geometry there is nothing to change; with
+    radiative cases of different ones, none is applied and the report says so.
     """
-    named = sorted({spec.prop_env.strip() for spec in radiative.values() if spec.prop_env.strip()})
-    if not named or session.geometry is None:
+    for spec in radiative.values():
+        if spec.unused_prop_env:
+            checks.warning(
+                "ERE_PROP_ENV_NOT_APPLIED",
+                f"radiative case {spec.name} names the property environment "
+                f"{spec.unused_prop_env} after its last CALCULATE: its results are made with "
+                f"{spec.prop_env.strip() or 'the default optical rows'}, and so is the case",
+                line=spec.line,
+                source=spec.source or None,
+            )
+    default = "default"
+    environments = {
+        name.lower(): name
+        for name in (spec.prop_env.strip() or default for spec in radiative.values())
+    }
+    named = sorted(environments.values())
+    if environments.keys() <= {default} or session.geometry is None:
         return
     first = next(iter(radiative.values()))
     if len(named) > 1:
         checks.warning(
             "ERE_PROP_ENV_NOT_APPLIED",
-            f"the radiative cases name the property environments {', '.join(named)}; one "
+            f"the radiative cases have the property environments {', '.join(named)}; one "
             "geometry cannot hold them all, and the default optical rows stay",
             line=first.line,
             source=first.source or None,

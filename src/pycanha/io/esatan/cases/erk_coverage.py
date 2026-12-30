@@ -289,7 +289,8 @@ _MISSION_OVERRIDES = (
         "argument",
         "DEFINE_MISSION(prop_env)",
         note="sets the case's property environment, the one attribute DEFINE_RADIATIVE_CASE's "
-        "sets too: the later call wins, as in the source tool",
+        "sets too: the later call wins, as in the source tool; after a CALCULATE it is for the "
+        "next one",
     ),
 )
 _OVERRIDES.update({row.construct: row for row in _MISSION_OVERRIDES})

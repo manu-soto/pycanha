@@ -194,11 +194,10 @@ def test_a_radiative_case_gives_its_mission_and_positions(tmp_path: Path) -> Non
     assert case.report.serious() == []
 
 
-def test_the_radiative_case_property_environment_is_applied_to_the_geometry(
-    tmp_path: Path,
-) -> None:
-    erg = write(
-        tmp_path,
+def aged_geometry(folder: Path) -> Path:
+    """The geometry, its black paint with a row for the property environment AGED."""
+    return write(
+        folder,
         "m.erg",
         _GEOMETRY.replace(
             "black = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];",
@@ -206,6 +205,58 @@ def test_the_radiative_case_property_environment_is_applied_to_the_geometry(
             "black[AGED] = [0.6, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0];",
         ),
     )
+
+
+def test_a_case_without_a_property_environment_uses_the_default_rows(tmp_path: Path) -> None:
+    # Two radiative cases of one analysis, HOT aged and COLD not: one geometry
+    # cannot hold both, so it keeps the default rows and the report says so.
+    erg = aged_geometry(tmp_path)
+    mission = 'mission_type = "ENCLOSURE"'
+    erk = write(
+        tmp_path,
+        "two.erk",
+        "BEGIN_MODEL M\nRADIATIVE_CASE HOT;\nRADIATIVE_CASE COLD;\n"
+        f'DEFINE_RADIATIVE_CASE(radiative_case = HOT, {mission}, prop_env = "AGED");\n'
+        f"DEFINE_RADIATIVE_CASE(radiative_case = COLD, {mission});\nEND_MODEL\n",
+    )
+    ere = write(
+        tmp_path,
+        "two.ere",
+        "BEGIN_MODEL M\nANALYSIS_CASE AC;\nDEFINE_ANALYSIS_CASE(analysis_case = AC, "
+        'analysis_case_type = "Multiple Radiative Cases", radiative_cases = {HOT, COLD});\n'
+        "END_MODEL\n",
+    )
+    heard: list[Diagnostic] = []
+    case = load_case(erg, erk, ere, on_diagnostic=heard.append)
+    codes = [d.code for d in heard if d.code.startswith("ERE_PROP_ENV")]
+    assert codes == ["ERE_PROP_ENV_NOT_APPLIED"]
+    assert case.session.opticals["black"].th_optical_properties[0] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("definition", ["DEFINE_MISSION", "DEFINE_RADIATIVE_CASE"])
+def test_results_keep_the_property_environment_they_were_made_with(
+    tmp_path: Path, definition: str
+) -> None:
+    erg = aged_geometry(tmp_path)
+    calculate = 'CALCULATE(radiative_case = HOT, calc_types = "REF", pos_index = 1);\n'
+    aged = f'{definition}(radiative_case = HOT, prop_env = "AGED");\n'
+    mission = "DEFINE_MISSION(radiative_case = HOT, angle_gap = 90.0);\n"
+    for text, emissivity, code in (
+        (calculate + aged, 1.0, "ERE_PROP_ENV_NOT_APPLIED"),
+        (aged + calculate, 0.6, "ERE_PROP_ENV_APPLIED"),
+    ):
+        erk, ere = files(tmp_path, radiative=mission + text)
+        heard: list[Diagnostic] = []
+        case = load_case(erg, erk, ere, on_diagnostic=heard.append)
+        black = case.session.opticals["black"]
+        assert black.th_optical_properties[0] == pytest.approx(emissivity)
+        assert [d.code for d in heard if d.code.startswith("ERE_PROP_ENV")] == [code]
+
+
+def test_the_radiative_case_property_environment_is_applied_to_the_geometry(
+    tmp_path: Path,
+) -> None:
+    erg = aged_geometry(tmp_path)
     heard: list[Diagnostic] = []
     erk, ere = files(
         tmp_path, radiative='DEFINE_RADIATIVE_CASE(radiative_case = HOT, prop_env = "AGED");\n'
