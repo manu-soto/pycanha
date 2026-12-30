@@ -32,6 +32,8 @@ Orbits
 .. autoclass:: Ephemeris
    :members:
 
+.. autofunction:: read_oem
+
 .. autofunction:: sun_synchronous_inclination
 .. autofunction:: grid
 
