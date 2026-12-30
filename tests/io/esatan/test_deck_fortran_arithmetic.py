@@ -95,3 +95,17 @@ def test_a_constant_that_cannot_be_computed_is_an_error(tmp_path: Path) -> None:
     assert not tm.tmm.parameters.contains("BAD")
     assert tm.tmm.parameters.get_parameter("GOOD") == pytest.approx(1.0)
     assert diagnostics.codes() == {"DECK_CONSTANT_NOT_READ"}
+
+
+def test_an_expression_over_lines_is_the_one_in_a_line(tmp_path: Path) -> None:
+    tm, _ = _read(
+        tmp_path,
+        "$CONSTANTS\n$INTEGER\nNI = 7;\n$REAL\nK = 4.0;\n"
+        "$NODES\nD1 = 'a', T = 20.0, C = 1.0, QI = K +\n      7 / 2;\n"
+        "D2 = 'b', T = 20.0, C = 1.0, QI = 1.0 +\n      7 / 2;\n"
+        "$CONDUCTORS\nGL(1, 2) = K * 1.0\n      + NI / 2;\n",
+    )
+    assert tm.tmm.nodes.get_qi(1) == pytest.approx(7.0)
+    # Literals only: the preprocessor's real arithmetic.
+    assert tm.tmm.nodes.get_qi(2) == pytest.approx(4.5)
+    assert tm.tmm.conductive_couplings.get_coupling_value(1, 2) == pytest.approx(7.0)
