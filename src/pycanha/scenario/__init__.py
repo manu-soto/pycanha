@@ -3,8 +3,8 @@
 An :class:`OperatingMode` is what the equipment dissipates while it is on; a
 :class:`ModeChange` switches to one at a time or at an eclipse. A
 :class:`Scenario` joins them to a :class:`~pycanha.orbit.Mission` and the
-positions to evaluate it at and writes the dissipations into a thermal
-model::
+positions to evaluate it at, writes the dissipations into a thermal model and
+is saved whole in one file::
 
     from pycanha import orbit as orb
     from pycanha import scenario as sc
@@ -24,6 +24,8 @@ model::
         ],
     )
     hot.write(model)
+    hot.save("hot.json")
+    hot = sc.Scenario.load("hot.json")
 
 In the model each mode is a table of time, ``mode_science``, that is 1 while
 the mode is on and 0 otherwise, and the ``QI`` of each node a formula of them::

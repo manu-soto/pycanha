@@ -1,10 +1,11 @@
-"""Scenarios: when each operating mode is on, and what it puts in a model."""
+"""Scenarios: when each operating mode is on, what it puts in a model, and its file."""
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import pycanha_core as pcc
@@ -16,6 +17,9 @@ from pycanha import scenario as sc
 from pycanha.tmm import keys
 
 from .submodels import key, repeated_numbers
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 SCIENCE = sc.OperatingMode("science", {1: 30.0, "panel:1": "p_radio / 2"})
 SAFE = sc.OperatingMode("Safe", {1: 4.0, 2: 1.5})
@@ -403,3 +407,97 @@ def test_a_heater_follows_a_mode() -> None:
         solver.solve()
         assert model.tmm.heaters.status("survival").power == power
         solver.deinitialize()
+
+
+# ---------------------------------------------------------------------- the file
+
+
+def every_class() -> list[sc.Scenario]:
+    """Scenarios that hold, between them, each class a file may hold."""
+    planet = orb.Planet(
+        radius=6.4e6,
+        mu=4.0e14,
+        albedo=orb.SurfaceMap(values=np.array([[0.1, 0.2], [0.3, 1.0 / 3.0]])),
+        ir_temperature=255.0,
+    )
+    spinning = orb.Pointing(
+        primary=("+Z", "nadir"),
+        secondary=((1.0, 0.1, 0.0), "velocity"),
+        euler=orb.Euler(phi=[[0.0, 0.0], [100.0, 45.0]], psi=np.float64(3.0), omega_rate=0.1),
+    )
+    path = mission().timeline(times=np.linspace(0.0, 5800.0, 60))
+    ephemeris = orb.Ephemeris(time=path.time, position=path.position, velocity=path.velocity)
+    named = {"name": "caso «frío» [1  2]", "period": 6000.0}
+    penumbra = orb.EclipseModel.PENUMBRA
+    changes = [sc.ModeChange("Safe", event="umbra_entry", delay=-0.1)]
+    return [
+        eclipses(mission=mission(planet=planet, attitude=spinning), **named),
+        eclipses(
+            mission=mission(orbit=ephemeris, eclipse=penumbra), anomalies=None, changes=changes
+        ),
+        by_time((100.0, "Safe"), periodic=False),
+        sc.Scenario(mission=mission(), times=[0.0, 1.0 / 3.0], periodic=False),
+    ]
+
+
+@pytest.mark.parametrize("which", range(4))
+def test_a_file_gives_the_same_scenario(tmp_path: Path, which: int) -> None:
+    scenario = every_class()[which]
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    scenario.save(first)
+    read = sc.Scenario.load(first)
+    read.save(second)
+    assert first.read_text(encoding="utf-8") == second.read_text(encoding="utf-8")
+    assert (read.name, read.modes, read.changes) == (
+        scenario.name,
+        scenario.modes,
+        scenario.changes,
+    )
+    assert read.schedule() == scenario.schedule()
+    if scenario.mission is not None:
+        was, now = scenario.timeline(), read.timeline()
+        assert [(e.time, e.kind) for e in now.events] == [(e.time, e.kind) for e in was.events]
+        for name in ("time", "position", "attitude", "sunlit_fraction", "solar_constant"):
+            np.testing.assert_array_equal(getattr(now, name), getattr(was, name))
+
+
+class NamedAttitude(NamedTuple):
+    """An attitude law of the user, which is also a tuple."""
+
+    turn: float
+
+    def body_to_inertial(self, state: orb.OrbitState) -> np.ndarray:
+        return orb.LocalFrame().body_to_inertial(state)
+
+
+def test_a_file_that_cannot_be_written_or_read(tmp_path: Path) -> None:
+    path = tmp_path / "scenario.json"
+    by_time(periodic=False).save(path)
+    text = path.read_text(encoding="utf-8")
+    turning = orb.LocalFrame(euler=orb.Euler(phi=lambda t: 2.0 * t))
+    with pytest.raises(TypeError, match="cannot be saved"):
+        eclipses(mission=mission(attitude=turning)).save(path)
+    assert path.read_text(encoding="utf-8") == text
+
+    with pytest.raises(TypeError, match="cannot be saved"):
+        eclipses(mission=mission(attitude=NamedAttitude(1.0))).save(path)
+    with pytest.raises(ValueError, match="JSON"):
+        eclipses(mission=mission(sun=orb.Sun(temperature=math.inf))).save(path)
+    assert path.read_text(encoding="utf-8") == text
+
+    sun = {"type": "Sun"}
+    for changed, message in (
+        ({"format": "other"}, "not a pycanha scenario"),
+        ({"format_version": 2}, "version 2"),
+        ({"mission": {"type": "Rover"}}, "a Rover"),
+        ({"mission": {"type": "Mission", "planet": sun}}, "planet of a Mission is a Planet"),
+        ({"mission": sun | {"infinitely_far": "false"}}, "infinitely_far of a Sun is a bool"),
+        ({"periodic": "false"}, "periodic of a Scenario is a bool"),
+        ({"heaters": []}, "a Scenario has no heaters"),
+    ):
+        path.write_text(json.dumps(json.loads(text) | changed), encoding="utf-8")
+        with pytest.raises(ValueError, match=message):
+            sc.Scenario.load(path)
+    path.write_text(text.replace('"2": 1.5', '"1": 1.5'), encoding="utf-8")
+    with pytest.raises(ValueError, match="repeated in 1, 1"):
+        sc.Scenario.load(path)

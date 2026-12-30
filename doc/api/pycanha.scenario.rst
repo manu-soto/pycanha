@@ -4,7 +4,7 @@
 .. currentmodule:: pycanha.scenario
 
 A mission, the operating modes of the spacecraft and when each one is on, in
-one object. See :doc:`/user_guide/scenarios`.
+one object and one file. See :doc:`/user_guide/scenarios`.
 
 .. autoclass:: Scenario
    :members:

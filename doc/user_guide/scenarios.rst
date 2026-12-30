@@ -3,7 +3,8 @@ Scenarios and operating modes
 
 A :class:`~pycanha.scenario.Scenario` keeps together what a thermal case adds
 to a model: the mission, the operating modes of the spacecraft and when each
-one is on, and writes the dissipations into a thermal model.
+one is on. It writes the dissipations into a thermal model and is saved in one
+file.
 
 Modes and their changes
 -----------------------
@@ -78,3 +79,19 @@ for the ``QI`` of each node with a power:
 A steady state takes the mode that is on at ``model.tmm.time``. A transient
 spreads a change over the time step it falls in, so a fixed step has to be short
 beside the modes.
+
+The file
+--------
+
+.. code-block:: python
+
+   hot.save("hot.json")
+   hot = sc.Scenario.load("hot.json")
+
+The file is JSON text with every setting of the mission, the positions, the
+modes and the changes, so it can be compared, reviewed and edited by hand. The
+numbers are read back exactly. An attitude given as a Python function, or as a
+class of your own, cannot be saved.
+
+The thermal model and the geometry are not in it, nor the results, which have
+their own file (:doc:`/import_export/results_hdf5`).

@@ -1,20 +1,22 @@
-"""A mission, the operating modes and when each one is on, in one object."""
+"""A mission, the operating modes and when each one is on, in one object and one file."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from itertools import pairwise
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Self
 
 import numpy as np
 
 from ..orbit.eclipse import _EVENT_NAMES, EclipseModel
 from ..orbit.orbits import Keplerian
+from . import _file
 from .modes import EVENTS, ModeChange, ModeTables, OperatingMode, write_modes
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     import pycanha_core as pcc
     from numpy.typing import ArrayLike
@@ -144,6 +146,20 @@ class Scenario:
         """
         schedule, end = self._resolved()
         return write_modes(model, tuple(self.modes), schedule, end, periodic=self.periodic)
+
+    def save(self, filepath: str | Path) -> None:
+        """Write the scenario to a JSON file, which :meth:`load` reads back whole.
+
+        Every setting is in the file, those left at their defaults too, so it
+        means the same to a later version. An attitude given as a Python
+        function or as a class of the user cannot be saved.
+        """
+        _file.write(filepath, {f.name: getattr(self, f.name) for f in fields(self)})
+
+    @classmethod
+    def load(cls, filepath: str | Path) -> Self:
+        """Read a file written by :meth:`save`."""
+        return cls(**_file.read(filepath, cls))
 
     # ------------------------------------------------------------------ the modes in time
     def _resolved(self) -> tuple[tuple[tuple[float, str], ...], float]:
