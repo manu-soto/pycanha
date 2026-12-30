@@ -420,14 +420,22 @@ def test_repeated_views_and_chunks_do_not_change_the_result(attitude: str) -> No
         assert x is not None
         assert y is not None
         np.testing.assert_allclose(x.values, y.values, rtol=1e-13)
+    # The positions of a shared view are all seen from the place of the first, equal to theirs to
+    # round-off: a nanometre. At 105 degrees what is left of the albedo, 1/1000 of the peak, comes
+    # whole from the edge of the disc, where that nanometre changes the part of each sample that is
+    # covered: some 1e-11 of the value. The error is measured against each node's peak.
+    assert a.albedo is not None
+    peak = a.albedo.values.max(axis=0)
+    assert np.all(peak > 0.0)  # nor NaN, which the comparison below would accept
     for k, nu in enumerate(anomalies):
         single = orb.planet_loads(mission.timeline(anomalies=[float(nu)]), maps)
         assert single.infrared is not None
         assert single.albedo is not None
         assert a.infrared is not None
-        assert a.albedo is not None
         np.testing.assert_allclose(single.infrared.values[0], a.infrared.values[k], rtol=1e-12)
-        np.testing.assert_allclose(single.albedo.values[0], a.albedo.values[k], rtol=1e-12)
+        np.testing.assert_allclose(
+            single.albedo.values[0] / peak, a.albedo.values[k] / peak, rtol=0.0, atol=1e-12
+        )
     with pytest.raises(ValueError, match="chunk"):
         orb.planet_loads(tl, maps, chunk=0)
 
