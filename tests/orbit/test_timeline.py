@@ -192,6 +192,31 @@ def test_an_ephemeris_in_kilometres_is_refused() -> None:
         craft(metres / 1.0e3).timeline()
 
 
+def test_an_ephemeris_at_any_times() -> None:
+    """Between its rows it follows the orbit, and its shadow does not depend on the times."""
+    rows = orb.grid(0.0, 12000.0, step=60.0)
+    position, velocity = ORBIT.state(PLANET, ORBIT.anomaly_at(PLANET, rows))
+    tabled = orb.Mission(
+        planet=PLANET,
+        sun=orb.Sun(),
+        orbit=orb.Ephemeris(time=rows, position=position, velocity=velocity),
+        attitude=NADIR,
+    )
+    times = orb.grid(30.0, 11000.0, step=97.0)
+    read, exact = tabled.timeline(times=times), mission().timeline(times=times)
+    np.testing.assert_array_equal(read.time, times)
+    assert np.linalg.norm(read.position - exact.position, axis=1).max() < 1.0  # metres
+    np.testing.assert_allclose(read.sun_direction_body, exact.sun_direction_body, atol=1e-6)
+    assert len(exact.events) == 4
+    ends = tabled.timeline(times=[30.0, 30.0 + mission().period])  # both at the same place
+    for tl, events in ((read, exact.events), (ends, exact.events[:2])):
+        assert [e.kind for e in tl.events] == [e.kind for e in events]
+        np.testing.assert_allclose([e.time for e in tl.events], [e.time for e in events], atol=0.01)
+    assert len(tabled.timeline(times=600.0)) == 1
+    with pytest.raises(ValueError, match="outside"):
+        tabled.timeline(times=[0.0, 12001.0])
+
+
 def test_positions_on_the_ground_are_taken() -> None:
     """Rounding, or the planet's flattening, leaves them a little inside its sphere."""
     angle = np.linspace(0.0, 1.5, 40)

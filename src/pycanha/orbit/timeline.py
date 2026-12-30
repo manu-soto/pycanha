@@ -2,7 +2,7 @@
 
 A :class:`Mission` joins a planet, the Sun, an orbit, an attitude law and an
 eclipse model. :meth:`Mission.timeline` evaluates it at a set of positions --
-true anomalies or times on a Keplerian orbit, or the rows of an ephemeris --
+true anomalies or times on a Keplerian orbit, times or the rows on an ephemeris --
 and returns a :class:`Timeline` of arrays: one row per position, everything a
 thermal analysis needs from the orbit (where the Sun and the planet are in the
 body frame, how much sunlight arrives, when the eclipses start and end).
@@ -232,7 +232,8 @@ class Mission:
 
         On a Keplerian orbit give either ``anomalies`` (true anomalies [deg],
         increasing, may run past 360) or ``times`` (mission clock [s],
-        increasing). On an ephemeris give neither: its rows are the positions.
+        increasing). On an ephemeris give ``times`` within its own, to interpolate
+        between its rows, or nothing: its rows are then the positions.
 
         ``eclipse_offset`` [deg] adds, around every shadow event of the arc, two
         positions half that angle of anomaly before and after it (Keplerian
@@ -245,13 +246,13 @@ class Mission:
             msg = f"event_step must be in (0, 1] degrees, got {event_step}"
             raise ValueError(msg)
         if isinstance(self.orbit, Ephemeris):
-            if anomalies is not None or times is not None or eclipse_offset is not None:
+            if anomalies is not None or eclipse_offset is not None:
                 msg = (
-                    "an ephemeris takes its positions from its rows: "
-                    "no anomalies, times or eclipse_offset"
+                    "an ephemeris takes its positions from times or from its rows: "
+                    "no anomalies or eclipse_offset"
                 )
                 raise ValueError(msg)
-            return self._ephemeris_timeline(self.orbit, event_step)
+            return self._ephemeris_timeline(self.orbit, times, event_step)
         return self._kepler_timeline(self.orbit, anomalies, times, eclipse_offset, event_step)
 
     # ------------------------------------------------------------------ shared pieces
@@ -335,27 +336,39 @@ class Mission:
         return self._assemble(time, nu, position, velocity, events)
 
     # ------------------------------------------------------------------ ephemeris
-    def _ephemeris_timeline(self, eph: Ephemeris, event_step: float) -> Timeline:
+    def _ephemeris_timeline(
+        self, eph: Ephemeris, times: ArrayLike | None, event_step: float
+    ) -> Timeline:
+        time, position, velocity = eph.time, eph.position, eph.velocity
+        rows, at_rows = time, position
+        if times is not None:
+            time = _increasing(times, "times")
+            position, velocity = eph.interpolate(time)
+            # Events are searched from row to row, however far apart the times are.
+            within = (rows > time[0]) & (rows < time[-1])
+            rows = np.unique(np.concatenate([time[:1], rows[within], time[-1:]]))
+            at_rows, _ = eph.interpolate(rows)
+
         def crossings(t: NDArray[np.float64]) -> dict[str, NDArray[np.float64]]:
             pos, _ = eph.interpolate(t)
             return self._crossings(t, pos)
 
-        r = unit(eph.position)
+        r = unit(at_rows)
         arc = np.degrees(np.arccos(np.clip(np.sum(r[:-1] * r[1:], axis=-1), -1.0, 1.0)))
         # sub-samples per row interval, all built at once
         pieces = np.maximum(1, np.ceil(arc / event_step).astype(np.int64))
-        start = np.repeat(eph.time[:-1], pieces)
-        span = np.repeat(np.diff(eph.time), pieces)
+        start = np.repeat(rows[:-1], pieces)
+        span = np.repeat(np.diff(rows), pieces)
         first = np.repeat(np.cumsum(pieces) - pieces, pieces)
         frac = (np.arange(int(pieces.sum())) - first) / np.repeat(pieces, pieces)
-        samples = np.concatenate([start + frac * span, eph.time[-1:]])
+        samples = np.concatenate([start + frac * span, rows[-1:]])
         found = _find_crossings(crossings, samples)
         events = tuple(
             Event(time=x, anomaly=math.nan, kind=_EVENT_NAMES[name][0 if d < 0 else 1])
             for x, name, d in found
         )
-        nu = np.full(eph.time.shape, math.nan)
-        return self._assemble(eph.time, nu, eph.position, eph.velocity, events)
+        nu = np.full(time.shape, math.nan)
+        return self._assemble(time, nu, position, velocity, events)
 
     # ------------------------------------------------------------------ common
     def _assemble(
