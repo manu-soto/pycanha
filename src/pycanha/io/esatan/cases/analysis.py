@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from ..lang import ast
     from ..lang.signatures import Bound
+    from .specs import PropertySpec
 
 __all__ = [
     "ANALYSIS_DEFAULTS",
@@ -316,7 +317,8 @@ class Selections:
     """
 
     boundary_conditions: tuple[str, ...] = ()
-    """Selected, in the order they were selected."""
+    """Selected, in the order they were selected.  What each one is for the case:
+    :meth:`~.session.WorkbenchSession.condition` with the case's name."""
     capacitance_overrides: tuple[str, ...] = ()
     contact_zones_excluded: tuple[str, ...] = ()
     user_conductors_excluded: tuple[str, ...] = ()
@@ -398,6 +400,11 @@ class AnalysisCaseState:
     """The highest node number of the model's geometry, when it was read."""
     selected: dict[str, dict[str, bool]] = field(default_factory=dict)
     """By kind, the definitions the case said something about: name -> applies."""
+    written_conditions: dict[str, ConditionRecord] = field(default_factory=dict)
+    """The boundary conditions and overrides selected when the case's file was last written, as
+    they were defined then."""
+    written_properties: dict[str, PropertySpec] = field(default_factory=dict)
+    """The properties of a case file those conditions name, as they were defined then."""
     hf_multipliers: list[HfMultiplier] = field(default_factory=list)
     parameters: dict[str, ParameterValue] = field(default_factory=dict)
 
