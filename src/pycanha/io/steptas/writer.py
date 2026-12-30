@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import pycanha_core as pcc
 
+from ..materials import same_material
 from ..part21 import Enumeration, Record, Reference, format_entity, write_part21
 from . import mappings
 from .diagnostics import DiagnosticCollector
@@ -619,17 +620,31 @@ class _Writer:
     def _material(
         self, material: pcc.gmm.OpticalMaterial | pcc.gmm.BulkMaterial | None
     ) -> int | None:
-        """The instance for a material's name, made the first time it is met."""
+        """The instance for a material's name, made the first time it is met.
+
+        A name is what a material is in this format, so two opticals, or two
+        bulks, that share one and differ in a value are written under two.
+        """
         if material is None:
             return None
+        known: dict[str, Any] = (
+            self.materials.optical
+            if isinstance(material, pcc.gmm.OpticalMaterial)
+            else self.materials.bulk
+        )
         name = material.name
-        # The first object of each kind under a name wins; a model that holds
-        # two different opticals called the same thing has already lost the
-        # distinction, since a name is what a material is in this format.
-        if isinstance(material, pcc.gmm.OpticalMaterial):
-            self.materials.optical.setdefault(name, material)
-        else:
-            self.materials.bulk.setdefault(name, material)
+        copies = 1
+        while name in known and not same_material(known[name], material):
+            copies += 1
+            name = f"{material.name}_{copies}"
+        if name not in known:
+            known[name] = material
+            if copies > 1:
+                self.diagnostics.warning(
+                    "TAS_WRITE_RENAMED",
+                    f"two materials called '{material.name}' have different values; the other is "
+                    f"written as '{name}'",
+                )
         if name not in self.materials.instances:
             self.materials.instances[name] = self.instances.add(
                 "NRF_MATERIAL",
@@ -796,7 +811,7 @@ def _faces_with_own_optical(mesh: pcc.gmm.ThermalMesh) -> int:
     for pair in range(mesh.num_face_pairs):
         for side, common in commons.items():
             optical = mesh.get_face_optical(pair, side)
-            if optical is not None and (common is None or optical.name != common.name):
+            if optical is not None and (common is None or not same_material(optical, common)):
                 count += 1
     return count
 

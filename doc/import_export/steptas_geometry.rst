@@ -250,6 +250,7 @@ Report codes on writing
    A property of a material follows a temperature table. The material is
    written with the property's number, and the table is named.
 
-The remaining codes are ``TAS_WRITE_RENAMED`` when two items share a name,
+The remaining codes are ``TAS_WRITE_RENAMED`` when two items share a name, or
+two materials that share one have different values,
 ``TAS_WRITE_UNKNOWN_NODE`` for something in the model that is not a geometry,
 and ``TAS_WRITE_EMPTY_MODEL`` for a model with no geometry in it.
