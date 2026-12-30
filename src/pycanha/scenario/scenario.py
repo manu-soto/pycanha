@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Final, Self
 
 import numpy as np
 
+from .. import log
 from ..orbit.eclipse import _EVENT_NAMES, EclipseModel
 from ..orbit.orbits import Keplerian
 from . import _file
@@ -145,6 +146,12 @@ class Scenario:
         refused, or a node whose ``QI`` has a formula of the user.
         """
         schedule, end = self._resolved()
+        by_time = bool(self.changes) and all(change.time is not None for change in self.changes)
+        if self.periodic and by_time and self.start not in {mode for _, mode in schedule}:
+            log.warning(
+                f"the mode {self.start} is never on: a periodic scenario starts in the mode of "
+                f"its last change, so it needs a change back to {self.start}"
+            )
         return write_modes(model, tuple(self.modes), schedule, end, periodic=self.periodic)
 
     def save(self, filepath: str | Path) -> None:

@@ -40,8 +40,10 @@ A scenario is periodic unless ``periodic=False``: it repeats after the time
 line, which has to be of whole orbits, or after ``period``. What an eclipse
 changed is still so when the next orbit starts, so the orbit above, which starts
 in the shadow, starts in ``safe``. ``start`` is the mode where no change says
-it: an orbit without eclipses, or the beginning of a sequence. A model without
-an orbit needs no mission, only changes with times.
+it: an orbit without eclipses, or the beginning of a sequence. A periodic
+scenario with changes at times needs one back to its first mode, and a warning
+says when that mode is never on. A model without an orbit needs no mission, only
+changes with times.
 
 In the model
 ------------

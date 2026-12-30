@@ -297,6 +297,23 @@ def test_a_load_that_the_modes_replace_is_reported(monkeypatch: pytest.MonkeyPat
     assert scenario.write(model).replaced == ()
 
 
+def test_a_first_mode_that_is_never_on_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    warned: list[str] = []
+    monkeypatch.setattr(pc.log, "warning", warned.append)
+    by_time((100.0, "Safe"), (400.0, "science"), period=1000.0).write(a_model())
+    by_time((-100.0, "Safe"), periodic=False).write(a_model())
+    by_time(period=1000.0).write(a_model())
+    sc.Scenario(period=1000.0).write(a_model())
+    # Not of an eclipse: this start is for an orbit without them.
+    eclipses(modes=[SCIENCE, SAFE, sc.OperatingMode("no_eclipse")], start="no_eclipse").write(
+        a_model()
+    )
+    assert warned == []
+    by_time((100.0, "Safe"), period=1000.0).write(a_model())
+    assert len(warned) == 1
+    assert "science is never on" in warned[0]
+
+
 def test_a_power_goes_into_the_model_as_it_was_given() -> None:
     model = a_model()
     mode = sc.OperatingMode("on", {1: 1.0 / 3.0, 2: "p_radio + 1"})
