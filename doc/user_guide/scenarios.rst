@@ -270,9 +270,8 @@ The orientation of a cube is another one of those in about one of every million
 that are turned any way: pycanha-core may round its last digit when it is read.
 
 It refuses a model that could not be read back the same, and leaves a file that
-was there as it was. So it is with a formula that cannot run, or that has a
-parameter which was renamed later: add it again with the new name. It is so too
-with an item that is in two groups, or a cutter that is no longer a closed
-solid. The settings of the model's own solvers, the totals of the heaters and
-the results are never in the file; the results have their own
+was there as it was. So it is with a formula that cannot run, with an item that
+is in two groups, or with a cutter that is no longer a closed solid. The
+settings of the model's own solvers, the totals of the heaters and the results
+are never in the file; the results have their own
 (:doc:`/import_export/results_hdf5`).

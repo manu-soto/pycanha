@@ -241,10 +241,9 @@ def _formulas(tmm: pcc.tmm.ThermalMathematicalModel) -> list[list[str]]:
         if not (
             math.isclose(value, again, rel_tol=1e-9) or (math.isnan(value) and math.isnan(again))
         ):
-            # It goes on with a parameter that was renamed, and its text with the old name.
             msg = (
                 f"the formula of {target} gives {value:.6g}, and its text, {expression}, "
-                f"{again:.6g}: add it again if one of its parameters was renamed"
+                f"{again:.6g}: add it again"
             )
             raise ValueError(msg)
         rows.append(_with_maker([target, expression], formula.origin.name))

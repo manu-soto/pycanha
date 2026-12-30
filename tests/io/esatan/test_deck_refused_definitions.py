@@ -123,8 +123,9 @@ $NODES
 D5 = 'm', T = 1.0, C = 1.0;
 """,
     )
-    nodes = tm.tmm.nodes
-    assert nodes.get_qi(1, submodel=tm.tmm.submodel_id("s")) == 11.0
+    submodel = tm.tmm.submodel_id("s")
+    assert submodel is not None
+    assert tm.tmm.nodes.get_qi(1, submodel=submodel) == 11.0
     assert tm.parameters.get_parameter("S__q") == 1.0
     assert counts["DECK_CONSTANT_NAME_IN_USE"] == 1
     assert "DECK_REPEATED_CONSTANT" not in counts
