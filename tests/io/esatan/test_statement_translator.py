@@ -116,6 +116,32 @@ class TestBlockShape:
             "model.nodes.set_qi(2, 2.0)",
         ]
 
+    def test_a_mark_in_column_6_joins_the_line_before(self) -> None:
+        block = (
+            "      T1 = 5.0  # first part\n     &  + 3.0\n"
+            "      QI2 = 1\n     12.5\n"
+            "      QI3 = 1.0 + &\n     & 2.0\n"
+            "      QI5 = 1.0 + &\n     2.0\n"
+            "\n"
+            "      QI4 = 4.0\n"
+        )
+        assert translate_block("$INITIAL", block) == [
+            "model.nodes.set_T(1, 5.0  + 3.0)",
+            "model.nodes.set_qi(2, 12.5)",
+            "model.nodes.set_qi(3, 1.0 + 2.0)",
+            "model.nodes.set_qi(5, 1.0 + 2.0)",
+            "",
+            "model.nodes.set_qi(4, 4.0)",
+        ]
+
+    def test_a_mark_after_nothing_to_go_on_with_is_kept(self) -> None:
+        block = "     & + 3.0\nC a comment\n     & + 4.0\n"
+        assert translate_block("$INITIAL", block) == [
+            "# UNTRANSLATED: & + 3.0",
+            "# a comment",
+            "# UNTRANSLATED: & + 4.0",
+        ]
+
     def test_continuation_join(self) -> None:
         out = translate_block("$EXECUTION", "STEFAN = 1.0 &\n+ 2.0\n")
         assert out == ["STEFAN = 1.0 + 2.0"]
