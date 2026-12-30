@@ -184,7 +184,8 @@ class RadiativeCaseSpec:
     accuracy: AccuracySpec
     calculations: tuple[CalculationRequest, ...]
     mission: MissionSpec | None = None
-    """The mission, when DEFINE_MISSION (or a mission attribute) set one."""
+    """The mission, when DEFINE_MISSION (or a mission attribute) set one; only an orbital case has
+    one, whatever its DEFINE_MISSION gives."""
     source: str = ""
     line: int = 0
     unused_prop_env: str = ""
@@ -289,13 +290,16 @@ class RadiativeCaseState:
             attributes=MappingProxyType(attributes),
             accuracy=self._accuracy(),
             calculations=tuple(self.calculations),
-            mission=self.frozen_mission or self._mission(),
+            mission=(self.frozen_mission or self.given_mission())
+            if self._mission_type() == "ORBITAL"
+            else None,
             source=self.source,
             line=self.line,
             unused_prop_env=named if named != prop_env else "",
         )
 
-    def _mission(self) -> MissionSpec | None:
+    def given_mission(self) -> MissionSpec | None:
+        """The mission as given so far, whatever the type of the case; None before it is."""
         if not self.mission_defined:
             return None
         attributes: dict[str, AttributeValue] = {}
