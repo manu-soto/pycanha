@@ -71,9 +71,9 @@ class SteadyCase:
     ``readings`` holds the temperature [K] of each sensor by name; a sensor
     left out, or NaN, was not read. The rest is what makes the case differ from
     the model as it is: values for ``parameters`` of the model, ``temperatures``
-    [K] of nodes (the shroud, an interface) and the ``heat`` [W] dissipated in
-    nodes. A value a formula of the model writes has to be given through a
-    parameter of that formula.
+    [K] of boundary nodes (the shroud, an interface) and the ``heat`` [W]
+    dissipated in nodes, in place of their QI. A value a formula of the model
+    writes has to be given through a parameter of that formula.
     """
 
     name: str
@@ -104,9 +104,9 @@ class TransientCase:
     and ``time_step`` otherwise.
 
     The run starts from the temperatures the model holds, or from those in
-    ``temperatures``. They are data of the case: the fit does not follow how a
-    start temperature would change with the parameters. ``parameters``,
-    ``temperatures`` and ``heat`` are otherwise those of :class:`SteadyCase`.
+    ``temperatures``, which here may be of any node. They are data of the case:
+    the fit does not follow how a start temperature would change with the
+    parameters. The rest is as in :class:`SteadyCase`.
     """
 
     name: str
@@ -161,8 +161,11 @@ class TransientCase:
             gaps = gaps[gaps > 0.0]
             step = float(gaps[0])
             steps = step / self.time_step
-            if np.allclose(gaps, step, rtol=1e-9) and abs(steps - round(steps)) < 1e-6 * steps:
-                interval = step
+            # How far, in steps, the last output of whole steps would be from its reading.
+            drift = abs(steps - round(steps)) * len(gaps)
+            if np.allclose(gaps, step, rtol=1e-9) and drift < 0.01:
+                # Of whole steps: the run would round a longer interval up to one more.
+                interval = round(steps) * self.time_step
         return start, float(times[-1]), float(self.time_step), float(interval)
 
 

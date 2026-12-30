@@ -633,7 +633,7 @@ class SteadyStudy(_Study):
                 return False
             return True
 
-        accepted = core_derivatives.accepted(names, probe)
+        accepted = core_derivatives.accepted(self._model, names, probe)
         if derivatives == "core" and len(accepted) != len(names):
             refused = [n for n in names if n not in accepted]
             msg = f"pycanha-core gives no derivative for {refused}"
@@ -856,7 +856,7 @@ class TransientStudy(_Study):
             return True
 
         try:
-            accepted = core_derivatives.accepted(names, probe)
+            accepted = core_derivatives.accepted(self._model, names, probe)
             if derivatives == "core" and len(accepted) != len(names):
                 refused = [n for n in names if n not in accepted]
                 msg = f"pycanha-core gives no derivative for {refused}"

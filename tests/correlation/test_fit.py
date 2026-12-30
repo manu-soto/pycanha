@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from pycanha_core.parameters import Origin
+from pycanha_core.tmm import LookupTable1D
 
 import pycanha as pc
 import pycanha.tmm as pm
@@ -157,6 +160,23 @@ def test_the_outputs_follow_the_readings_when_they_are_even() -> None:
     assert interval([60.0, 120.0, 180.0], 10.0, start_time=30.0) == 10.0
     assert interval([0.0, 60.0, 120.0], 7.0) == 7.0
     assert interval([0.0, 60.0, 120.0], 10.0, output_interval=20.0) == 20.0
+    # A third of the time between readings, but for the digits left out.
+    assert interval([100.0, 200.0, 300.0], 33.3333, start_time=0.0) == 3 * 33.3333
+    assert interval([100.0, 200.0, 300.0], 33.0, start_time=0.0) == 33.0
+
+
+def test_a_time_step_with_few_digits() -> None:
+    """Its outputs are as close to the readings as those of the exact one."""
+    times = np.arange(100.0, 1001.0, 100.0)
+    model = rc()
+    model.parameters.set_parameter("c", 400.0)
+    calculated = [
+        correlation(model, [co.FitParameter("q", 1.0, 30.0)], [case], SENSORS[:1])
+        .compare()
+        .calculated
+        for case in (warm_up(times, Q, G, 400.0, step) for step in (100.0 / 3.0, 33.3333))
+    ]
+    np.testing.assert_allclose(calculated[1], calculated[0], atol=1e-3)
 
 
 def test_start_temperatures_of_a_transient() -> None:
@@ -184,6 +204,10 @@ def test_sensor_between_nodes_and_in_a_submodel() -> None:
     ]
     cases = [co.SteadyCase("only", {"between": 0.25 * t1 + 0.75 * t2, "twin": twin1})]
     result = correlation(model, chain_parameters(), cases, sensors).fit()
+    assert result.values == pytest.approx({"g12": 3.1, "g2b": 0.7}, rel=1e-6)
+    # The same node written in two ways.
+    twice = co.Sensor("between", {1: 0.5, "1": 0.5, 2: 3.0}, sigma=0.1)
+    result = correlation(model, chain_parameters(), cases, [twice, sensors[1]]).fit()
     assert result.values == pytest.approx({"g12": 3.1, "g2b": 0.7}, rel=1e-6)
 
 
@@ -251,11 +275,13 @@ def test_parameters_the_sensors_only_see_together() -> None:
         co.FitParameter("c", 10.0, 200.0),
         co.FitParameter("gb", 0.5, 8.0),
     ]
-    cases = [co.SteadyCase("only", {"A": TB + 10.0 * (1.0 / 3.0 + 1.0 / 1.5)})]
+    cases = [co.SteadyCase("only", {"A": TB + 10.0 * (1.0 / 3.0 + 1.0 / 1.0)})]
     result = correlation(model, parameters, cases, SENSORS[:1]).fit()
+    assert result.converged
+    assert result.before.errors().rms > 3.0
     # The two in series are right, each of them need not be.
     a, b = result.values["ga"], result.values["gb"]
-    assert 1.0 / a + 1.0 / b == pytest.approx(1.0, rel=1e-6)
+    assert 1.0 / a + 1.0 / b == pytest.approx(4.0 / 3.0, rel=1e-6)
     known = result.identifiability
     assert known.determined == ()
     assert known.unseen == ("c",)
@@ -266,10 +292,41 @@ def test_parameters_the_sensors_only_see_together() -> None:
     assert change["ga"] / a**2 == pytest.approx(-change["gb"] / b**2, rel=1e-2)
     assert "not told apart from gb" in str(result)
     # With one of them known, the other one is found.
-    model.parameters.set_parameter("gb", 1.5)
+    model.parameters.set_parameter("gb", 1.0)
     alone = correlation(model, parameters[:1], cases, SENSORS[:1]).fit()
     assert alone.values["ga"] == pytest.approx(3.0, rel=1e-6)
     assert alone.identifiability.determined == ("ga",)
+
+
+@pytest.mark.parametrize("start", [(0.6, 7.0), (7.0, 1.0), (5.0, 0.6), (0.7, 0.7)])
+def test_a_fit_ends_where_many_values_agree(start: tuple[float, float]) -> None:
+    """Along the values that agree equally well nothing tells the fit where to stop, be the
+    test exact or with readings that disagree among themselves."""
+    model = hidden_node()
+    for name, value in zip(("ga", "gb"), start, strict=True):
+        model.parameters.set_parameter(name, value)
+    parameters = [co.FitParameter("ga", 0.5, 8.0), co.FitParameter("gb", 0.5, 8.0)]
+    for resistance, error in itertools.product((0.4, 1.0, 1.5), (0.0, 3.0)):
+        cases = [
+            co.SteadyCase(name, {"A": TB + 10.0 * resistance + off})
+            for name, off in (("high", error), ("low", -error))
+        ]
+        result = correlation(model, parameters, cases, SENSORS[:1]).fit()
+        assert result.converged
+        assert result.evaluations < 20
+        a, b = result.values["ga"], result.values["gb"]
+        assert 1.0 / a + 1.0 / b == pytest.approx(resistance, rel=1e-5)
+
+
+def test_a_parameter_nothing_sees_does_not_count_against_the_misfit() -> None:
+    """Two readings, one sigma to each side of the model, and one parameter to fit them."""
+    parameters = [co.FitParameter("g", 0.2, 5.0), co.FitParameter("c", 10.0, 200.0)]
+    cases = [co.SteadyCase(f"{off} K", {"A": TB + Q / 1.6 + off}) for off in (-0.1, 0.1)]
+    for chosen in (parameters, parameters[:1]):
+        result = correlation(rc(), chosen, cases, SENSORS[:1]).fit()
+        assert result.misfit == pytest.approx(math.sqrt(2.0), rel=1e-3)
+    alone = correlation(rc(), parameters, cases[:1], SENSORS[:1]).fit()
+    assert math.isnan(alone.misfit)
 
 
 def test_what_a_test_would_tell_before_it_is_run() -> None:
@@ -297,6 +354,23 @@ def test_a_fit_stays_within_the_bounds(truth: float, bound: str) -> None:
     assert f"at its {bound} bound" in str(result)
 
 
+def test_a_bound_that_stops_nobody() -> None:
+    """A parameter that no reading sees stays at the bound where it was, one that they see is
+    held there."""
+    model = rc()
+    model.parameters.set_parameter("c", 200.0)
+    parameters = [co.FitParameter("g", G, 5.0), co.FitParameter("c", 10.0, 200.0)]
+    cases = [co.SteadyCase("only", {"A": TB + Q / (0.5 * G)})]
+    g, c = correlation(model, parameters, cases, SENSORS[:1]).fit().parameters
+    assert (g.at_bound, c.at_bound) == ("lower", "")
+    # Few readings of a poor sensor, but it is the bound that stops the parameter.
+    poor = [co.Sensor("A", 1, 20.0)]
+    model.parameters.set_parameter("g", 2.0)
+    result = correlation(model, parameters[:1], cases, poor).fit()
+    assert result.identifiability.determined == ()
+    assert result.parameters[0].at_bound == "lower"
+
+
 def test_differences_do_not_leave_the_bounds() -> None:
     """The start is a bound: a conductance of zero has no other side."""
     model = chain()
@@ -305,8 +379,12 @@ def test_differences_do_not_leave_the_bounds() -> None:
     seen: list[Any] = []
     model.callbacks.solver_loop = lambda _: seen.append(model.parameters.get_parameter("g12"))
     parameters = [co.FitParameter("g12", 1.0, 3.0)]
-    result = correlation(model, parameters, chain_cases(2.0, 1.0)).fit()
-    assert result.values == pytest.approx({"g12": 2.0}, rel=1e-4)
+    test = correlation(model, parameters, chain_cases(2.0, 1.0))
+    # Node 1 is q / g12 above node 2, with 10 W and 3 W.
+    slope = np.array([10.0, 3.0]) / 0.1
+    exact = 1.0 / math.sqrt(np.sum(slope**2) + 3.0)
+    assert test.identifiability().sigma[0] == pytest.approx(exact, rel=1e-2)
+    assert test.fit().values == pytest.approx({"g12": 2.0}, rel=1e-4)
     assert min(seen) >= 1.0
 
 
@@ -326,20 +404,21 @@ def test_a_step_the_model_does_not_solve_is_shortened(monkeypatch: pytest.Monkey
     solve = _runs.Runs.solve
 
     def picky(self: Any, values: Any, *, derive: bool) -> Any:
-        if values["g12"] > 3.2:
+        if values["g12"] < 3.0:
             refused.append(values["g12"])
             return None
         return solve(self, values, derive=derive)
 
     monkeypatch.setattr(_runs.Runs, "solve", picky)
     model = chain()
-    model.parameters.set_parameter("g12", 0.5)
+    # The first step from here goes to 2.7.
+    model.parameters.set_parameter("g12", 5.0)
     result = correlation(model, chain_parameters(log=True), chain_cases(3.1, 0.7)).fit()
     assert result.values == pytest.approx({"g12": 3.1, "g2b": 0.7}, rel=1e-5)
-    model.parameters.set_parameter("g12", 4.0)
-    with pytest.raises(RuntimeError, match=r"did not solve with \{'g12': 4\.0"):
-        correlation(model, chain_parameters(), chain_cases(3.1, 0.7)).fit()
     assert refused
+    model.parameters.set_parameter("g12", 2.0)
+    with pytest.raises(RuntimeError, match=r"did not solve with \{'g12': 2\.0"):
+        correlation(model, chain_parameters(), chain_cases(3.1, 0.7)).fit()
 
 
 def test_stopped_before_it_converged() -> None:
@@ -349,7 +428,87 @@ def test_stopped_before_it_converged() -> None:
     assert "STOPPED" in str(result)
 
 
+def test_time_steps_that_do_not_converge_are_told() -> None:
+    settings = pc.solvers.Settings(ONE_THREAD)
+    settings.max_iterations = 1
+    parameters = [co.FitParameter("q", 1.0, 30.0)]
+    case = warm_up(np.arange(5.0, 101.0, 5.0), 14.0, G, C)
+    test = correlation(rc(), parameters, [case], SENSORS[:1], settings=settings)
+    assert "warm-up: some time steps did not converge" in str(test.fit())
+    settled = correlation(rc(), parameters, [case], SENSORS[:1]).fit()
+    assert settled.warnings == ()
+
+
 # -- derivatives ------------------------------------------------------------------
+
+
+def test_both_ways_to_the_derivatives_agree() -> None:
+    """Loads, both kinds of coupling and a capacity, in steady states and transients with
+    readings missing and between outputs, through a sensor with a bias."""
+    model = radiating_chain()
+    tmm = model.tmm
+    model.parameters.add_parameter("c", 30.0)
+    tmm.formulas.add_formula("C1", "c")
+    tmm.nodes.set_C(2, 20.0)
+    tmm.formulas.apply_formulas()
+    parameters = [
+        co.FitParameter("qa", 5.0, 30.0),
+        co.FitParameter("g12", 0.5, 8.0, log=True),
+        co.FitParameter("g2b", 0.5, 8.0),
+        co.FitParameter("gr19", 0.0, 0.1),
+        co.FitParameter("c", 5.0, 100.0),
+    ]
+    sensors = [SENSORS[0], co.Sensor("M", {1: 0.3, 2: 0.7}, 0.2, bias=0.3)]
+    times = np.array([0.0, 3.3, 7.1, 20.05, 61.0])
+    readings = np.array([300.0, math.nan, 300.0, 300.0, 300.0])
+    cases: list[co.SteadyCase | co.TransientCase] = [
+        co.SteadyCase("steady", {"A": 300.0, "M": 300.0}, parameters={"qb": 9.0}),
+        co.TransientCase("x", times, {"M": readings}, 0.5, temperatures={1: 270.0, 9: 240.0}),
+    ]
+    settings = pc.solvers.Settings(ONE_THREAD)
+    settings.tolerance = 1e-9
+    core, differences = (
+        correlation(
+            model, parameters, cases, sensors, settings=settings, derivatives=way, fd_step=1e-4
+        ).identifiability()
+        for way in ("core", "finite-difference")
+    )
+    np.testing.assert_allclose(core.sigma, differences.sigma, rtol=1e-6)
+    np.testing.assert_allclose(core.correlation, differences.correlation, atol=1e-6)
+    assert not np.any(core.range_left > 0.999)
+
+
+def test_a_table_published_as_a_parameter() -> None:
+    """The core takes the value of the table as a constant: the half that it would derive of a
+    parameter that is read both by a formula and by a table is not its derivative."""
+    model = chain()
+    points = np.array([0.0, 10.0])
+    model.parameters.add_parameter("p", 2.0)
+    model.parameters.add_table("of_p", LookupTable1D(points, 0.1 + 0.4 * points), "p")
+    for coupling, formula in (("GL(1,2)", "0.5 * p"), ("GL(2,9)", "of_p")):
+        model.tmm.formulas.remove_formula(coupling)
+        model.tmm.formulas.add_formula(coupling, formula)
+    model.tmm.formulas.apply_formulas()
+    parameters = [co.FitParameter("P", 0.2, 9.0)]
+    cases = chain_cases(0.5 * 4.0, 0.1 + 0.4 * 4.0)
+    result = correlation(model, parameters, cases).fit()
+    assert result.values == pytest.approx({"P": 4.0}, rel=1e-6)
+    assert result.parameters[0].derivatives == "finite-difference"
+    # T2 = TB + (qa + qb) / g2b and T1 = T2 + qa / g12, over 0.1 K.
+    slopes = [
+        [14.0 * 0.4 / 1.7**2 + 10.0 * 0.5 / 4.0, 14.0 * 0.4 / 1.7**2],
+        [11.0 * 0.4 / 1.7**2 + 3.0 * 0.5 / 4.0, 11.0 * 0.4 / 1.7**2],
+    ]
+    exact = 1.0 / math.sqrt(np.sum(np.square(slopes)) / 0.01)
+    assert result.parameters[0].sigma == pytest.approx(exact, rel=1e-3)
+    with pytest.raises(RuntimeError, match="no derivative for"):
+        correlation(model, parameters, cases, derivatives="core").fit()
+
+
+def test_names_of_parameters_in_capitals() -> None:
+    parameters = [co.FitParameter("G12", 0.2, 10.0), co.FitParameter("g2b", 0.2, 10.0)]
+    result = correlation(chain(), parameters, chain_cases(3.1, 0.7), derivatives="core").fit()
+    assert result.values == pytest.approx({"G12": 3.1, "g2b": 0.7}, rel=1e-6)
 
 
 def test_what_the_core_does_not_derive_goes_by_differences() -> None:
@@ -419,6 +578,31 @@ def test_the_model_is_left_as_it_was() -> None:
     np.testing.assert_allclose(test.compare().error, result.after.error, atol=1e-6)
 
 
+def test_whoever_gave_a_value_is_still_who_gave_it() -> None:
+    model = rc()
+    model.tmm.formulas.remove_formula("QI1")
+    orbit, load = Origin.ORBITAL_LOADS, pm.NodeAttribute.QI
+    model.tmm.nodes.set_values(load, np.array([1]), np.array([Q]), source=orbit)
+    case = co.SteadyCase("only", {"A": TB + 12.0}, heat={1: 24.0})
+    result = correlation(model, [co.FitParameter("g", 0.2, 5.0)], [case], SENSORS[:1]).fit()
+    assert result.values == pytest.approx({"g": 2.0}, rel=1e-6)
+    assert model.tmm.nodes.get_qi(1) == Q
+    assert model.tmm.nodes.source(1, load) == orbit
+
+
+def test_results_of_the_user_are_not_touched() -> None:
+    """Not even those with a name that the runs of a fit would take."""
+    model = rc()
+    models = model.tmm.thermal_data.models
+    used = next(_runs._COUNTER)
+    taken = {f"correlation_{used + i}" for i in range(1, 4)}
+    for name in taken:
+        models.add_model(name, pm.DataModel([1]))
+    case = warm_up(np.arange(5.0, 101.0, 5.0), 14.0, G, C)
+    correlation(model, [co.FitParameter("q", 1.0, 30.0)], [case], SENSORS[:1]).fit()
+    assert set(models.model_names) == taken
+
+
 def test_the_model_is_left_as_it_was_by_a_fit_that_fails() -> None:
     model = rc()
     model.tmm.formulas.remove_formula("QI1")
@@ -429,6 +613,19 @@ def test_the_model_is_left_as_it_was_by_a_fit_that_fails() -> None:
     with pytest.raises(RuntimeError, match="no derivative"):
         correlation(model, parameters, cases, SENSORS[:1], derivatives="core").fit()
     assert _held(model) == held
+
+
+def test_a_model_that_only_solves_with_the_values_given() -> None:
+    """That includes asking the core for the derivatives it has, here not that of g12."""
+    known = []
+    for held in (0.0, 1.0):
+        model = chain()
+        model.tmm.formulas.remove_formula("GL(1,2)")
+        model.tmm.formulas.add_formula("GL(1,2)", "max(g12, 0.1)")
+        model.parameters.set_parameter("g2b", held)
+        test = correlation(model, chain_parameters(), chain_cases(3.1, 0.7))
+        known.append(test.identifiability({"g2b": 1.0}))
+    np.testing.assert_allclose(known[0].sigma, known[1].sigma, rtol=1e-6)
 
 
 # -- comparison and report --------------------------------------------------------
@@ -481,13 +678,33 @@ def test_what_a_correlation_refuses() -> None:
 
     refuses("parameter 'zz' is not in the model", given=case(parameters={"zz": 1.0}))
     refuses("'g12' is one of those to fit", given=case(parameters={"g12": 1.0}))
+    refuses("'G12' is one of those to fit", given=case(parameters={"G12": 1.0}))
+    refuses("more than once", [co.FitParameter("g12", 0.2, 9.0), co.FitParameter("G12", 0.2, 9.0)])
     refuses("a formula of the model writes QI1", given=case(heat={1: 5.0}))
+    refuses("node 9 is a boundary node; heat does nothing", given=case(heat={9: 5.0}))
+    refuses("node 2 is not a boundary node", given=case(temperatures={2: 260.0}))
     refuses("node 77 is not in the model", given=case(temperatures={77: 300.0}))
     twin = add_submodel_twin(chain())
     with pytest.raises(ValueError, match="writes QI:unit:2"):
         correlation(twin, chain_parameters(), case(heat={"unit:2": 1.0}))
     with pytest.raises(ValueError, match="not fitted"):
         correlation(chain(), chain_parameters(), cases).compare({"qa": 1.0})
+
+
+def test_heat_that_a_heater_writes() -> None:
+    model = rc()
+    model.tmm.formulas.remove_formula("QI1")
+    heater = pm.ThermostatHeater()
+    heater.nodes.sensors, heater.nodes.loads = [1], [1]
+    heater.on_temperature, heater.off_temperature, heater.power = 280.0, 290.0, 20.0
+    model.tmm.heaters.define("H", heater)
+    case = co.SteadyCase("only", {"A": 270.0}, heat={1: 5.0})
+    parameters = [co.FitParameter("g", 0.2, 5.0)]
+    with pytest.raises(ValueError, match="heater 'H' writes the heat of node 1"):
+        correlation(model, parameters, [case], SENSORS[:1])
+    model.tmm.heaters.active = False
+    result = correlation(model, parameters, [case], SENSORS[:1]).fit()
+    assert result.values == pytest.approx({"g": 0.25}, rel=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -526,7 +743,10 @@ def test_settings_of_the_user() -> None:
     settings.time_step_mode = pc.solvers.TimeStepMode.ADAPTIVE
     parameters = [co.FitParameter("q", 1.0, 30.0)]
     case = warm_up(np.arange(5.0, 101.0, 5.0), 14.0, G, C)
-    test = co.Correlation(rc(), parameters, SENSORS[:1], [case], settings=settings)
+    test = correlation(rc(), parameters, [case], SENSORS[:1], settings=settings)
+    # In steps of the case, whatever the settings say.
+    fixed = correlation(rc(), parameters, [case], SENSORS[:1]).compare()
+    np.testing.assert_allclose(test.compare().calculated, fixed.calculated, atol=1e-9)
     assert test.fit().values == pytest.approx({"q": 14.0}, rel=1e-4)
 
 

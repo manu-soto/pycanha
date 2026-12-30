@@ -123,7 +123,7 @@ class CorrelationResult:
     ``misfit`` is what is left of the error over what the uncertainty of the
     sensors explains: near 1 for a model that agrees with the test, well above
     it when the model, the test or the choice of parameters misses something.
-    It is NaN without more readings than parameters.
+    It is NaN without more readings than it takes to find the parameters.
     """
 
     parameters: tuple[FittedParameter, ...]

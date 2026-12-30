@@ -61,6 +61,15 @@ def test_a_weak_parameter_hidden_by_a_strong_one() -> None:
     assert group.parameters == ("a", "b")
 
 
+def test_a_weak_parameter_hidden_by_two() -> None:
+    """With one of the strong ones known, the reading that is left free does not say enough of
+    a; with both known, the two readings do."""
+    answer = known([[5.0, 50.0, 0.0], [5.0, 0.0, 50.0]])
+    assert answer.determined == ("b", "c")
+    (group,) = answer.entangled
+    assert group.parameters == ("a", "b", "c")
+
+
 def test_a_second_reading_tells_a_pair_apart() -> None:
     assert known([[100.0, 100.0]]).determined == ()
     assert known([[100.0, 100.0], [100.0, 80.0]]).determined == ("a", "b")
@@ -75,6 +84,40 @@ def test_the_example_stays_within_the_uncertainty() -> None:
     assert group.parameters == ("a", "b", "d")
     change = np.array([group.trade_off.get(name, 0.0) for name in "abcd"])
     assert np.linalg.norm(s @ change) < 1.0
+
+
+def test_what_has_to_follow_is_in_the_example() -> None:
+    """a and b only keep the readings still if c, which the test determines, moves with them."""
+    s = np.array([[100.0, 100.0, 30.0], [0.0, 3.0, 40.0]])
+    answer = known(s)
+    (group,) = answer.entangled
+    assert group.parameters == ("a", "b")
+    assert answer.determined == ("c",)
+    assert set(group.trade_off) == {"a", "b", "c"}
+    change = np.array([group.trade_off[name] for name in "abc"])
+    assert np.linalg.norm(s @ change) <= 1.0
+
+
+@pytest.mark.parametrize("log", [False, True])
+def test_no_example_moves_the_readings(log: bool) -> None:
+    """Whatever the derivatives: to first order, by less than the uncertainty. And it is no
+    small change: most of what is left open of one of the group."""
+    rng = np.random.default_rng(11)
+    groups = 0
+    for _ in range(300):
+        count = int(rng.integers(2, 7))
+        s = rng.normal(size=(int(rng.integers(1, 6)), count)) * 10.0 ** rng.uniform(-1, 3, count)
+        parameters = [co.FitParameter(n, 0.1, 10.0, log=log) for n in "abcdef"[:count]]
+        positions = rng.uniform(-0.9, 0.9, count)
+        answer = identify(parameters, positions, s, 0.25)
+        slopes = [p.slope(u) for p, u in zip(parameters, positions, strict=True)]
+        for group in answer.entangled:
+            groups += 1
+            assert set(group.parameters) <= set(group.trade_off)
+            change = np.array([group.trade_off.get(p.name, 0.0) for p in parameters])
+            assert np.linalg.norm(s @ (change / slopes)) <= 1.0
+            assert np.max(np.abs(change) / answer.sigma) > 0.89
+    assert groups > 100
 
 
 def test_threshold() -> None:
@@ -99,4 +142,4 @@ def test_printed() -> None:
     text = str(known([[100.0, 100.0, 0.0]]))
     assert "not told apart from b" in text
     assert "not seen by the sensors" in text
-    assert "The sensors do not notice a +" in text
+    assert "The sensors do not notice this change, made at once: a +0.408, b -0.408." in text

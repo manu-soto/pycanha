@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -58,16 +58,10 @@ def correlation(
     parameters: Sequence[co.FitParameter],
     cases: Sequence[co.SteadyCase | co.TransientCase],
     sensors: Sequence[co.Sensor] = SENSORS,
-    **kwargs: object,
+    **kwargs: Any,
 ) -> co.Correlation:
-    return co.Correlation(
-        model,
-        parameters,
-        sensors,
-        cases,
-        settings=ONE_THREAD,
-        **kwargs,  # type: ignore[arg-type]
-    )
+    kwargs.setdefault("settings", ONE_THREAD)
+    return co.Correlation(model, parameters, sensors, cases, **kwargs)
 
 
 def hidden_node() -> pc.ThermalModel:

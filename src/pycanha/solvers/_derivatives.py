@@ -40,8 +40,18 @@ def select(model: ThermalModel, names: Iterable[str]) -> None:
         registry.add_parameter(name)
 
 
-def accepted(names: Sequence[str], probe: Callable[[Sequence[str]], bool]) -> list[str]:
-    """The parameters the core derives, from ``probe`` (True when it accepts a set)."""
+def accepted(
+    model: ThermalModel, names: Sequence[str], probe: Callable[[Sequence[str]], bool]
+) -> list[str]:
+    """The parameters the core derives whole, from ``probe`` (True when it accepts a set).
+
+    Not one that a table is looked up at to publish its value as another
+    parameter: the core takes that value as a constant, and says nothing when a
+    formula reads the parameter too.
+    """
+    store = model.parameters
+    arguments = {store.table(table).evaluated_at.casefold() for table in store.table_names()}
+    names = [name for name in names if name.casefold() not in arguments]
     if not names:
         return []
     if probe(names):

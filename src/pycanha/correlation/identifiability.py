@@ -30,6 +30,8 @@ __all__ = ["Entangled", "Identifiability"]
 _RANGE = 3.0
 #: A variance below it is the rounding of the covariance.
 _NEGLIGIBLE = 1e-14
+#: How much of the largest change that goes unnoticed an example of one has to be.
+_MOST = 0.9
 
 
 @dataclass(frozen=True)
@@ -37,9 +39,10 @@ class Entangled:
     """Parameters the readings only see together.
 
     Each of them moves the sensors, but what one does another undoes.
-    ``trade_off`` is an example, the change of each one: made at once, they
-    move the readings by less than their uncertainty. To tell the parameters
-    apart, fix one of them, narrow its bounds or add a sensor between them.
+    ``trade_off`` is an example: changes of these parameters, and of any other
+    that has to follow them, that made at once move the readings by less than
+    their uncertainty, to first order. To tell the parameters apart, fix one of
+    them, narrow its bounds or add a sensor between them.
     """
 
     parameters: tuple[str, ...]
@@ -56,9 +59,9 @@ class Identifiability:
     parameter the test determines, 1 for one it says nothing of. A parameter
     counts as determined up to ``threshold``.
 
-    The others are either ``unseen``, when the sensors would leave the
-    parameter open even if every other one were known, or members of one of the
-    groups of ``entangled``.
+    Of the others, those in ``unseen`` would stay open even if every other one
+    were known. The rest are in one of the groups of ``entangled``, together
+    with the parameters that hide them.
     """
 
     parameters: tuple[str, ...]
@@ -97,8 +100,8 @@ class Identifiability:
     def notes(self) -> list[str]:
         """An example of what goes unnoticed, for each group of ``entangled``."""
         return [
-            "The sensors do not notice "
-            + " with ".join(f"{name} {change:+.3g}" for name, change in group.trade_off.items())
+            "The sensors do not notice this change, made at once: "
+            + ", ".join(f"{name} {change:+.3g}" for name, change in group.trade_off.items())
             + "."
             for group in self.entangled
         ]
@@ -122,11 +125,9 @@ def identify(
 ) -> Identifiability:
     """The answer from ``weighed``, the derivatives of the readings over their uncertainty
     with respect to the position of each parameter in its range."""
-    # The singular values, not S^T S: that would square the loss of digits.
-    _, singular, directions = np.linalg.svd(
-        np.vstack([weighed, np.zeros((len(parameters), len(parameters)))]), full_matrices=False
-    )
-    covariance = (directions.T / (singular**2 + _RANGE)) @ directions
+    # As many rows as parameters say the same as one per reading.
+    weighed = np.linalg.qr(weighed, mode="r")
+    covariance = _covariance(weighed)
     deviation = np.sqrt(np.diag(covariance))
     left = deviation * np.sqrt(_RANGE)
     # What would be left of the range of each one if all the others were known.
@@ -143,11 +144,11 @@ def identify(
     entangled = []
     for group in sorted(groups, key=min):
         members = sorted(group)
-        lead = members[int(np.argmax(left[members]))]
-        change = slopes * covariance[:, lead] / deviation[lead]
+        change = slopes * _unnoticed(members, weighed, covariance)
         entangled.append(
             Entangled(
-                tuple(names[i] for i in members), {names[i]: float(change[i]) for i in members}
+                tuple(names[i] for i in members),
+                {names[i]: float(change[i]) for i in np.flatnonzero(change)},
             )
         )
     return Identifiability(
@@ -160,6 +161,36 @@ def identify(
         unseen=tuple(names[i] for i in np.flatnonzero(alone > threshold)),
         entangled=tuple(entangled),
     )
+
+
+def _covariance(weighed: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``(S^T S + 3 I)^-1``."""
+    # From the singular values of S: S^T S would lose half of the digits.
+    count = weighed.shape[1]
+    square = np.vstack([weighed, np.zeros((count, count))])
+    _, singular, directions = np.linalg.svd(square, full_matrices=False)
+    return np.asarray((directions.T / (singular**2 + _RANGE)) @ directions, dtype=float)
+
+
+def _unnoticed(
+    members: list[int], weighed: NDArray[np.float64], covariance: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """A change of the positions of ``members`` that moves the readings by less than their
+    uncertainty, with as few of the other parameters as it takes for it to be a large one."""
+    lead = members[int(np.argmax(np.diag(covariance)[members]))]
+    effect = np.linalg.norm(weighed, axis=0) * np.abs(covariance[lead])
+    others = [int(i) for i in np.argsort(-effect) if i not in members]
+    free = list(members)
+    while True:
+        # That of the members and the others taken so far, with the rest as they are.
+        among = _covariance(weighed[:, free])[free.index(lead)]
+        largest = np.sqrt(among[free.index(lead)])
+        if not others or largest >= _MOST * np.sqrt(covariance[lead, lead]):
+            break
+        free.append(others.pop(0))
+    change = np.zeros(len(covariance))
+    change[free] = among / largest
+    return change
 
 
 def _needed(i: int, covariance: NDArray[np.float64], threshold: float) -> list[int]:

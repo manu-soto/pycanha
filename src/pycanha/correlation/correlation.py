@@ -9,10 +9,12 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from pycanha import log
+from pycanha.tmm import HeaterLoad
 from pycanha.tmm import keys as node_keys
 
 from ._runs import Derivatives, Rows, Runs, node_key
 from .identifiability import Identifiability, identify
+from .measurements import SteadyCase
 from .results import Comparison, CorrelationResult, FittedParameter
 
 if TYPE_CHECKING:
@@ -23,7 +25,7 @@ if TYPE_CHECKING:
     from pycanha.solvers import Settings
 
     from ..thermalmodel import ThermalModel
-    from .measurements import Sensor, SteadyCase, TransientCase
+    from .measurements import Sensor, TransientCase
     from .parameters import FitParameter
 
 __all__ = ["Correlation"]
@@ -32,11 +34,12 @@ __all__ = ["Correlation"]
 _AT_BOUND = 1e-3
 #: The share of the range left to a parameter that the test determines, at most.
 _THRESHOLD = 0.25
-#: The pull of the fit to its start, as the inverse of an uncertainty in half-widths of the
-#: range: a hundred of them, which no parameter that the readings see can feel. It gives the
-#: least squares a single answer where they see nothing, and least_squares() needs one: with
-#: a derivative of zero it does not take the full step, and wanders.
-_PULL = 0.01
+#: Damping of each step of the fit, as the inverse of an uncertainty in half-widths of the
+#: range: a hundred of them, which no parameter that the readings see can feel. It leaves a
+#: parameter still where they see nothing of it; without it least_squares() takes a step as
+#: long as it may there, and wanders. It is not a pull to the start, which would drag the fit
+#: along the values that agree equally well.
+_DAMPING = 0.01
 
 
 class Correlation:
@@ -76,7 +79,8 @@ class Correlation:
             msg = "fd_step must be above 0 and at most 1"
             raise ValueError(msg)
         for kind, given in (("parameter", parameters), ("sensor", sensors), ("case", cases)):
-            names = [one.name for one in given]
+            # The parameters of a model are the same in capitals.
+            names = [one.name.casefold() if kind == "parameter" else one.name for one in given]
             if not names:
                 msg = f"a correlation needs at least one {kind}"
                 raise ValueError(msg)
@@ -102,17 +106,33 @@ class Correlation:
     def _check(self, case: SteadyCase | TransientCase) -> None:
         """Refuse a case that changes what the model does not have, or what is not its to change."""
         store, formulas = self._model.parameters, self._model.tmm.formulas
-        fitted = {p.name for p in self._parameters}
+        fitted = {p.name.casefold() for p in self._parameters}
         for name in case.parameters:
             if not store.contains(name):
                 msg = f"case {case.name!r}: parameter {name!r} is not in the model"
                 raise ValueError(msg)
-            if name in fitted:
+            if name.casefold() in fitted:
                 msg = f"case {case.name!r}: parameter {name!r} is one of those to fit"
                 raise ValueError(msg)
+        steady, heated = isinstance(case, SteadyCase), self._heated()
+        diffusive = set(node_keys.diffusive(self._model))
         for entity, given in (("T", case.temperatures), ("QI", case.heat)):
             for node in given:
                 key = node_key(self._model, node, f"case {case.name!r}", boundary=True)
+                if entity == "T" and steady and key in diffusive:
+                    msg = (
+                        f"case {case.name!r}: node {node} is not a boundary node; a steady state "
+                        "finds its temperature"
+                    )
+                    raise ValueError(msg)
+                if entity == "QI" and key not in diffusive:
+                    msg = f"case {case.name!r}: node {node} is a boundary node; heat does nothing"
+                    raise ValueError(msg)
+                if entity == "QI" and key in heated:
+                    msg = (
+                        f"case {case.name!r}: heater {heated[key]!r} writes the heat of node {node}"
+                    )
+                    raise ValueError(msg)
                 label = node_keys.label(self._model, key)
                 target = f"{entity}:{label}" if ":" in label else f"{entity}{label}"
                 if formulas.contains(target):
@@ -121,6 +141,16 @@ class Correlation:
                         "give the parameters the formula reads instead"
                     )
                     raise ValueError(msg)
+
+    def _heated(self) -> dict[int, str]:
+        """The nodes whose QI a heater of the model writes, and the heater."""
+        heaters = self._model.tmm.heaters
+        found = {}
+        for name in heaters.names if heaters.active else ():
+            heater = heaters.thermostat(name) or heaters.pid(name)
+            if heater is not None and heater.nodes.load == HeaterLoad.QI:
+                found.update({int(node): name for node in heater.nodes.loads})
+        return found
 
     # -- the parameters ----------------------------------------------------------
 
@@ -154,7 +184,7 @@ class Correlation:
     def compare(self, values: Mapping[str, float] | None = None) -> Comparison:
         """The error of the model as it is, or with some of the parameters at ``values``."""
         start = self._start(values)
-        with self._runs(derivatives="finite-difference") as runs:
+        with self._runs(start, "finite-difference") as runs:
             return self._comparison(_Problem(self, runs).at(start))
 
     def identifiability(
@@ -166,7 +196,7 @@ class Correlation:
         when: with made-up readings it says what a test would determine.
         """
         start = self._start(values)
-        with self._runs() as runs:
+        with self._runs(start) as runs:
             problem = _Problem(self, runs)
             return identify(self._parameters, start, problem.jacobian(start), threshold)
 
@@ -179,26 +209,26 @@ class Correlation:
     ) -> CorrelationResult:
         """Adjust the parameters to the least squares of the error over its uncertainty.
 
-        It starts from the values the model holds and stops when neither the
-        sum of squares nor the parameters change by more than ``tolerance``,
-        relative, or after ``max_evaluations`` solves of every case, those of
-        the finite differences aside. ``threshold`` is that of
-        :class:`Identifiability`.
+        It starts from the values the model holds and stops when the sum of
+        squares or the parameters change by less than ``tolerance``, relative,
+        or after ``max_evaluations`` solves of every case, those of the finite
+        differences aside. ``threshold`` is that of :class:`Identifiability`.
 
         Where the readings do not tell parameters apart, many values agree with
-        them, and the fit takes those nearest to the start.
+        them equally well, and the fit gives one of them. A parameter that no
+        reading sees stays where it was.
         """
         from scipy.optimize import least_squares  # noqa: PLC0415 - slow to import
 
         start = self._start(None)
-        with self._runs() as runs:
+        with self._runs(start) as runs:
             problem = _Problem(self, runs)
             before = self._comparison(problem.at(start))
-            pull = _PULL * np.eye(len(start))
+            still, damping = np.zeros(len(start)), _DAMPING * np.eye(len(start))
             found = least_squares(
-                lambda u: np.concatenate([problem.residuals(u), pull @ (u - start)]),
+                lambda u: np.concatenate([problem.residuals(u), still]),
                 start,
-                jac=cast("Any", lambda u: np.vstack([problem.jacobian(u), pull])),
+                jac=cast("Any", lambda u: np.vstack([problem.jacobian(u), damping])),
                 bounds=(-1.0, 1.0),
                 method="trf",
                 ftol=tolerance,
@@ -219,18 +249,19 @@ class Correlation:
                 sigma=float(sigma),
                 lower=p.lower,
                 upper=p.upper,
-                at_bound="" if abs(u) < 1.0 - _AT_BOUND else ("lower" if u < 0.0 else "upper"),
+                at_bound=_bound(float(u0), float(u), seen=p.name not in known.unseen),
                 derivatives="core" if p.name in derived else "finite-difference",
             )
             for p, u0, u, sigma in zip(self._parameters, start, end, known.sigma, strict=True)
         )
-        freedom = len(self._measured) - len(fitted)
+        # Readings that the parameters leave free. One the sensors do not see uses up none.
+        freedom = len(self._measured) - float(np.sum(1.0 - known.range_left**2))
         return CorrelationResult(
             parameters=fitted,
             before=before,
             after=after,
             identifiability=known,
-            misfit=math.sqrt(squares / freedom) if freedom > 0 else math.nan,
+            misfit=math.sqrt(squares / freedom) if freedom > 0.5 else math.nan,
             converged=bool(found.success),
             message=str(found.message),
             evaluations=int(found.nfev),
@@ -239,11 +270,11 @@ class Correlation:
             ),
         )
 
-    def _runs(self, derivatives: Derivatives | None = None) -> Runs:
-        names = [p.name for p in self._parameters]
+    def _runs(self, start: NDArray[np.float64], derivatives: Derivatives | None = None) -> Runs:
         cases = list(zip(self._cases, self._rows, strict=True))
         route = derivatives or self._derivatives
-        return Runs(self._model, names, self._sensors, cases, self._settings, route)
+        named = self._named(start)
+        return Runs(self._model, named, self._sensors, cases, self._settings, route)
 
     def _comparison(self, calculated: NDArray[np.float64]) -> Comparison:
         return Comparison(
@@ -273,6 +304,13 @@ class Correlation:
             block = rows[mine]
             out[mine] = (block - shared * np.mean(block, axis=0)) / sensor.sigma
         return out
+
+
+def _bound(start: float, position: float, *, seen: bool) -> str:
+    """The bound that stopped a parameter, not the one where nobody has moved it from."""
+    if abs(position) < 1.0 - _AT_BOUND or not (seen or abs(position - start) > _AT_BOUND):
+        return ""
+    return "lower" if position < 0.0 else "upper"
 
 
 class _Problem:

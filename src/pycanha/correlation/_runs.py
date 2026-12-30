@@ -130,8 +130,7 @@ class _SteadyRun(_CaseRun):
             except RuntimeError as error:
                 runs.failure = error
                 return None
-            columns = list(solver.derivative_parameter_names)
-            full = full[:, [columns.index(name) for name in runs.core]]
+            full = full[:, _columns(solver, runs.core)]
             core = (runs.weights @ full)[rows]
         return Answer((runs.weights @ temperatures)[rows], core, converged=True)
 
@@ -178,8 +177,7 @@ class _TransientRun(_CaseRun):
         core = np.empty((len(rows.sensor), 0))
         if propagate:
             series = output.jacobian
-            names = list(solver.derivative_parameter_names)
-            picked = np.ix_(runs.node_rows, [names.index(name) for name in runs.core])
+            picked = np.ix_(runs.node_rows, _columns(solver, runs.core))
             sensed = [runs.weights @ np.asarray(series.at(k))[picked] for k in range(len(times))]
             core = at_readings(np.stack(sensed))
         return Answer(at_readings(history @ runs.weights.T), core, bool(solver.converged))
@@ -191,23 +189,27 @@ class Runs:
     def __init__(
         self,
         model: ThermalModel,
-        names: Sequence[str],
+        start: Mapping[str, float],
         sensors: Sequence[Sensor],
         cases: Sequence[tuple[SteadyCase | TransientCase, Rows]],
         settings: Settings | None,
         derivatives: Derivatives,
     ) -> None:
         self.model = model
-        self._names = list(names)
+        self._start = dict(start)
+        self._names = list(start)
         self._cases = list(cases)
         self._derivatives = derivatives
         shares = [
-            {node_key(model, node, s.name): weight for node, weight in s.weights.items()}
-            for s in sensors
+            (row, node_key(model, node, s.name), weight)
+            for row, s in enumerate(sensors)
+            for node, weight in s.weights.items()
         ]
-        self.nodes = sorted({k for share in shares for k in share})
+        self.nodes = sorted({key for _, key, _ in shares})
         # The temperature of a sensor from those of the nodes: a row per sensor.
-        self.weights = np.array([[share.get(k, 0.0) for k in self.nodes] for share in shares])
+        self.weights = np.zeros((len(sensors), len(self.nodes)))
+        for row, key, weight in shares:
+            self.weights[row, self.nodes.index(key)] += weight
         order = {k: i for i, k in enumerate(node_keys.diffusive(model))}
         self.node_rows = [order[k] for k in self.nodes]
         self._settings = Settings() if settings is None else Settings(settings)
@@ -312,7 +314,10 @@ class Runs:
                 settings.unset(field)
         solver.set_settings(settings)
         solver.set_simulation_time(*times)
-        solver.output_name = f"correlation_{next(_COUNTER)}"
+        models = self.model.tmm.thermal_data.models
+        solver.output_name = next(
+            name for i in _COUNTER if not models.has_model(name := f"correlation_{i}")
+        )
         return solver
 
     def forget(self, output_name: str) -> None:
@@ -347,14 +352,18 @@ class Runs:
                     return False
                 return True
 
-            names = _derivatives.accepted(names, accepts)
+            names = _derivatives.accepted(self.model, names, accepts)
+        if only_core and len(names) != len(self._names):
+            refused = [name for name in self._names if name not in names]
+            msg = f"pycanha-core gives no derivative for {refused}"
+            raise RuntimeError(msg)
         return names
 
     def _probes(self) -> list[Any]:
         """What asks the core for derivatives, once for the steady cases and once for the rest."""
         probes = []
         steady = next((run for run in self._runs if isinstance(run, _SteadyRun)), None)
-        if steady is not None and steady.solve({}, derive=False) is not None:
+        if steady is not None and steady.solve(self._start, derive=False) is not None:
             probes.append(self.steady.jacobian)
         times = next(
             (case.run_times for case, _ in self._cases if isinstance(case, TransientCase)), None
@@ -371,6 +380,12 @@ class Runs:
 
             probes.append(initialize)
         return probes
+
+
+def _columns(solver: Any, names: Sequence[str]) -> list[int]:
+    """The columns of the parameters ``names``, whose case of letters the core leaves aside."""
+    columns = [name.casefold() for name in solver.derivative_parameter_names]
+    return [columns.index(name.casefold()) for name in names]
 
 
 def node_key(model: ThermalModel, node: int | str, owner: str, *, boundary: bool = False) -> int:
