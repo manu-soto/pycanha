@@ -41,6 +41,16 @@ to HDF5 and read back by :meth:`~pycanha.ThermalModel.save_results` and
      - yes
      - Results: data models, node temperatures
      - :doc:`results_hdf5`
+   * - CSV
+     - no
+     - yes
+     - Nodes, couplings, results
+     - :doc:`csv_paraview`
+   * - VTKHDF ``.vtkhdf`` (ParaView)
+     - no
+     - yes
+     - Mesh of the geometry, results on it
+     - :doc:`csv_paraview`
 
 .. important::
 
@@ -151,3 +161,4 @@ code works for both. See :doc:`/user_guide/conduction`.
    esatan_run
    steptas_geometry
    results_hdf5
+   csv_paraview
