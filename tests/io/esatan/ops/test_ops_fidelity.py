@@ -7,7 +7,12 @@ import pycanha_core as pcc
 import pytest
 
 from pycanha import ThermalModel
-from pycanha.io.esatan.ops import OpsUnsupportedError, ThermalModelView, default_library
+from pycanha.io.esatan.ops import (
+    OpsRuntimeError,
+    OpsUnsupportedError,
+    ThermalModelView,
+    default_library,
+)
 from pycanha.io.esatan.ops.ftypes import FType
 from pycanha.io.esatan.ops.storage import FArray
 
@@ -63,6 +68,19 @@ def test_a_constant_takes_its_declared_type(model: ThermalModel) -> None:
     assert parameters.get_parameter("STATE") == 2.7
     run_block(_view(model, types={"STATE": FType.INTEGER}), "STATE = 2.7D0")
     assert parameters.get_parameter("STATE") == 2.0
+
+
+def test_a_real_constant_held_as_a_whole_number_does_not_lose_decimals(
+    model: ThermalModel,
+) -> None:
+    parameters = model.tmm.parameters
+    parameters.add_parameter("LOAD", 5)
+    view = _view(model, types={"LOAD": FType.DOUBLE})
+    run_block(view, "LOAD = LOAD + 1.0D0")
+    assert parameters.get_parameter("LOAD") == 6
+    with pytest.raises(OpsRuntimeError, match=r"LOAD = 2\.7: .* DOUBLE constant LOAD"):
+        run_block(view, "LOAD = 2.7D0")
+    assert parameters.get_parameter("LOAD") == 6
 
 
 def test_a_model_array_element_converts_what_it_is_given(model: ThermalModel) -> None:
