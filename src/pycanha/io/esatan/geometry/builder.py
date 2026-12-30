@@ -2221,6 +2221,13 @@ class _Builder:
                 "ERG_BAD_BULK", f"bulk '{name}': {field} = {value!r} is not a number", line=line
             )
             return
+        if number < 0.0 and number != UNSET_VALUE:  # the core refuses it
+            self.diagnostics.warning(
+                "ERG_BAD_BULK",
+                f"bulk '{name}': {field} = {number:g} is negative; the assignment was skipped",
+                line=line,
+            )
+            return
         values = list(self.bulk_values.get(name, [UNSET_VALUE] * 3))
         values[place] = number
         self._set_bulk(name, values)
@@ -3022,7 +3029,7 @@ class _Builder:
             return None
         try:
             return bulk_from_triple(f"{call.name}_{key}", values)
-        except EvaluationError as exc:
+        except (EvaluationError, ValueError) as exc:  # ValueError: a negative value
             self.diagnostics.warning("ERG_BAD_BULK", str(exc), line=line)
             return None
 
