@@ -108,6 +108,12 @@ _OPERATORS: Final[dict[type[ast.operator], tuple[str, int]]] = {
 _WIDTH, _STATEMENT_WIDTH = 100, 72
 #: The longest expression of an earlier formula that is written inside another.
 _LONGEST_INSIDE: Final = 1000
+#: What ESATAN-TMS takes, in characters: the name of a constant or an array, that of a
+#: model, the label of a node and the text of a constant.
+_LONGEST_NAME, _LONGEST_MODEL, _LONGEST_LABEL, _LONGEST_TEXT = 18, 24, 24, 132
+#: The longest expression of a data block, without its blanks: ESATAN-TMS stops with one a
+#: little longer, and takes a statement of $VARIABLES1 of any length.
+_LONGEST_EXPRESSION: Final = 500
 
 
 class _ElsewhereError(Exception):
@@ -274,6 +280,11 @@ def _string(text: str) -> str:
     return f"'{quoted}'"
 
 
+def _length(text: str) -> int:
+    """What a text counts for ESATAN-TMS: its bytes, each quote being two."""
+    return len(_string(text).encode()) - 2
+
+
 def _filled(items: Sequence[str], first: str, following: str) -> list[str]:
     """The items separated by commas, on lines of ``_WIDTH`` broken at blanks."""
     whole = first + ", ".join(items)
@@ -391,7 +402,9 @@ class _Writer:
         self.row = {key: row for row, key in enumerate(self.keys)}
         ids = [s for s in self.tmm.submodel_ids() if s != node_keys.ROOT]
         self.model_of = {node_keys.ROOT: 0, **{s: i for i, s in enumerate(ids, start=1)}}
-        self.models = [_Model(self.tmm.name), *(_Model(self._submodel(s)) for s in ids)]
+        self.models = [_Model(self.tmm.name)]
+        for submodel in ids:
+            self.models.append(_Model(self._submodel(submodel)))
         #: The model and the name in it of each parameter, and the array of each table.
         self.constants: dict[str, tuple[int, str]] = {}
         self.arrays: dict[str, tuple[int, _Array]] = {}
@@ -409,7 +422,12 @@ class _Writer:
         self.reads_time = False
 
     def _submodel(self, submodel: int) -> str:
-        return str(self.tmm.submodel_name(submodel)).upper()
+        wanted = str(self.tmm.submodel_name(submodel)).upper()
+        others = {str(self.tmm.submodel_name(s)).upper() for s in self.model_of if s} - {wanted}
+        name = self._model_name(wanted, others | {model.name for model in self.models[1:]})
+        if name != wanted:
+            self._renamed(f"the submodel {wanted.lower()!r}", name)
+        return name
 
     def lines(
         self, name: str, labels: Mapping[int | str, str], blocks: Mapping[str, str]
@@ -491,12 +509,14 @@ class _Writer:
 
     def _main_name(self, given: str) -> str:
         wanted = given or self.tmm.name or "MAIN"
-        name = wanted if _LEGAL_RE.fullmatch(wanted) else _made_legal(wanted)
-        while name.upper() in {model.name for model in self.models[1:]}:
-            name += "_"
+        name = self._model_name(wanted, {model.name for model in self.models[1:]})
         if name != wanted:
             self._renamed(f"the model {wanted!r}", name)
         return name
+
+    @staticmethod
+    def _model_name(wanted: str, others: set[str]) -> str:
+        return _unused(wanted, _LONGEST_MODEL, lambda name: name.upper() not in others)
 
     def _renamed(self, what: str, name: str) -> None:
         self.diagnostics.warning(
@@ -519,9 +539,9 @@ class _Writer:
             self.taken.add(name.upper())
             owner = max(owners, key=lambda i: len(self.models[i].name))
             return owner, name[len(self.models[owner].name) + 2 :]
-        legal = name if _LEGAL_RE.fullmatch(name) else _made_legal(name)
-        while not _is_free(legal) or legal.upper() in self.taken:
-            legal += "_"
+        legal = _unused(
+            name, _LONGEST_NAME, lambda one: _is_free(one) and one.upper() not in self.taken
+        )
         self.taken.add(legal.upper())
         if legal != name:
             self._renamed(f"the {what} {name!r}", legal)
@@ -687,6 +707,9 @@ class _Writer:
                 text = self._value_text(place, formula, scope)
             except _ElsewhereError as error:
                 why = why or str(error)
+                continue
+            if len(text.replace(" ", "")) > _LONGEST_EXPRESSION:
+                why = why or "is too long for a data block"
                 continue
             self.expressions[place] = text
             self.defined_in[place] = scope.model
@@ -916,7 +939,7 @@ class _Writer:
             diffusive = row < nodes.num_diff_nodes
             named = labels.get(node_keys.label(self.tmm, key) if submodel else number)
             head = f"{'D' if diffusive else 'B'}{number}"
-            items = [head if named is None else f"{head} = {_string(named)}"]
+            items = [head if named is None else f"{head} = {self._label(named, key)}"]
             for kind, name in _NODE_ENTITIES.items():
                 place = _Place(kind, (key,))
                 text = self.expressions.get(place)
@@ -928,6 +951,19 @@ class _Writer:
                 items.append(f"{name} = {text}")
             items[-1] += ";"
             self.models[self.model_of[submodel]].nodes += _filled(items, "    ", "      ")
+
+    def _label(self, text: str, key: int) -> str:
+        """The label of a node, without the characters that ESATAN-TMS leaves out."""
+        kept = text
+        while _length(kept) > _LONGEST_LABEL:
+            kept = kept[:-1]
+        if kept != text:
+            self.diagnostics.warning(
+                "DECK_WRITE_LABEL",
+                f"the label of node {node_keys.label(self.tmm, key)} is {kept!r} in the file: "
+                f"ESATAN-TMS takes {_LONGEST_LABEL} characters",
+            )
+        return _string(kept)
 
     def _number(self, value: float, place: _Place) -> str:
         """The value of a node's entity, ``U`` (undefined) for one that is no number."""
@@ -998,7 +1034,7 @@ def _exponent(node: ast.expr, formula: _Formula) -> str:
 
 def _is_free(name: str) -> bool:
     """Whether ESATAN takes ``name`` for a constant or an array."""
-    legal = _LEGAL_RE.fullmatch(name) is not None
+    legal = _LEGAL_RE.fullmatch(name) is not None and len(name) <= _LONGEST_NAME
     return legal and name.upper() not in _RESERVED and _ENTITY_RE.fullmatch(name) is None
 
 
@@ -1007,10 +1043,24 @@ def _made_legal(name: str) -> str:
     return legal if legal[:1].isalpha() else f"P_{legal}"
 
 
+def _unused(wanted: str, longest: int, is_free: Callable[[str], bool]) -> str:
+    """``wanted``, or the name most like it that is free: with ``_`` or a number at its end."""
+    legal = wanted if _LEGAL_RE.fullmatch(wanted) else _made_legal(wanted)
+    name, number = legal[:longest], 1
+    while not is_free(name):
+        if len(name) < longest:
+            name += "_"
+            continue
+        number += 1
+        end = f"_{number}"
+        name = legal[: longest - len(end)].rstrip("_") + end
+    return name
+
+
 def _constant_text(value: Any) -> tuple[str, str] | None:
     """The section of ``$CONSTANTS`` and the text of a parameter; None for what has none."""
     if isinstance(value, str):
-        return "$CHARACTER", _string(value)
+        return ("$CHARACTER", _string(value)) if _length(value) <= _LONGEST_TEXT else None
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -1021,6 +1071,8 @@ def _constant_text(value: Any) -> tuple[str, str] | None:
 
 
 def _kind_of(value: Any) -> str:
+    if isinstance(value, str):
+        return f"a text of more than {_LONGEST_TEXT} characters"
     return f"{value}" if isinstance(value, int | float) else f"a {type(value).__name__}"
 
 
@@ -1028,7 +1080,8 @@ def _control_text(name: str, value: Any) -> str:
     """The parameter as the control constant of its name, or nothing if it cannot be that."""
     kind, _ = CONTROL_CONSTANTS.get(name, (None, None))
     if kind is FType.CHARACTER:
-        return _string(value) if isinstance(value, str) else ""
+        short = isinstance(value, str) and _length(value) <= _LONGEST_TEXT
+        return _string(value) if short else ""
     if kind is None or isinstance(value, bool) or not isinstance(value, int | float):
         return ""
     if kind is FType.INTEGER:

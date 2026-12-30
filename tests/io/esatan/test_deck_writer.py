@@ -291,6 +291,64 @@ def test_a_name_that_esatan_refuses_is_changed_everywhere(tmp_path: Path) -> Non
     assert found == {"k_al": 2.0, "SIN__": 3.0, "SIN_": 5.0, "NLOOP_": 7.0, "P_1a": 11.0, **nodes}
 
 
+def test_names_are_no_longer_than_esatan_takes(tmp_path: Path) -> None:
+    model = chain("the_name_of_the_model_is_a_long_one")
+    names = [f"a_name_of_twenty_{end}" for end in ("two_1", "two_2", "tw")]
+    for name, value in zip(names, (2.0, 3.0, 5.0), strict=True):
+        model.tmm.parameters.add_parameter(name, value)
+    table = "conductivity_of_the_panel"
+    model.tmm.add_temperature_variable(table, [200.0, 400.0], [1.0, 3.0])
+    ids = [model.tmm.add_submodel(f"the_panel_of_the_side_plus_{side}") for side in "xy"]
+    for number, submodel in enumerate(ids, start=1):
+        model.tmm.add_node(7, submodel=submodel)
+        model.tmm.nodes.set_T(7, 280.0 + number, submodel=submodel)
+        model.tmm.nodes.set_C(7, 1.0, submodel=submodel)
+        ends = {"submodel_1": keys.ROOT, "submodel_2": submodel}
+        model.tmm.add_conductive_coupling(number, 7, 0.1 * number, **ends)
+    add_formulas(model, {"QI1": " * ".join(names), "QI2": f"{table}(T3)"})
+
+    diagnostics = write_analysis_file(model, tmp_path / "chain.d")
+    back, _ = read(tmp_path / "chain.d")
+
+    assert diagnostics.codes() == {"DECK_WRITE_RENAMED"}
+    assert len(diagnostics) == 7
+    text = (tmp_path / "chain.d").read_text()
+    assert text.startswith("$MODEL the_name_of_the_model_is\n")
+    panels = ["the_panel_of_the_side_pl", "the_panel_of_the_side_2"]
+    assert [f"$MODEL {panel.upper()}\n" in text for panel in panels] == [True, True]
+    found = set(back.tmm.parameters.data) - set(BY_THE_READER)
+    assert found == {"a_name_of_twenty_t", "a_name_of_twenty_2", "a_name_of_twenty_3"}
+    assert list(back.tmm.thermal_data.tables.table_names) == ["conductivity_of_th"]
+    assert values_of_formulas(back) == pytest.approx(values_of_formulas(model))
+    there, here = steady(back), steady(model)
+    assert list(there.values()) == pytest.approx(list(here.values()), abs=1e-6)
+
+
+def test_the_label_of_a_node_has_24_characters(tmp_path: Path) -> None:
+    labels = {1: "the side of the box plus x", 2: "the panel's side, plus y", 3: "a" * 24}
+
+    diagnostics = write_analysis_file(chain(), tmp_path / "chain.d", labels=labels)
+    _, reader = read(tmp_path / "chain.d")
+
+    assert [one.code for one in diagnostics] == ["DECK_WRITE_LABEL"] * 2
+    found = {node: label for node, label in reader.node_labels.items() if label}
+    assert found == {1: "the side of the box plus", 2: "the panel's side, plus", 3: "a" * 24}
+
+
+@pytest.mark.parametrize(("value", "is_written"), [("a" * 132, True), ("a" * 131 + "'", False)])
+def test_the_text_of_a_constant_has_132_characters(
+    tmp_path: Path, value: str, is_written: bool
+) -> None:
+    model = chain()
+    model.tmm.parameters.add_parameter("title", value)
+
+    diagnostics = write_analysis_file(model, tmp_path / "chain.d")
+    back, _ = read(tmp_path / "chain.d")
+
+    assert back.tmm.parameters.data.get("title") == (value if is_written else None)
+    assert diagnostics.codes() == (set() if is_written else {"DECK_WRITE_PARAMETER"})
+
+
 @pytest.mark.parametrize("value", [True, np.array([[1.0, 2.0]]), 2**40, math.inf])
 def test_a_parameter_without_a_type_of_constant_is_reported(tmp_path: Path, value: Any) -> None:
     model = chain()
@@ -609,16 +667,32 @@ def test_every_function_of_fortran_is_written(tmp_path: Path) -> None:
     assert all(len(line) <= 72 and line[:5].isspace() for line in statements)
 
 
-def test_a_long_name_goes_on_in_the_next_line(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("terms", "is_statement"), [(38, False), (39, True)])
+def test_a_long_expression_is_a_statement(tmp_path: Path, terms: int, is_statement: bool) -> None:
     model = chain()
-    name = "a_very_long_name_" * 9
-    model.tmm.parameters.add_parameter(name, 16.0)
-    add_formulas(model, {"QI1": f"sqrt({name}) + 1"})
+    model.tmm.parameters.add_parameter("power", 0.5)
+    # Thirteen characters each term with its sign, power*0.25D0+.
+    add_formulas(model, {"QI1": " + ".join(["power * 0.25"] * terms)})
+
+    diagnostics = write_analysis_file(
+        model, tmp_path / "c.d", blocks={"$EXECUTION": STEADY}, strict=True
+    )
+    result = run(tmp_path / "c.d", tmp_path / "run")
+
+    assert diagnostics.codes() == ({"DECK_WRITE_VARIABLES1"} if is_statement else set())
+    assert ("\n      QI1 = power" in (tmp_path / "c.d").read_text()) is is_statement
+    assert result.model.tmm.nodes.get_qi(1) == pytest.approx(0.125 * terms, rel=1e-12)
+
+
+def test_a_long_word_goes_on_in_the_next_line(tmp_path: Path) -> None:
+    model = chain()
+    model.tmm.parameters.add_parameter("a", 16.0)
+    add_formulas(model, {"QI1": f"{'abs(' * 40}a{')' * 40} + 1"})
 
     write_analysis_file(model, tmp_path / "c.d", blocks={"$EXECUTION": STEADY}, strict=True)
     result = run(tmp_path / "c.d", tmp_path / "run")
 
-    assert result.model.tmm.nodes.get_qi(1) == 5.0
+    assert result.model.tmm.nodes.get_qi(1) == 17.0
     text = (tmp_path / "c.d").read_text().splitlines()
     statements = text[text.index("  $VARIABLES1") + 1 : text.index("  $VARIABLES2")]
     assert max(len(line) for line in statements) == 72

@@ -22,9 +22,10 @@ same nodes, values, conductors, parameters, tables, formulas and submodels, and
 
 .. important::
 
-   This function is in active development, and its files have been checked with
-   pycanha's own reader and solvers, not with ESATAN-TMS. Compare a first run of
-   your model in ESATAN-TMS with pycanha's results before you rely on it.
+   This function is in active development. Files of small models, with all that this
+   page describes, have been solved in ESATAN-TMS with the temperatures of pycanha.
+   Compare a first run of your own model in ESATAN-TMS with pycanha's results before
+   you rely on it.
 
 
 What goes where
@@ -87,7 +88,9 @@ These are statements of the main model's ``$VARIABLES1`` instead:
 - one that calls a function: ``EXP``, ``LOG``, ``SQRT``, ``ABS``, ``MAX``, ``MIN``,
   ``SIN``, ``COS``, ``TAN``, ``ASIN``, ``ACOS``, ``ATAN``, ``ATAN2``, ``SINH``, ``COSH``
   or ``TANH``;
-- one of a node of a submodel that reads something outside it.
+- one of a node of a submodel that reads something outside it;
+- one of more than 500 characters, for ESATAN-TMS stops with a data block that has a
+  longer expression.
 
 ESATAN-TMS and :func:`pycanha.io.esatan.run` evaluate them as often as the others.
 The reader does not apply operations blocks, so after
@@ -143,7 +146,8 @@ written.
    The formulas are off (``tmm.formulas.active``): only the values are written.
 
 ``DECK_WRITE_PARAMETER``
-   A parameter that is a ``bool``, an array, an integer beyond 32 bits or not finite.
+   A parameter that is a ``bool``, an array, an integer beyond 32 bits, a text of more
+   than 132 characters or not finite.
 
 ``DECK_WRITE_NOT_FINITE``
    A value that is infinite or not a number: ``U`` (undefined) in a node, and no
@@ -152,7 +156,12 @@ written.
 ``DECK_WRITE_RENAMED``
    A name with other characters than letters, digits and ``_``, or one that is taken
    by a control constant, a Fortran function, a library routine (``COND``, ``CP``...) or
-   an entity (``QI1``), gets another in the file, everywhere it is used.
+   an entity (``QI1``), gets another in the file, everywhere it is used. So does a name
+   longer than ESATAN-TMS takes: 18 characters for a parameter or a table, and 24 for a
+   model or a submodel.
+
+``DECK_WRITE_LABEL``
+   The label of a node has its first 24 characters, those that ESATAN-TMS keeps.
 
 ``DECK_WRITE_TIME``
    The formulas read the time and it is not zero in the model.
