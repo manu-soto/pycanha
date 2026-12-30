@@ -163,6 +163,8 @@ def run_nafems_t2(_rays: int) -> list[Check]:
     side, count = 0.01, 10
     model, cells = plate((T2_LENGTH, side), (count, 1), side, T2_CONDUCTIVITY)
     node = cells[:, 0]
+    for number in node:  # a first guess: from 0 K the solver takes its own
+        model.tmm.nodes.set_T(int(number), T2_AMBIENT)
     half_cell = T2_CONDUCTIVITY * side**2 / (0.5 * T2_LENGTH / count)
     boundary(model, 90001, T2_HOT)
     boundary(model, 90002, T2_AMBIENT)
