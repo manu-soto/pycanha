@@ -2300,12 +2300,8 @@ source = { editable = "." }
 dependencies = [
     { name = "h5py" },
     { name = "lark" },
-    { name = "matplotlib" },
     { name = "numpy" },
     { name = "pycanha-core" },
-    { name = "pyside6-essentials" },
-    { name = "pyvista" },
-    { name = "pyvistaqt" },
     { name = "scipy" },
 ]
 
@@ -2314,10 +2310,14 @@ doc = [
     { name = "ipykernel" },
     { name = "ipywidgets" },
     { name = "jupyterlab" },
+    { name = "matplotlib" },
     { name = "nbformat" },
     { name = "numpy" },
     { name = "numpydoc" },
     { name = "pydata-sphinx-theme" },
+    { name = "pyside6-essentials" },
+    { name = "pyvista" },
+    { name = "pyvistaqt" },
     { name = "sphinx" },
     { name = "sphinx-copybutton" },
     { name = "sphinx-design" },
@@ -2327,12 +2327,19 @@ doc = [
     { name = "trame-vtk" },
     { name = "trame-vuetify" },
 ]
+viewer = [
+    { name = "matplotlib" },
+    { name = "pyside6-essentials" },
+    { name = "pyvista" },
+    { name = "pyvistaqt" },
+]
 
 [package.dev-dependencies]
 dev = [
     { name = "bandit" },
     { name = "mypy" },
     { name = "pip-audit" },
+    { name = "pycanha", extra = ["viewer"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -2350,16 +2357,17 @@ requires-dist = [
     { name = "ipywidgets", marker = "extra == 'doc'", specifier = ">=8.1" },
     { name = "jupyterlab", marker = "extra == 'doc'", specifier = ">=4.2" },
     { name = "lark", specifier = ">=1.1" },
-    { name = "matplotlib", specifier = ">=3.10.8" },
+    { name = "matplotlib", marker = "extra == 'viewer'", specifier = ">=3.10.8" },
     { name = "nbformat", marker = "extra == 'doc'", specifier = ">=5.10" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "numpy", marker = "extra == 'doc'" },
     { name = "numpydoc", marker = "extra == 'doc'" },
+    { name = "pycanha", extras = ["viewer"], marker = "extra == 'doc'" },
     { name = "pycanha-core", specifier = "==0.24.0" },
     { name = "pydata-sphinx-theme", marker = "extra == 'doc'", specifier = ">=0.16" },
-    { name = "pyside6-essentials", specifier = ">=6.8" },
-    { name = "pyvista", specifier = ">=0.44" },
-    { name = "pyvistaqt", specifier = ">=0.11" },
+    { name = "pyside6-essentials", marker = "extra == 'viewer'", specifier = ">=6.8" },
+    { name = "pyvista", marker = "extra == 'viewer'", specifier = ">=0.44" },
+    { name = "pyvistaqt", marker = "extra == 'viewer'", specifier = ">=0.11" },
     { name = "scipy", specifier = ">=1.17.1" },
     { name = "sphinx", marker = "extra == 'doc'", specifier = ">=7.2" },
     { name = "sphinx-copybutton", marker = "extra == 'doc'" },
@@ -2370,13 +2378,14 @@ requires-dist = [
     { name = "trame-vtk", marker = "extra == 'doc'", specifier = ">=2.8" },
     { name = "trame-vuetify", marker = "extra == 'doc'", specifier = ">=2.7" },
 ]
-provides-extras = ["doc"]
+provides-extras = ["viewer", "doc"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "bandit", extras = ["toml"], specifier = ">=1.7" },
     { name = "mypy", specifier = ">=1.10" },
     { name = "pip-audit", specifier = ">=2.7" },
+    { name = "pycanha", extras = ["viewer"] },
     { name = "pyright", specifier = ">=1.1.380" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-cov", specifier = ">=5.0" },

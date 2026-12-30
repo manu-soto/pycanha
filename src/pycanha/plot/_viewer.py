@@ -30,9 +30,8 @@ def viewer_import(name: str) -> ModuleType:
         if missing not in VIEWER_PACKAGES:
             raise
         msg = (
-            f"drawing needs {missing}, which is not installed. Install the packages "
-            "the plots and the viewer use: pip install pyvista pyvistaqt PySide6-Essentials "
-            "matplotlib"
+            f"drawing needs {missing}, which is not installed. It comes with the viewer "
+            'extra: pip install "pycanha[viewer]"'
         )
         raise ModuleNotFoundError(msg, name=error.name) from error
 

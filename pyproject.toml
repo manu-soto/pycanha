@@ -25,9 +25,16 @@ classifiers = [
 dependencies = [
     "h5py>=3.10",
     "lark>=1.1",
-    "matplotlib>=3.10.8",
     "numpy>=2.0",
     "pycanha-core==0.24.0",
+    "scipy>=1.17.1",
+]
+
+[project.optional-dependencies]
+# What the plots and the interactive viewer draw with. Solving needs none of it,
+# and it is most of what an installation weighs.
+viewer = [
+    "matplotlib>=3.10.8",
     # Qt for the interactive viewer (``pycanha.plot``). Essentials rather than the
     # ``PySide6`` meta-package: it carries QtCore/QtGui/QtWidgets - all that pyvistaqt,
     # matplotlib's QtAgg backend and the viewer import - while the meta-package also
@@ -37,11 +44,9 @@ dependencies = [
     "PySide6-Essentials>=6.8",
     "pyvista>=0.44",
     "pyvistaqt>=0.11",
-    "scipy>=1.17.1",
 ]
-
-[project.optional-dependencies]
 doc = [
+    "pycanha[viewer]",
     "sphinx>=7.2",
     "pydata-sphinx-theme>=0.16",
     "sphinx-gallery>=0.18",
@@ -85,6 +90,7 @@ constraint-dependencies = ["msgpack>=1.2.1", "pillow>=12.3.0"]
 
 [dependency-groups]
 dev = [
+    "pycanha[viewer]",
     # Lint / format
     "ruff>=0.6",
     # Type checkers

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
+from importlib.metadata import requires
 
 import pytest
 
@@ -65,4 +67,10 @@ def test_drawing_says_what_to_install(call: str) -> None:
         "else:\n    raise SystemExit('nothing raised')\n"
     )
     assert done.returncode == 0, done.stderr
-    assert "pip install" in done.stdout
+    assert 'pip install "pycanha[viewer]"' in done.stdout
+
+
+def test_a_plain_install_leaves_the_viewer_out() -> None:
+    plain = [entry for entry in requires("pycanha") or [] if "extra ==" not in entry]
+    names = {re.split(r"[^\w-]", entry)[0].lower() for entry in plain}
+    assert names.isdisjoint({"matplotlib", "pyside6-essentials", "pyvista", "pyvistaqt"})

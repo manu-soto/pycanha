@@ -12,10 +12,21 @@ Install from PyPI
 
 .. code-block:: bash
 
+   pip install "pycanha[viewer]"
+
+This pulls in ``pycanha-core``, the compiled backend, and the packages the
+plots and the interactive viewer draw with: PyVista, Qt and Matplotlib.
+
+On a server or a cluster, where models are only built and solved, leave the
+viewer out. The installation is about half the size and needs no graphics
+libraries:
+
+.. code-block:: bash
+
    pip install pycanha
 
-This pulls in ``pycanha-core``, the compiled backend, and the runtime
-dependencies.
+Everything but drawing works. A call that draws, such as ``model.gmm.plot()``,
+says what to install.
 
 Intel MKL
 ^^^^^^^^^
