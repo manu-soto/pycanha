@@ -28,6 +28,8 @@ __all__ = ["save_paraview"]
 
 #: The version of the format, the first one with times.
 _VERSION: Final = (2, 0)
+#: What the mesh has for a face without a node.
+_NO_NODE: Final = -1
 #: The groups of cells of a VTK surface, in the order its offsets have; only the third is used.
 _CELLS: Final = ("Vertices", "Lines", "Polygons", "Strips")
 
@@ -99,12 +101,13 @@ def save_paraview(
             name: np.asarray(nodes.get_values(attribute)).reshape(1, -1)
             for name, attribute in pcc.tmm.NodeAttribute.__members__.items()
         }
-        keys = np.asarray(node_keys.keys(nodes), dtype=np.int64)
+        listed = node_keys.keys(nodes)
+        keys = np.fromiter(listed, np.int64, len(listed))
         written.append(folder / "state.vtkhdf")
         _write(written[-1], mesh, keys, values, None)
     for name in names:
         data = model.tmm.thermal_data.models.get_model(name)
-        series = dense_series(data)
+        series = dense_series(name, data)
         if not series:
             log.warning(f"Data model {name!r} has no values of nodes: no ParaView file written")
             continue
@@ -150,6 +153,7 @@ def _write(
             cells[f"node_{side}"] = nodes
             offsets[f"node_{side}"] = np.zeros(steps, dtype=np.int64)
             column, found = _positions(nodes, keys)
+            found &= nodes != _NO_NODE
             for attribute, array in values.items():
                 name = f"{with_unit(attribute)}_{side}"
                 data = cells.create_dataset(

@@ -25,7 +25,8 @@ CSV
      - A row per node: its type, its temperature, its capacity, its heat loads
        and the rest of the values it holds now
    * - ``GL.csv``, ``GR.csv``, ``GF.csv``
-     - A row per coupling: its two nodes and its value
+     - A row per coupling: its two nodes and its value (``GF`` are the one-way ones,
+       from the first node to the second)
    * - ``hot_T_K.csv``, ``hot_QI_W.csv``...
      - For the data model ``hot``, a row per time and a column per node
 

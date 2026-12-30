@@ -68,7 +68,7 @@ def rows(path: Path) -> list[list[str]]:
 
 def test_the_network_as_csv(tmp_path: Path) -> None:
     written = pc.io.save_csv(build(), tmp_path / "new" / "folder")
-    assert [path.name for path in written] == ["nodes.csv", "GL.csv", "GR.csv"]
+    assert [path.name for path in written][:3] == ["nodes.csv", "GL.csv", "GR.csv"]
     heading, *nodes = rows(written[0])
     assert heading[:4] == ["node", "type", "T_K", "C_J_per_K"]
     assert {row[0]: row[1:4] for row in nodes} == {
@@ -93,6 +93,15 @@ def test_the_results_as_csv(tmp_path: Path) -> None:
     assert float(rows(written[1])[1][1]) == pytest.approx(9.0)  # A load is not a temperature.
     kelvin = pc.io.save_csv(model, tmp_path, models=["cold"], network=False)[0]
     assert (kelvin.name, rows(kelvin)[1][1]) == ("cold_T_K.csv", "900")
+
+
+def test_an_interrupted_run_is_told(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(pc.log, "warning", said.append)
+    model = build("hot")
+    model.tmm.thermal_data.models.get_model("hot").T.times[2] = 0.0
+    pc.io.save_csv(model, tmp_path)
+    assert ["was its run interrupted?" in text for text in said] == [True]
 
 
 def test_the_same_number_in_several_submodels(tmp_path: Path) -> None:
@@ -123,6 +132,9 @@ def test_one_way_couplings_as_csv(tmp_path: Path) -> None:
     tmm.one_way_couplings.add_coupling(101, 100, 2.5)
     written = pc.io.save_csv(model, tmp_path)
     assert rows(written[-1]) == [["node_1", "node_2", "GF_W_per_K"], ["101", "100", "2.5"]]
+    # None now: the file of an earlier time does not stay.
+    pc.io.save_csv(submodels.repeated_numbers(), tmp_path)
+    assert len(rows(written[-1])) == 1
 
 
 # -- ParaView ----------------------------------------------------------------
@@ -182,6 +194,7 @@ def test_every_time_of_a_transient(tmp_path: Path) -> None:
 
 def test_a_side_without_a_node_is_not_a_number(tmp_path: Path) -> None:
     model = build()
+    model.tmm.add_node(pm.Node(-1))  # What the mesh writes for no node.
     lonely = gmm.Rectangle((0, 0, 1), (2, 0, 1), (0, 1, 1))
     model.gmm.add(gmm.GeometryItem("lonely", lonely, gmm.ThermalMesh()))
     (path,) = pc.io.save_paraview(model, tmp_path)

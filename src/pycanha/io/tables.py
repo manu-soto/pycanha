@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pycanha_core as pcc
 
+from pycanha import log
 from pycanha.tmm import keys as node_keys
 
 from .results import named_models, tmm_of
@@ -48,8 +49,9 @@ def save_csv(
 
     * ``nodes.csv``: a row per node with its type, its temperature and the other
       values it holds now;
-    * ``GL.csv``, ``GR.csv`` and, when there are one-way couplings, ``GF.csv``: a row
-      per coupling, with its two nodes and its value;
+    * ``GL.csv``, ``GR.csv`` and ``GF.csv``, the last one for the one-way couplings
+      of a pycanha-core that has them: a row per coupling, with its two nodes and its
+      value;
     * ``<name>_T_K.csv``, ``<name>_QI_W.csv``...: for each data model and each
       nodal attribute it stores, a row per time and a column per node.
 
@@ -96,7 +98,7 @@ def save_csv(
     for name in names:
         data = tmm.thermal_data.models.get_model(name)
         heading = ["time_s", *node_keys.column_labels(data)]
-        for attribute, times, values in dense_series(data):
+        for attribute, times, values in dense_series(name, data):
             path = folder / f"{name}_{with_unit(attribute, celsius=celsius)}.csv"
             shown = values - ZERO_CELSIUS if celsius and attribute == "T" else values
             with path.open("w", newline="", encoding="utf-8") as handle:
@@ -120,15 +122,21 @@ def check_file_name(name: str) -> None:
 
 
 def dense_series(
-    data: pcc.tmm.DataModel,
+    name: str, data: pcc.tmm.DataModel
 ) -> list[tuple[str, NDArray[np.float64], NDArray[np.float64]]]:
-    """The name, the times and the values (time, node) of each nodal attribute stored."""
+    """The name, the times and the values (time, node) of each nodal attribute stored.
+
+    Warns of times that go back: the solver makes room for every time before it starts,
+    and leaves zeros after the last one it solved when it is interrupted.
+    """
     found = []
     for attribute in data.populated_attributes:
         if attribute.name not in pcc.tmm.NodeAttribute.__members__:
             continue  # The histories of the couplings and of the Jacobian.
         series = data.get_dense_attribute(attribute)
         found.append((attribute.name, np.asarray(series.times), np.asarray(series.values)))
+    if any(np.any(np.diff(times) < 0.0) for _, times, _ in found):
+        log.warning(f"Data model {name!r}: its times go back; was its run interrupted?")
     return found
 
 
@@ -152,9 +160,8 @@ def _write_network(tmm: Any, folder: Path, *, celsius: bool) -> list[Path]:
 
     couplings = {"GL": tmm.conductive_couplings, "GR": tmm.radiative_couplings}
     ends = {name: node_keys.coupling_keys(store) for name, store in couplings.items()}
-    one_way = getattr(tmm, "one_way_couplings", None)  # Not every pycanha-core has them.
-    if one_way is not None and one_way.num_couplings:
-        ends["GF"] = one_way.to_arrays()
+    if hasattr(tmm, "one_way_couplings"):  # Not every pycanha-core has them.
+        ends["GF"] = node_keys.one_way_couplings(tmm)
     for name, (first, second, value) in ends.items():
         written.append(folder / f"{name}.csv")
         nodes = ([labels[key] for key in np.asarray(end).tolist()] for end in (first, second))
