@@ -325,7 +325,11 @@ def test_names_are_no_longer_than_esatan_takes(tmp_path: Path) -> None:
 
 
 def test_the_label_of_a_node_has_24_characters(tmp_path: Path) -> None:
-    labels = {1: "the side of the box plus x", 2: "the panel's side, plus y", 3: "a" * 24}
+    labels: dict[int | str, str] = {
+        1: "the side of the box plus x",
+        2: "the panel's side, plus y",
+        3: "a" * 24,
+    }
 
     diagnostics = write_analysis_file(chain(), tmp_path / "chain.d", labels=labels)
     _, reader = read(tmp_path / "chain.d")
@@ -553,21 +557,44 @@ def test_a_sum_of_many_terms_is_written(tmp_path: Path) -> None:
     assert text.count("T2") == 1000
 
 
-@pytest.mark.parametrize("expression", ["QI{next} + 1", "QI{next} * 0.5 + QI{next}^2 / 100"])
-def test_a_long_series_of_formulas_reads_the_values_before(tmp_path: Path, expression: str) -> None:
+def series(formulas: dict[str, str]) -> pc.ThermalModel:
+    """400 nodes with a load that a formula gives from that of the node beside."""
     model = pc.ThermalModel("series")
-    model.tmm.nodes.add_nodes(np.arange(1, 402))
-    model.tmm.nodes.set_qi(401, 0.1)
-    add_formulas(model, {f"QI{n}": expression.format(next=n + 1) for n in range(400, 0, -1)})
+    numbers = np.arange(1, 403)
+    model.tmm.nodes.add_nodes(numbers, T=np.full(402, 290.0), qi=np.full(402, 0.1))
+    model.tmm.nodes.add_nodes(np.array([999]), pcc.NodeType.BOUNDARY, T=np.array([280.0]))
+    for number in numbers.tolist():
+        model.tmm.add_conductive_coupling(number, 999, 1.0)
+    add_formulas(model, formulas)
+    return model
 
-    diagnostics = write_analysis_file(model, tmp_path / "series.d", strict=True)
-    back, _ = read(tmp_path / "series.d")
-    for _ in range(400):
-        back.tmm.formulas.apply_formulas()
 
-    assert diagnostics.codes() == {"DECK_WRITE_ORDER"}
-    assert (tmp_path / "series.d").stat().st_size < 1e6
-    assert values_of_formulas(back) == pytest.approx(values_of_formulas(model))
+@pytest.mark.parametrize("expression", ["QI{next} + 1", "QI{next} * 0.5 + QI{next}^2 / 100"])
+def test_a_long_series_of_formulas_is_in_order(tmp_path: Path, expression: str) -> None:
+    model = series({f"QI{n}": expression.format(next=n + 1) for n in range(400, 0, -1)})
+    expected = values_of_formulas(model)
+    path = tmp_path / "series.d"
+
+    diagnostics = write_analysis_file(model, path, blocks={"$EXECUTION": STEADY}, strict=True)
+    nodes = run(path, tmp_path / "run").model.tmm.nodes
+
+    # The expressions grow until one is too long, and is a statement that the next ones read.
+    assert diagnostics.codes() == {"DECK_WRITE_VARIABLES1"}
+    assert 0 < len(diagnostics) < 100
+    assert path.stat().st_size < 1e6
+    assert {f"QI{n}": nodes.get_qi(n) for n in range(1, 401)} == pytest.approx(expected)
+
+
+def test_a_statement_that_reads_a_long_series_takes_the_values_before(tmp_path: Path) -> None:
+    formulas = {f"QI{n}": f"QI{n - 1} + 1" for n in range(2, 402)}
+    model = series(formulas | {"QI402": "sqrt(QI401)"})
+    path = tmp_path / "series.d"
+
+    diagnostics = write_analysis_file(model, path, blocks={"$EXECUTION": STEADY}, strict=True)
+    nodes = run(path, tmp_path / "run").model.tmm.nodes
+
+    assert diagnostics.codes() == {"DECK_WRITE_VARIABLES1", "DECK_WRITE_ORDER"}
+    assert nodes.get_qi(402) == pytest.approx(math.sqrt(400.1))
 
 
 def test_a_formula_without_names_is_its_number(tmp_path: Path) -> None:

@@ -100,9 +100,9 @@ the file is written. An info diagnostic (``DECK_WRITE_VARIABLES1``) names each o
 ESATAN-TMS evaluates ``$VARIABLES1`` and then the data blocks in their order, and
 pycanha its formulas in the order they were added. A formula that reads what an
 earlier one gives has that one's expression written into it when the file would
-evaluate it too late. Where that expression is too long, the formula reads the value of
-the evaluation before, with a warning (``DECK_WRITE_ORDER``): the iterations of a
-solution bring both to the same values.
+evaluate it too late. Where that is too long even for a statement of ``$VARIABLES1``, the
+formula reads the value of the evaluation before, with a warning
+(``DECK_WRITE_ORDER``): the iterations of a solution bring both to the same values.
 
 
 Tables

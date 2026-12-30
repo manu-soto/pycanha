@@ -121,7 +121,10 @@ class _ElsewhereError(Exception):
 
 
 class _TooLongError(Exception):
-    """The formulas that the expression reads do not fit in it."""
+    """The expression is too long, for itself or for the formulas that it reads."""
+
+    def __str__(self) -> str:
+        return "is too long for a data block"
 
 
 class _NoEquivalentError(Exception):
@@ -705,11 +708,11 @@ class _Writer:
         for scope in scopes:
             try:
                 text = self._value_text(place, formula, scope)
-            except _ElsewhereError as error:
+            except (_ElsewhereError, _TooLongError) as error:
                 why = why or str(error)
                 continue
             if len(text.replace(" ", "")) > _LONGEST_EXPRESSION:
-                why = why or "is too long for a data block"
+                why = why or str(_TooLongError())
                 continue
             self.expressions[place] = text
             self.defined_in[place] = scope.model
@@ -956,7 +959,7 @@ class _Writer:
         """The label of a node, without the characters that ESATAN-TMS leaves out."""
         kept = text
         while _length(kept) > _LONGEST_LABEL:
-            kept = kept[:-1]
+            kept = kept[:-1].rstrip()
         if kept != text:
             self.diagnostics.warning(
                 "DECK_WRITE_LABEL",
