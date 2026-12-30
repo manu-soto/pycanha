@@ -293,7 +293,7 @@ def _differ(
     with np.errstate(invalid="ignore"):
         close = np.abs(b - a) <= np.maximum(rtol * np.maximum(np.abs(a), np.abs(b)), atol)
     finite = np.isfinite(a) & np.isfinite(b)
-    same = (a == b) | (np.isnan(a) & np.isnan(b)) | (finite & close)
+    same: NDArray[np.bool_] = (a == b) | (np.isnan(a) & np.isnan(b)) | (finite & close)
     return ~same
 
 
