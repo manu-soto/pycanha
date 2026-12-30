@@ -305,15 +305,17 @@ class _ErkExecutor(CaseExecutor):
         super().__init__(*args, **kwargs)
         self.bound = False
         """The file's header asks for bound values (WORKBENCH_V1)."""
-        self._orbits: dict[str, tuple[int, orb.Timeline]] = {}
+        # The states themselves are held: a case deleted and declared again is a new
+        # one, whose count of changes starts again.
+        self._orbits: dict[str, tuple[RadiativeCaseState, int, orb.Timeline]] = {}
 
     # -- the orbit a case answers from ----------------------------------------
 
     def timeline(self, state: RadiativeCaseState, what: str, line: int) -> orb.Timeline:
         """The case's positions as the source tool computes them; reported and raised if none."""
         cached = self._orbits.get(state.name)
-        if cached is not None and cached[0] == state.version:
-            return cached[1]
+        if cached is not None and cached[0] is state and cached[1] == state.version:
+            return cached[2]
         spec = state.spec().mission
         reason = "the case has no mission"
         if spec is not None:
@@ -323,7 +325,7 @@ class _ErkExecutor(CaseExecutor):
             except (MissionNotReadError, ValueError, TypeError) as exc:
                 reason = f"its mission cannot be built ({exc})"
             else:
-                self._orbits[state.name] = (state.version, timeline)
+                self._orbits[state.name] = (state, state.version, timeline)
                 return timeline
         self.unsupported(
             "NO_MISSION", f"{what} has no value: {reason}; what uses it is not read", line

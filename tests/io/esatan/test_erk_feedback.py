@@ -49,6 +49,19 @@ def test_the_position_loop_runs_once_per_position(tmp_path: Path) -> None:
     assert loop.positions == tuple(range(1, 14))
 
 
+def test_a_case_declared_again_has_the_orbit_of_its_new_mission(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        _MISSION + "INTEGER first = 0, second = 0;\nfirst = A.NUM_ORBIT_POSITIONS;\n"
+        "DELETE A;\nRADIATIVE_CASE A;\n"
+        + _MISSION.replace("angle_gap = 30.0", "angle_gap = 60.0")
+        + "second = A.NUM_ORBIT_POSITIONS;\n",
+    )
+    assert not result.diagnostics.items
+    values = result.session.values.variables
+    assert (values["first"], values["second"]) == (13, 7)
+
+
 def test_period_solar_constant_and_eclipse_anomalies(tmp_path: Path) -> None:
     result = read(
         tmp_path,
