@@ -1795,10 +1795,7 @@ class ESATANReader:
                     text_value = _character_literal(expr) is not None
                     kind = "CHARACTER" if text_value else fortran.untyped_kind(expr)
                 if params.contains(name):
-                    self._diagnostics.warning(
-                        "DECK_REPEATED_CONSTANT",
-                        f"$CONSTANTS '{name}': defined again; the first value is kept",
-                    )
+                    self._report_name_in_use(name)
                     continue
                 if kind == "CHARACTER":
                     # Character constants are literal strings only.
@@ -1854,6 +1851,26 @@ class ESATANReader:
                 f"$CONSTANTS '{name}': {expr!r} has no type and is INTEGER in ESATAN-TMS: "
                 f"{value} is held as {int(value)}; write $REAL before it for a real constant",
             )
+
+    def _report_name_in_use(self, name: str) -> None:
+        """Report a constant not kept: the model holds its name, whose case it does not tell."""
+        params = self._tmm.parameters
+        held = next(key for key in params.data if key.lower() == name.lower())
+        if params.is_internal_parameter(held):
+            other = f"pycanha's own '{held}', the time of the solution"
+        elif held != name:
+            other = f"'{held}', which differs only in case"
+        else:
+            self._diagnostics.warning(
+                "DECK_REPEATED_CONSTANT",
+                f"$CONSTANTS '{name}': defined again; the first value is kept",
+            )
+            return
+        self._diagnostics.error(
+            "DECK_CONSTANT_NAME_IN_USE",
+            f"$CONSTANTS '{name}': the model does not tell it from {other}; it is not kept, and "
+            f"what the deck computes with '{name}' takes the value of '{held}'. Rename it",
+        )
 
     def _set_temperature_scale(self, units: TemperatureUnits, constants: list[str]) -> None:
         """Settle the deck's ``TABS``; see :meth:`parse_analysis_file`.
