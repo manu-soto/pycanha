@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Literal
 from ..lang.signatures import ArgType, Param, Signature
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Mapping
 
     import numpy as np
     from numpy.typing import NDArray
@@ -356,6 +356,22 @@ class _Refusal:
     argument: str
     test: Callable[[Bound | None], bool]
     reason: str
+    used_with: tuple[str, str] | None = None
+    """The argument, and its value, without which ESATAN-TMS does not look at this one."""
+
+    def met_by(self, attributes: Mapping[str, Bound | None]) -> bool:
+        """Whether a mission with these *attributes* is refused."""
+        if self.used_with is not None and not _is(self.used_with[1])(
+            attributes.get(self.used_with[0])
+        ):
+            return False
+        return self.test(attributes.get(self.argument))
+
+    def looks_at(self, arguments: Collection[str]) -> bool:
+        """Whether one of these *arguments* is its own or the one it is used with."""
+        return self.argument in arguments or (
+            self.used_with is not None and self.used_with[0] in arguments
+        )
 
 
 def _is(*values: str) -> Callable[[Bound | None], bool]:
@@ -408,22 +424,29 @@ REFUSALS = (
         "rotate_planet_temperature",
         lambda value: value is True,
         "no map turning with the planet",
+        used_with=("planet_temperature_method", "MATRIX"),
     ),
     _Refusal(
         "ROTATING_MAP",
         "rotate_planet_albedo",
         lambda value: value is True,
         "no map turning with the planet",
+        used_with=("planet_albedo_method", "MATRIX"),
     ),
 )
 
 
-def refusals(attributes: Mapping[str, Bound | None]) -> list[tuple[str, str, str]]:
-    """``(code, argument, reason)`` for every refusal *attributes* meet."""
+def refusals(
+    attributes: Mapping[str, Bound | None], given: Collection[str] | None = None
+) -> list[tuple[str, str, str]]:
+    """``(code, argument, reason)`` for every refusal *attributes* meet.
+
+    With *given*, only of the refusals that look at one of those arguments.
+    """
     return [
         (refusal.code, refusal.argument, refusal.reason)
         for refusal in REFUSALS
-        if refusal.test(attributes.get(refusal.argument))
+        if refusal.met_by(attributes) and (given is None or refusal.looks_at(given))
     ]
 
 
@@ -464,9 +487,9 @@ class MissionSpec:
         found = self.attributes.get(name)
         return None if found is None else found.value
 
-    def refused(self) -> list[tuple[str, str, str]]:
-        """``(code, argument, reason)`` of every refusal this mission meets."""
-        return refusals({name: found.value for name, found in self.attributes.items()})
+    def refused(self, given: Collection[str] | None = None) -> list[tuple[str, str, str]]:
+        """``(code, argument, reason)`` of every refusal this mission meets (:func:`refusals`)."""
+        return refusals({name: found.value for name, found in self.attributes.items()}, given)
 
     def to_mission(
         self, parity: Literal["esatan", "physical"] = "esatan"

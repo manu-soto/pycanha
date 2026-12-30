@@ -47,7 +47,7 @@ from ..lang.signatures import (
 )
 from .cavities import DEFINE_CAVITY, GEOMETRY_REFERENCE_KINDS, CavitySpec, reference_base
 from .executor import CaseExecutor, Procedure, ReportedError, names_read, tally_structure
-from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, MissionNotReadError, refusals
+from .mission import DEFINE_MISSION, MISSION_ATTRIBUTES, MissionNotReadError
 from .session import CaseFileRead, WorkbenchSession
 from .specs import CalculationRequest, PropertySpec, RadiativeCaseState
 
@@ -867,10 +867,12 @@ def _define_mission(
             f"MISSION.{name.upper()}", value, expr=argument.expr, source=call.source, line=line
         )
         given[name] = value
-    for code, name, reason in refusals(given):
+    mission = state.given_mission()
+    for code, name, reason in () if mission is None else mission.refused(given):
         executor.unsupported(
             code,
-            f"{name} = {given[name]!r} is not read ({reason}); the case has no mission to build",
+            f"{name} = {mission.value(name)!r} is not read ({reason}); the case has no mission to "
+            "build",
             line,
         )
     if given.get("sun_size_finite") is True:
