@@ -417,9 +417,6 @@ _FLAT_PRIMITIVES = (pcc.gmm.Rectangle, pcc.gmm.Triangle, pcc.gmm.Quadrilateral, 
 #: Anything the scene tree holds.
 type _Geometry = GeometryItem | GeometryGroup | GeometryGroupCutted
 
-#: Largest cosine between two box edges read as a right angle.
-_RIGHT_ANGLE_TOL = 1.0e-9
-
 
 #: The environment of an optical row that names none.
 _DEFAULT_ENVIRONMENT = "default"
@@ -2623,8 +2620,9 @@ class _Builder:
         ``-``.
         """
         args = self._arguments(call)
+        notes: list[Note] = []
         try:
-            axes = BOXES[call.name.upper()](args)
+            axes = BOXES[call.name.upper()](args, notes)
             faces = box_faces(axes)
         except EvaluationError as exc:
             self.diagnostics.error(
@@ -2633,6 +2631,8 @@ class _Builder:
                 line=line,
             )
             return
+        for code, message in notes:
+            self.diagnostics.warning(code, f"'{name}': {message}", line=line)
         self.tools.box_axes[name] = axes
         meshed = self._register_faces(name, faces, call, args, line)
         self._boxes[name] = (line, meshed, self.diagnostics.current_source)
@@ -2649,8 +2649,9 @@ class _Builder:
         exist only in the solid.
         """
         args = self._arguments(call)
+        notes: list[Note] = []
         try:
-            corners = PRISMS[call.name.upper()](args)
+            corners = PRISMS[call.name.upper()](args, notes)
             faces = prism_faces(corners)
         except EvaluationError as exc:
             self.diagnostics.error(
@@ -2659,6 +2660,8 @@ class _Builder:
                 line=line,
             )
             return
+        for code, message in notes:
+            self.diagnostics.warning(code, f"'{name}': {message}", line=line)
         self.tools.prism_corners[name] = corners
         meshed = self._register_faces(name, faces, call, args, line)
         self._prisms[name] = (line, len(faces), meshed, self.diagnostics.current_source)
@@ -3475,9 +3478,8 @@ class _Builder:
             if not isinstance(candidate, GeometryItem) and planes is None:
                 self.diagnostics.unsupported(
                     "ERG_CUTTER_POINTS",
-                    f"'{cutter_name}' keeps what it encloses, but its points are not a "
-                    "right-handed set (a box's edges also at right angles), which ESATAN "
-                    f"rearranges and this reader does not; the cut of '{name}' by it was skipped",
+                    f"'{cutter_name}' keeps what it encloses, but its limits run backwards, "
+                    f"which ESATAN does not accept; the cut of '{name}' by it was skipped",
                     line=line,
                 )
                 continue
@@ -3611,16 +3613,14 @@ class _Builder:
 
         Empty for anything else -- a cutter with ``sense = -1``, or one whose
         inside is not bounded by planes -- and None for a box or prism whose
-        points are not a right-handed set (a box's edges also orthogonal):
-        ESATAN rearranges such points before use, which is not reproduced.
+        limits run backwards, which ESATAN does not accept.
         """
         if self.senses.get(name, 1) == -1:
             return []
         axes = self.tools.box_axes.get(name)
         if axes is not None:
             units = [edge / float(np.linalg.norm(edge)) for edge in axes.edges]
-            skew = max(abs(float(np.dot(units[i], units[j]))) for i, j in ((0, 1), (0, 2), (1, 2)))
-            if skew > _RIGHT_ANGLE_TOL or float(np.dot(np.cross(units[0], units[1]), units[2])) < 0:
+            if float(np.dot(np.cross(units[0], units[1]), units[2])) < 0:
                 return None
             planes: list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]] = []
             for edge, outward in zip(axes.edges, units, strict=True):
@@ -3667,14 +3667,11 @@ class _Builder:
         axes = self.tools.box_axes.get(name)
         if axes is None:
             return None
-        notes: list[Note] = []
         try:
-            solid = box_solid(axes, notes)
+            solid = box_solid(axes)
         except EvaluationError as exc:
             self.diagnostics.error("ERG_BAD_PRIMITIVE", f"'{name}': {exc}", line=line)
             return None
-        for code, message in notes:
-            self.diagnostics.warning(code, f"'{name}': {message}", line=line)
         # The solid sits where the box's own points put it, and then wherever
         # ROTATE / TRANSLATE moved the box (its group of faces) since.
         placement = _transformation(solid.centre, solid.rotation)

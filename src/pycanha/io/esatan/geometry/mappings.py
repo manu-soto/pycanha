@@ -718,7 +718,39 @@ class BoxSolid(NamedTuple):
     rotation: npt.NDArray[np.float64]
 
 
-def _scs_box_axes(args: Arguments) -> BoxAxes:
+def _square_to(
+    edge: npt.NDArray[np.float64], axis: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
+    """*edge* without its part along *axis*; as it is, when they are at right angles."""
+    along = float(np.dot(edge, axis))
+    if abs(along) <= _ORTHOGONALITY_TOL * float(np.linalg.norm(edge) * np.linalg.norm(axis)):
+        return edge
+    return edge - axis * (along / float(np.dot(axis, axis)))
+
+
+def _note_moved(
+    notes: list[Note],
+    origin: npt.NDArray[np.float64],
+    edges: Mapping[str, tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]],
+) -> None:
+    """Say which points a shape moves: *edges* gives each from *origin*, as given and as used."""
+    moved = [
+        f"{name} by {float(np.linalg.norm(used - given)):.3g} "
+        f"to [{', '.join(f'{value + 0.0:.6g}' for value in origin + used)}]"
+        for name, (given, used) in edges.items()
+        if not np.array_equal(given, used)
+    ]
+    if moved:
+        notes.append(
+            (
+                "ERG_POINTS_MOVED",
+                "its points do not make a right-handed set at right angles; "
+                f"it is built as ESATAN builds it, moving {' and '.join(moved)}",
+            )
+        )
+
+
+def _scs_box_axes(args: Arguments, _notes: list[Note]) -> BoxAxes:
     """``SHELL_SCS_BOX`` rests on the local XY-plane and rises along +Z."""
     xmin = args.real("xmin", 0.0)
     ymin = args.real("ymin", 0.0)
@@ -730,18 +762,33 @@ def _scs_box_axes(args: Arguments) -> BoxAxes:
     )
 
 
-def _box_axes(args: Arguments) -> BoxAxes:
-    """``SHELL_BOX`` gives an origin and three points, one per edge direction."""
-    origin = args.point("point1")
-    return BoxAxes(
-        origin,
-        args.point("point2") - origin,
-        args.point("point3") - origin,
-        args.point("point4") - origin,
-    )
+def _box_axes(args: Arguments, notes: list[Note]) -> BoxAxes:
+    """``SHELL_BOX`` gives an origin and three points, one per edge direction.
+
+    A box has right angles and right-handed edges whatever its points say.
+    ESATAN keeps the first edge, takes from the second its part along the
+    first, turns the second round when the three are left-handed, and takes
+    from the third its parts along the other two (measured, ESATAN-TMS 2026).
+    """
+    origin, point2, point3, point4 = (args.point(f"point{index}") for index in (1, 2, 3, 4))
+    first = point2 - origin
+    second = _square_to(point3 - origin, first)
+    third = point4 - origin
+    volume = float(np.dot(np.cross(first, second), third))
+    lengths = [float(np.linalg.norm(point - origin)) for point in (point2, point3, point4)]
+    sizes = lengths[0] * lengths[1] * lengths[2]
+    if abs(volume) <= _ORTHOGONALITY_TOL * sizes:
+        msg = "the four points of a box lie in one plane"
+        raise EvaluationError(msg)
+    if volume < 0.0:
+        second = -second
+    third = _square_to(_square_to(third, first), second)
+    edges = {"point3": (point3 - origin, second), "point4": (point4 - origin, third)}
+    _note_moved(notes, origin, edges)
+    return BoxAxes(origin, first, second, third)
 
 
-type BoxAxesBuilder = Callable[[Arguments], BoxAxes]
+type BoxAxesBuilder = Callable[[Arguments, list[Note]], BoxAxes]
 
 #: The two ways a box's frame is given.
 BOXES: dict[str, BoxAxesBuilder] = {
@@ -796,7 +843,7 @@ class PrismCorners(NamedTuple):
         return self.point4 - self.point1
 
 
-def _prism_corners(args: Arguments) -> PrismCorners:
+def _prism_corners(args: Arguments, notes: list[Note]) -> PrismCorners:
     """``SHELL_TRIANGULAR_PRISM`` names the base corners and the extrusion.
 
     The prism is a **right** one.  The fourth point gives the extrusion *height*
@@ -809,19 +856,32 @@ def _prism_corners(args: Arguments) -> PrismCorners:
     has walls of 1, 1 and sqrt(2), and reading the same declaration obliquely
     where the point is 1.0 off the axis gives 1.17, 1.28 and 1.99 -- 30 % more
     surface than the model has, on walls facing the wrong way.
+
+    A height that comes out negative is a prism on the other side of its base,
+    with its points left-handed: ESATAN then takes the third corner to the
+    other side of the first edge (measured, ESATAN-TMS 2026).
     """
     point1, point2, point3, point4 = (args.point(f"point{index}") for index in (1, 2, 3, 4))
     normal = np.cross(point2 - point1, point3 - point1)
     length = float(np.linalg.norm(normal))
-    if length == 0.0:
+    sides = float(np.linalg.norm(point2 - point1) * np.linalg.norm(point3 - point1))
+    if length <= _ORTHOGONALITY_TOL * sides:
         msg = "a prism needs a non-degenerate base triangle"
         raise EvaluationError(msg)
     axis = normal / length
     height = float(np.dot(point4 - point1, axis))
+    if abs(height) <= _ORTHOGONALITY_TOL * float(np.linalg.norm(point4 - point1)):
+        msg = "the four points of a prism lie in one plane"
+        raise EvaluationError(msg)
+    if height < 0.0:
+        first, second = point2 - point1, point3 - point1
+        across = second - first * (float(np.dot(second, first)) / float(np.dot(first, first)))
+        _note_moved(notes, point1, {"point3": (second, second - 2.0 * across)})
+        point3 = point3 - 2.0 * across
     return PrismCorners(point1, point2, point3, point1 + axis * height)
 
 
-def _scs_prism_corners(args: Arguments) -> PrismCorners:
+def _scs_prism_corners(args: Arguments, _notes: list[Note]) -> PrismCorners:
     """``SHELL_SCS_TRIANGULAR_PRISM`` has its ends parallel to the XY-plane.
 
     The apex of the base triangle is the local origin and its two slanted edges
@@ -848,7 +908,7 @@ def _scs_prism_corners(args: Arguments) -> PrismCorners:
 #:
 #: Like a box, a prism has a second reading as a closed solid -- see
 #: :func:`prism_solid` -- which is used only where it cuts.
-PRISMS: dict[str, Callable[[Arguments], PrismCorners]] = {
+PRISMS: dict[str, Callable[[Arguments, list[Note]], PrismCorners]] = {
     "SHELL_TRIANGULAR_PRISM": _prism_corners,
     "SHELL_SCS_TRIANGULAR_PRISM": _scs_prism_corners,
 }
@@ -897,28 +957,13 @@ def prism_solid(corners: PrismCorners) -> Primitive:
     return prism
 
 
-def box_solid(axes: BoxAxes, notes: list[Note]) -> BoxSolid:
+def box_solid(axes: BoxAxes) -> BoxSolid:
     """Build the closed-solid reading of a box, for use as a cutting tool."""
     lengths = [float(np.linalg.norm(edge)) for edge in axes.edges]
     if min(lengths) <= 0.0:
         msg = f"a box needs three non-zero edges, got lengths {lengths}"
         raise EvaluationError(msg)
     directions = [edge / length for edge, length in zip(axes.edges, lengths, strict=True)]
-    skew = max(
-        abs(float(np.dot(directions[first], directions[second])))
-        for first, second in ((0, 1), (0, 2), (1, 2))
-    )
-    if skew > _ORTHOGONALITY_TOL:
-        # A solid cube can only represent a right box; ESATAN squares its own
-        # box up at definition time, so this should not arise from a file it
-        # accepted.
-        notes.append(
-            (
-                "ERG_BOX_NOT_ORTHOGONAL",
-                f"the edges are not orthogonal (worst cosine {skew:.3g}); "
-                "the solid used for cutting squares them up",
-            )
-        )
     return BoxSolid(
         Cube(np.zeros(3), np.array(lengths)),
         axes.origin + sum(axes.edges) / 2.0,

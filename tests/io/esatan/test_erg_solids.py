@@ -17,7 +17,7 @@ import numpy as np
 import pycanha_core as pcc
 import pytest
 
-from pycanha.gmm import GeometryGroup, GeometryGroupCutted, GeometryModel
+from pycanha.gmm import GeometryGroup, GeometryGroupCutted, GeometryItem, GeometryModel
 from pycanha.gmm.mesh import ops as mesh_ops
 
 if TYPE_CHECKING:
@@ -146,9 +146,102 @@ def test_a_box_cutter_removes_exactly_its_own_footprint(tmp_path: Path) -> None:
 
 
 def test_a_skewed_box_cutter_is_reported(tmp_path: Path) -> None:
-    """A cube can only be a right box, so non-perpendicular edges are worth saying."""
+    """A box is a right one whatever its points say, so moving them is worth saying."""
     _, diagnostics = build(tmp_path, SKEWED_BOX)
-    assert "ERG_BOX_NOT_ORTHOGONAL" in diagnostics.codes()
+    assert "ERG_POINTS_MOVED" in diagnostics.codes()
+
+
+def _by_points(kind: str, *points: tuple[float, float, float]) -> str:
+    given = ", ".join(f"point{i} = {list(point)}" for i, point in enumerate(points, start=1))
+    return f"GEOMETRY S;\nS = {kind}({given}, nbase1 = 10, ndelta1 = 1);"
+
+
+def _faces(tmp_path: Path, body: str) -> list[tuple[int, list[float], list[float]]]:
+    """Node, centre and outward normal of every face, all of them flat and with one node."""
+    model, _ = build(tmp_path, body)
+    faces = []
+    for child in model.children_recursive():
+        if isinstance(child, GeometryItem):
+            shape = child.primitive
+            assert isinstance(shape, pcc.gmm.Rectangle)
+            p1, p2, p3 = (np.asarray(p) for p in (shape.p1, shape.p2, shape.p3))
+            normal = np.cross(p2 - p1, p3 - p1)
+            normal /= np.linalg.norm(normal)
+            centre = (p2 + p3) / 2.0
+            node = child.thermal_mesh.node1_start
+            faces.append((node, list(centre.round(12) + 0.0), list(normal.round(12) + 0.0)))
+    return faces
+
+
+_BOX_EDGES = ((1.0, 1.0, 1.0), (2.0, 1.0, 1.0), (1.0, 3.0, 1.0), (1.0, 1.0, 4.0))
+_PRISM_EDGES = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.3, 2.0, 0.0), (0.0, 0.0, 3.0))
+
+
+@pytest.mark.parametrize(
+    ("kind", "given", "used"),
+    [
+        # A second edge off the first one's normal plane, by 0.5 along it.
+        ("SHELL_BOX", (*_BOX_EDGES[:2], (1.5, 3.0, 1.0), _BOX_EDGES[3]), _BOX_EDGES),
+        # A third edge leaning along the first, and along the second.
+        ("SHELL_BOX", (*_BOX_EDGES[:3], (1.5, 1.0, 4.0)), _BOX_EDGES),
+        ("SHELL_BOX", (*_BOX_EDGES[:3], (1.0, 1.5, 4.0)), _BOX_EDGES),
+        # Left-handed: the second edge turns round, and the third stays.
+        ("SHELL_BOX", (*_BOX_EDGES[:2], (1.0, -1.0, 1.0), _BOX_EDGES[3]), _BOX_EDGES),
+        ("SHELL_BOX", (*_BOX_EDGES[:2], (1.5, -1.0, 1.0), _BOX_EDGES[3]), _BOX_EDGES),
+        # A prism whose top is below its base: the third corner crosses the first edge.
+        (
+            "SHELL_TRIANGULAR_PRISM",
+            (*_PRISM_EDGES[:2], (0.3, -2.0, 0.0), _PRISM_EDGES[3]),
+            _PRISM_EDGES,
+        ),
+        (
+            "SHELL_TRIANGULAR_PRISM",
+            (*_PRISM_EDGES[:2], (0.3, -2.0, 0.0), (0.5, 0.2, 3.0)),
+            _PRISM_EDGES,
+        ),
+    ],
+)
+def test_points_out_of_place_make_the_right_shape(
+    tmp_path: Path, kind: str, given: tuple, used: tuple
+) -> None:
+    """A box or a prism is right-handed and upright, with its nodes and outside in place."""
+    expected = _faces(tmp_path, _by_points(kind, *used))
+    assert len(expected) == (6 if kind == "SHELL_BOX" else 3)
+    assert _faces(tmp_path, _by_points(kind, *given)) == [
+        (node, pytest.approx(centre), pytest.approx(normal)) for node, centre, normal in expected
+    ]
+    _, diagnostics = build(tmp_path, _by_points(kind, *given))
+    assert "ERG_POINTS_MOVED" in diagnostics.codes()
+    _, diagnostics = build(tmp_path, _by_points(kind, *used))
+    assert "ERG_POINTS_MOVED" not in diagnostics.codes()
+
+
+@pytest.mark.parametrize(
+    ("kind", "points"),
+    [
+        ("SHELL_BOX", (*_BOX_EDGES[:3], (1.5, 2.0, 1.0))),
+        # The first three in a line, but for the last digit of a double.
+        ("SHELL_BOX", ((0.1, 0.7, 0.3), (0.2, 0.9, 0.6), (0.4, 1.3, 1.2), (0.3, 0.0, 1.7))),
+        ("SHELL_TRIANGULAR_PRISM", (*_PRISM_EDGES[:3], (0.5, 0.5, 0.0))),
+        (
+            "SHELL_TRIANGULAR_PRISM",
+            ((0.1, 0.7, 0.3), (0.2, 0.9, 0.6), (0.4, 1.3, 1.2), (0.3, 0.0, 1.7)),
+        ),
+    ],
+)
+def test_points_in_one_plane_make_no_solid(tmp_path: Path, kind: str, points: tuple) -> None:
+    model, diagnostics = build(tmp_path, _by_points(kind, *points))
+    assert "ERG_BAD_PRIMITIVE" in diagnostics.codes()
+    assert not [c for c in model.children_recursive() if isinstance(c, GeometryItem)]
+
+
+def test_a_point_moved_by_its_rounding_says_how_far(tmp_path: Path) -> None:
+    # Turned 30 degrees, with the points written to six decimals.
+    points = ((0.0, 0.0, 0.0), (0.866025, 0.5, 0.0), (-0.15, 0.259808, 0.0), (0.0, 0.0, 1.0))
+    _, diagnostics = build(tmp_path, _by_points("SHELL_BOX", *points))
+    (moved,) = [d.message for d in diagnostics if d.code == "ERG_POINTS_MOVED"]
+    # What point3 has along the first edge, by hand: (0.129904 - 0.12990375) / 1.
+    assert "point3 by 2.5e-07 to" in moved
 
 
 def test_the_faces_of_a_box_carry_its_attributes(tmp_path: Path) -> None:

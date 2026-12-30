@@ -783,20 +783,45 @@ def test_a_box_or_a_prism_keeps_what_it_encloses(tmp_path: Path, tool: str, kept
 
 
 @pytest.mark.parametrize(
-    "tool",
+    ("tool", "kept"),
     [
-        # The prism's points listed the other way round: the top is below the base.
-        "TOOL = SHELL_TRIANGULAR_PRISM(point1 = [0.1, 0.1, -0.1], point2 = [0.1, 0.5, -0.1], "
-        "point3 = [0.6, 0.1, -0.1], point4 = [0.1, 0.1, 0.1]);",
-        # The box's third edge points down: a left-handed set.
-        "TOOL = SHELL_BOX(point1 = [0.2, 0.1, 0.1], point2 = [0.6, 0.1, 0.1], "
-        "point3 = [0.2, 0.6, 0.1], point4 = [0.2, 0.1, -0.1]);",
+        # The top is below the base: the third corner goes to x = -0.4, and
+        # the plate holds the triangle from x = 0 of it, 0.1 wide.
+        (
+            "TOOL = SHELL_TRIANGULAR_PRISM(point1 = [0.1, 0.1, -0.1], point2 = [0.1, 0.5, -0.1], "
+            "point3 = [0.6, 0.1, -0.1], point4 = [0.1, 0.1, 0.1]);",
+            0.5 * 0.1 * (0.4 + 0.4 * 0.8),
+        ),
+        # The third edge points down: the second goes to y = -0.4, and the
+        # plate holds the box from y = 0 up to 0.1.
+        (
+            "TOOL = SHELL_BOX(point1 = [0.2, 0.1, 0.1], point2 = [0.6, 0.1, 0.1], "
+            "point3 = [0.2, 0.6, 0.1], point4 = [0.2, 0.1, -0.1]);",
+            0.4 * 0.1,
+        ),
     ],
     ids=["prism", "box"],
 )
-def test_a_keeping_cutter_given_left_handed_is_refused_and_cuts_nothing(
-    tmp_path: Path, tool: str
+def test_a_keeping_cutter_given_left_handed_is_turned_round(
+    tmp_path: Path, tool: str, kept: float
 ) -> None:
+    body = f"{_FLAT_PLATE}GEOMETRY TOOL;\n{tool}\nGEOMETRY CUT;\nCUT = FLAT - TOOL;\n"
+    model, diagnostics = build(tmp_path, body, "CUT")
+    assert "ERG_POINTS_MOVED" in diagnostics.codes()
+    area = float(np.sum(pcc.gmm.compute_areas(model.get_cut_group("CUT").mesh)))
+    assert area == pytest.approx(kept, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "TOOL = SHELL_SCS_BOX(xmin = 0.6, xmax = 0.2, ymax = 0.5, height = 0.1);",
+        "TOOL = SHELL_SCS_TRIANGULAR_PRISM(beta = 0.5, gamma_min = 45.0, gamma_max = 90.0, "
+        "hmin = 0.1, hmax = -0.1);",
+    ],
+    ids=["box", "prism"],
+)
+def test_a_keeping_cutter_with_its_limits_backwards_cuts_nothing(tmp_path: Path, tool: str) -> None:
     body = f"{_FLAT_PLATE}GEOMETRY TOOL;\n{tool}\nGEOMETRY CUT;\nCUT = FLAT - TOOL;\n"
     model, diagnostics = build(tmp_path, body, "CUT")
     assert "ERG_CUTTER_POINTS" in diagnostics.codes()
