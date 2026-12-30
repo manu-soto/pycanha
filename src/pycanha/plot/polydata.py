@@ -15,15 +15,20 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import matplotlib as mpl
 import numpy as np
 import pycanha_core as pcc
-import pyvista as pv
+
+from ._viewer import LazyModule
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    import matplotlib as mpl
     import numpy.typing as npt
+    import pyvista as pv
+else:
+    mpl = LazyModule("matplotlib")
+    pv = LazyModule("pyvista")
 
 _TriMesh = (pcc.gmm.TriMeshD, pcc.gmm.TriMeshF)
 

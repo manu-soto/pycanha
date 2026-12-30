@@ -58,7 +58,7 @@ class ThermalModel(pcc.tmm.ThermalModel):
         """
         # Imported on use, so a headless script that never opens a window does
         # not pay for the Qt widgets.
-        return import_module("pycanha.plot.window").explore(self)
+        return import_module("pycanha.plot").explore(self)
 
     def read_tmd(
         self,

@@ -11,14 +11,19 @@ it embeds a plotter in a Qt window instead - but both share
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pycanha_core as pcc
-import pyvista as pv
 
 from . import picking
+from ._viewer import LazyModule
 from .polydata import colorize_categorical, resolve_mesh, to_polydata
+
+if TYPE_CHECKING:
+    import pyvista as pv
+else:
+    pv = LazyModule("pyvista")
 
 
 def build_plotter(

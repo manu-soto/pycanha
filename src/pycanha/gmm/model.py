@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pycanha_core as pcc
-import pyvista as pv
 
 from ..plot import picking, polydata, properties
+from ..plot._viewer import LazyModule
 from ..plot.render import render
 from ..plot.scene import face_items
 from .io import GeometryIo
@@ -31,6 +31,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     import numpy.typing as npt
+    import pyvista as pv
+else:
+    pv = LazyModule("pyvista")
 
 
 def _item_node_numbers(item: pcc.gmm.GeometryItem) -> list[int]:
@@ -208,7 +211,7 @@ class GeometryModel(pcc.gmm.GeometryModel):
         """
         # Imported here rather than at module scope: this module is what every
         # `model.plot()` goes through, and the viewer pulls in the Qt widgets.
-        return import_module("pycanha.plot.window").explore(self)
+        return import_module("pycanha.plot").explore(self)
 
     def plot_node_range(
         self,

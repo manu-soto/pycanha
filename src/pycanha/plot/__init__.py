@@ -21,10 +21,10 @@ split so that everything except the widgets is testable without a display:
 
 from __future__ import annotations
 
-from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 from . import edges, picking, polydata, properties, results, scene, state
+from ._viewer import viewer_import
 from .picking import FaceInfo, face_info, format_face_info
 from .polydata import (
     categorical_colors,
@@ -61,7 +61,7 @@ _WINDOW_EXPORTS = ("ViewerWindow", "explore")
 def __getattr__(name: str) -> Any:
     """Import the viewer only when something actually asks for it."""
     if name in _WINDOW_EXPORTS:
-        value = getattr(import_module(".window", __name__), name)
+        value = getattr(viewer_import(f"{__name__}.window"), name)
         globals()[name] = value
         return value
     msg = f"module {__name__!r} has no attribute {name!r}"
