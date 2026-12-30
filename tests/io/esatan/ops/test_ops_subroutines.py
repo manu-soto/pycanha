@@ -111,6 +111,25 @@ def test_a_string_function_returns_its_length(head: str, declared: str, value: s
     assert tm.tmm.nodes.get_qi(1) == 7.0
 
 
+@pytest.mark.parametrize("declared", ["CHARACTER*3 C", "CHARACTER C*3"])
+def test_a_text_argument_has_the_length_the_routine_declares(declared: str) -> None:
+    tm, interpreter = _model({})
+    routine = ("SUBROUTINE CODE(C, N)", declared, "INTEGER N", "N = 0")
+    body = ("IF (C .EQ. 'ABC') N = 1", "C = 'xyzw'", "RETURN", "END")
+    define(interpreter, parse_subroutines(fixed_form(*routine, *body)))
+    calls = ("CHARACTER*8 LONG", "CHARACTER*2 TINY", "INTEGER N", "LONG = 'ABCDEFGH'")
+    checks = (
+        "CALL CODE(LONG, N)",
+        "IF (N .EQ. 1 .AND. LONG .EQ. 'xyzDEFGH') QI1 = 7.0D0",
+        # One shorter than declared stays as it is.
+        "TINY = 'AB'",
+        "CALL CODE(TINY, N)",
+        "IF (N .EQ. 0 .AND. TINY .EQ. 'xy') QI2 = 7.0D0",
+    )
+    interpreter.run(parse_block(fixed_form(*calls, *checks)))
+    assert (tm.tmm.nodes.get_qi(1), tm.tmm.nodes.get_qi(2)) == (7.0, 7.0)
+
+
 @pytest.mark.parametrize(
     ("head", "declared", "value"),
     [
