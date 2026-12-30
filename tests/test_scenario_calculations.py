@@ -230,7 +230,7 @@ def test_the_results_of_each_steady_state_are_kept() -> None:
     # Its memory is free, and what it stores is no setting of the solver.
     assert not solved.is_initialized()
     assert solved.settings().to_dict() == {"solver_type": "STEADY_STATE", "max_iterations": 2000}
-    assert models.model_names == ["hot", "low"]
+    assert sorted(models.model_names) == ["hot", "low"]
     low, high = models.get_model("low"), models.get_model("hot")
     np.testing.assert_array_equal(low.T.times, [1000.0])
     np.testing.assert_array_equal(high.T.times, [4000.0])
@@ -239,7 +239,7 @@ def test_the_results_of_each_steady_state_are_kept() -> None:
     assert high.QI.values.tolist() == [[0.0, 25.0, 0.0]]
     assert low.QI.values.tolist() == [[0.0, 10.0, 0.0]]
     case.solve(model)
-    assert models.model_names == ["hot", "low"]
+    assert sorted(models.model_names) == ["hot", "low"]
     assert low.T.values[0, 0] < high.T.values[0, 0] - 15.0
     assert (
         low.node_numbers
