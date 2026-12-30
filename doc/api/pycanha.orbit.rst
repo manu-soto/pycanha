@@ -33,6 +33,10 @@ Orbits
    :members:
 
 .. autofunction:: read_oem
+.. autofunction:: read_tle
+
+.. autoclass:: TwoLineElements
+   :members:
 
 .. autofunction:: sun_synchronous_inclination
 .. autofunction:: grid

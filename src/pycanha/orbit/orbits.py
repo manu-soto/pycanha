@@ -11,7 +11,8 @@ keep counting past 360 degrees for multi-revolution arcs.
 
 An :class:`Ephemeris` gives the positions and velocities directly, one row per
 time of the clock, in the inertial frame of :mod:`pycanha.orbit.bodies`; those
-of a real mission are read by :mod:`pycanha.orbit.oem`.
+of a real mission are read by :mod:`pycanha.orbit.oem` and
+:mod:`pycanha.orbit.tle`.
 """
 
 from __future__ import annotations

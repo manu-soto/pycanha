@@ -91,10 +91,20 @@ which starts at the first or at the ``epoch`` given.
    tl = mission.timeline()                       # at the rows of the file
    tl = mission.timeline(times=orb.grid(0.0, 5570.0, step=60.0))      # or between them
 
+:func:`~pycanha.orbit.read_tle` reads two-line element sets.
+:meth:`TwoLineElements.ephemeris <pycanha.orbit.TwoLineElements.ephemeris>`
+propagates one with SGP4, the theory its elements belong to, at the times given.
+It needs the ``sgp4`` package: ``pip install pycanha[tle]``.
+
+.. code-block:: python
+
+   (elements,) = orb.read_tle("iss.tle")
+   orbit = elements.ephemeris(orb.grid(0.0, elements.period, step=30.0))
+
 These orbits do not end exactly where they started: write their loads with
 ``periodic=False``, or with a wider ``end_tolerance``.
 
-**Frames.** They come out on the mean equator and equinox of J2000 (EME2000),
+**Frames.** Both come out on the mean equator and equinox of J2000 (EME2000),
 where ``Sun(epoch=...)`` is too. An OEM may be in EME2000, ICRF or GCRF, whose
 axes agree within 0.03 arcseconds, or on the equator and equinox of a date
 (``TOD``, ``MOD``, ``TEME``), which are turned within 0.4 arcseconds: 13 m in a
@@ -113,6 +123,9 @@ power of the step: about 100 m with the four minutes of the ISS files of NASA.
 A file whose rows do not tell the path between them within about 0.1 degrees,
 because some are missing or wrong or they are over 50 degrees of orbit apart,
 raises an error.
+SGP4 is within about 1 km near the date of its elements; in three orbits of 29
+December 2026 it stays within 1.1 km of NASA's own ephemeris of the ISS. Five
+days later it is 20 to 35 km away, 0.3 degrees along the orbit.
 
 To follow a shadow edge closely, add times on both sides of each event:
 
