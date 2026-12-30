@@ -63,7 +63,9 @@ def build(
         ir_emissivity=_real(spec, "planet_infra_red_emissivity"),
     )
     override = _real(spec, "solar_const_override")
-    rays_from = _real(spec, "sun_distance_override")
+    # The source tool ignores the distance the rays come from for a Sun with a size.
+    finite = spec.value("sun_size_finite") is True
+    rays_from = 0.0 if finite else _real(spec, "sun_distance_override")
     light_distance = rays_from if rays_from > 0.0 else (PARITY_LIGHT_DISTANCE if esatan else None)
     sun = orb.Sun(
         right_ascension=_real(spec, "sun_alpha"),
