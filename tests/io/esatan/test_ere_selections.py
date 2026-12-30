@@ -164,6 +164,56 @@ def test_a_value_set_on_its_own_replaces_the_definitions(tmp_path: Path) -> None
     assert hot.arguments["value"] == Reference("PROPERTY", "ramp")
 
 
+def test_a_condition_changed_for_the_next_case_keeps_its_value_in_the_first(
+    tmp_path: Path,
+) -> None:
+    def written(case: str, *, only_saved: bool = False) -> str:
+        return (
+            f"SET_BOUNDARY_CONDITION(boundary_condition = wall, applies = yes, "
+            f"analysis_case = {case});\n"
+            f'GENERATE_ANALYSIS_FILE(analysis_case = {case}, results = "GL", environment = 9, '
+            f"inactive = 8{', save_only = TRUE' if only_saved else ''});\n"
+        )
+
+    def value(case: str | None) -> object:
+        record = result.session.condition("wall", case)
+        assert record is not None
+        return record.arguments["value"]
+
+    result = read(
+        tmp_path,
+        'BOUNDARY_CONDITION wall;\nwall = TEMPERATURE(reference = "p", value = 20.0);\n'
+        + written("A")
+        + "wall.VALUE = 80.0;\n"
+        + written("B")
+        + 'wall = TEMPERATURE(reference = "p", value = 50.0);\n'
+        + written("A", only_saved=True),
+    )
+    # What the files of A and B hold; the last call writes none.
+    assert (value("A"), value("B"), value(None)) == (20.0, 80.0, 50.0)
+
+
+def test_a_case_keeps_the_property_its_condition_names(tmp_path: Path) -> None:
+    result = read(
+        tmp_path,
+        "PROPERTY ramp;\nREAL one[2, 2] = {0.0, 20.0, 10.0, 20.0};\n"
+        "REAL two[2, 2] = {0.0, 80.0, 10.0, 80.0};\n"
+        'ramp = DEFINE_PROPERTY(dependence = "TIME", data = one);\n'
+        'BOUNDARY_CONDITION wall;\nwall = TEMPERATURE(reference = "p", value = ramp);\n'
+        "SET_BOUNDARY_CONDITION(boundary_condition = wall, applies = yes, analysis_case = A);\n"
+        'GENERATE_ANALYSIS_FILE(analysis_case = A, results = "GL", environment = 9, '
+        'inactive = 8);\nramp = DEFINE_PROPERTY(dependence = "TIME", data = two);\n'
+        "DELETE wall;\n",
+    )
+    session = result.session
+    assert session.analysis_cases["A"].written_properties["ramp"].data.rows()[0][1] == 20.0
+    assert session.properties["ramp"].data.rows()[0][1] == 80.0
+    # The case has its condition, though the name has none now.
+    assert session.condition("wall") is None
+    assert session.condition("wall", "A") is not None
+    assert "ERE_SELECTION_UNDEFINED" not in result.diagnostics.counts()
+
+
 def test_the_deprecated_total_heat_load_is_read_as_its_current_name(tmp_path: Path) -> None:
     result = read(
         tmp_path,

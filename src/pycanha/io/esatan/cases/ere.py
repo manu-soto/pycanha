@@ -621,6 +621,21 @@ def _generate_analysis_file(
         state.environment_property = (
             (given, _property_table(executor.session, given)) if isinstance(given, str) else None
         )
+        # So for the conditions it selects.
+        selections = state.selections()
+        chosen = (*selections.boundary_conditions, *selections.capacitance_overrides)
+        records = {name: executor.session.condition(name) for name in chosen}
+        state.written_conditions = {
+            name: record for name, record in records.items() if record is not None
+        }
+        named = {
+            value.name
+            for record in state.written_conditions.values()
+            for value in record.arguments.values()
+            if isinstance(value, Reference) and value.kind == "PROPERTY"
+        }
+        properties = executor.session.properties
+        state.written_properties = {name: properties[name] for name in named & properties.keys()}
     state.enclosure = _single_enclosure(executor, state)
     if state.value("GENERATE.REF_AVERAGED") is False:
         deviation = state.value("GENERATE.REF_DEVIATION")
@@ -824,7 +839,7 @@ def _check_selections(executor: _EreExecutor, state: AnalysisCaseState) -> None:
         for name, applies in names.items():
             if not applies and kind in ("BOUNDARY_CONDITION", "CAPACITANCE_OVERRIDE"):
                 continue
-            if executor.session.condition(name) is None:
+            if executor.session.condition(name, state.name) is None:
                 executor.diagnostics.error(
                     "ERE_SELECTION_UNDEFINED",
                     f"analysis case {state.name} selects {kind} '{name}', which is declared "

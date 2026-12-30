@@ -234,8 +234,16 @@ class WorkbenchSession:
     conditions: dict[str, ConditionRecord] = field(default_factory=dict)
     """Boundary conditions and capacitance overrides a case file defined, by name."""
 
-    def condition(self, name: str) -> ConditionRecord | None:
-        """The definition *name* holds, from a case file or from the geometry; None if none."""
+    def condition(self, name: str, case: str | None = None) -> ConditionRecord | None:
+        """The definition *name* holds, from a case file or from the geometry; None if none.
+
+        It may be given again, or its value changed, between the analysis files
+        of two cases.  With the analysis case *case*, the definition is the one
+        its file was last written with; the properties it names, as they were
+        then, are in the case's ``written_properties``.
+        """
+        if case is not None and name in self.analysis_cases[case].written_conditions:
+            return self.analysis_cases[case].written_conditions[name]
         found = self.conditions.get(name)
         if found is not None or self.deferred is None:
             return found
