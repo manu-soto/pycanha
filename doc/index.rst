@@ -48,6 +48,12 @@ package is the Python API on top of it.
 
       Runnable examples with their output, including interactive 3D scenes.
 
+   .. grid-item-card:: Verification
+      :link: verification
+      :link-type: doc
+
+      Problems with a known answer, and how close pycanha comes to it.
+
 .. toctree::
    :maxdepth: 2
    :hidden:
@@ -57,3 +63,4 @@ package is the Python API on top of it.
    import_export/index
    api/index
    auto_examples/index
+   verification
