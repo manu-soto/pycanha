@@ -1348,16 +1348,19 @@ class _Builder:
                 x, y, z = as_vector(args.raw("origin") or ())
                 node.position = np.array([x, y, z], dtype=np.float64)
             if {"bulk", "volume"} <= given:
-                node.bulk = self._lookup_bulk(call, args, "bulk", line)
-                node.volume = args.real("volume", 0.0)
+                bulk = self._lookup_bulk(call, args, "bulk", line)
+                if bulk is None:  # the core's node takes no None
+                    reason = "its bulk is not defined"
+                elif "volume" not in args:
+                    reason = "its volume is not defined"
+                else:
+                    node.bulk, node.volume = bulk, args.real("volume")
             elif "capacitance_override" in given:
                 node.capacitance = args.real("capacitance_override")
         except EvaluationError as exc:
             reason = f"{exc} (a property table as capacitance_override is not read)"
         if not ({"bulk", "volume"} <= given or "capacitance_override" in given):
             reason = "it needs a bulk and a volume, or a capacitance_override, for its capacity"
-        elif {"bulk", "volume"} <= given and node.bulk is None and not reason:
-            reason = "its bulk is not defined"
         if reason:
             self._skipped[name] = call.name
             self.diagnostics.error(
