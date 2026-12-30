@@ -13,6 +13,7 @@ from .. import log
 from ..orbit.eclipse import _EVENT_NAMES, EclipseModel
 from ..orbit.orbits import Keplerian
 from . import _file
+from .heaters import Heater
 from .modes import EVENTS, ModeChange, ModeTables, OperatingMode, write_modes
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ _FOREVER: Final = 1e12
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Scenario:
-    """A mission, the positions to evaluate it at, the operating modes and their changes.
+    """A mission, the positions to evaluate it at, the heaters, the modes and their changes.
 
     ``anomalies``, ``times``, ``eclipse_offset`` and ``event_step`` are those of
     :meth:`Mission.timeline() <pycanha.orbit.Mission.timeline>`. Without a
@@ -58,13 +59,18 @@ class Scenario:
     event_step: float = 0.1
     periodic: bool = True
     period: float | None = None
+    heaters: Sequence[Heater] = ()
     modes: Sequence[OperatingMode] = ()
     start: str | None = None
     changes: Sequence[ModeChange] = ()
 
     def __post_init__(self) -> None:
-        for name in ("modes", "changes"):
-            object.__setattr__(self, name, tuple(getattr(self, name)))
+        for name, kind in (("heaters", Heater), ("modes", OperatingMode), ("changes", ModeChange)):
+            listed = tuple(getattr(self, name))
+            if not all(isinstance(item, kind) for item in listed):
+                msg = f"the {name} of a scenario are each a {kind.__name__}, got {listed!r}"
+                raise TypeError(msg)
+            object.__setattr__(self, name, listed)
         for name in ("anomalies", "times"):
             given = getattr(self, name)
             if given is not None:
@@ -73,8 +79,16 @@ class Scenario:
                 object.__setattr__(self, name, values)
 
         names = [mode.name for mode in self.modes]
-        if len({name.lower() for name in names}) != len(names):
-            msg = f"two modes have the same name, whatever the case: {', '.join(names)}"
+        heaters = [heater.name for heater in self.heaters]
+        for what, given in (("modes", names), ("heaters", heaters)):
+            if len({name.lower() for name in given}) != len(given):
+                msg = f"two {what} have the same name, whatever the case: {', '.join(given)}"
+                raise ValueError(msg)
+        unknown = sorted({name for mode in self.modes for name in mode.heaters} - {*heaters})
+        if unknown:
+            msg = (
+                f"no heater is named {', '.join(unknown)}; they are {', '.join(heaters) or 'none'}"
+            )
             raise ValueError(msg)
         used = [change.mode for change in self.changes]
         used += [] if self.start is None else [self.start]
@@ -133,17 +147,20 @@ class Scenario:
         return self._resolved()[0]
 
     def write(self, model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel) -> ModeTables:
-        """Write the modes and their dissipations into ``model``.
+        """Write the modes, their dissipations and their heaters into ``model``.
 
         Each mode is a table of time and the ``QI`` of each node of a mode a
-        formula of them (see :mod:`pycanha.scenario`). They replace what an
-        earlier write left, and a load the node held: ``replaced`` lists those.
+        formula of them (see :mod:`pycanha.scenario`). A heater is a thermostat
+        on the ``QR`` of its nodes, or one for each pair of temperatures its
+        modes give it. They replace what an earlier write left, and a load the
+        node held: ``replaced`` lists those.
+
         The orbital loads of :meth:`timeline` are written on their own, with
         :meth:`OrbitalLoads.write() <pycanha.orbit.OrbitalLoads.write>` and the
         same period.
 
         Nothing in the model changes when a node, a formula or a name is
-        refused, or a node whose ``QI`` has a formula of the user.
+        refused, or a load has a formula of the user.
         """
         schedule, end = self._resolved()
         by_time = bool(self.changes) and all(change.time is not None for change in self.changes)
@@ -152,7 +169,7 @@ class Scenario:
                 f"the mode {self.start} is never on: a periodic scenario starts in the mode of "
                 f"its last change, so it needs a change back to {self.start}"
             )
-        return write_modes(model, tuple(self.modes), schedule, end, periodic=self.periodic)
+        return write_modes(model, self.modes, self.heaters, schedule, end, periodic=self.periodic)
 
     def save(self, filepath: str | Path) -> None:
         """Write the scenario to a JSON file, which :meth:`load` reads back whole.

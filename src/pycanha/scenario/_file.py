@@ -12,6 +12,7 @@ import numpy as np
 
 from .. import __version__
 from .. import orbit as orb
+from .heaters import Heater, Thermostat
 from .modes import ModeChange, OperatingMode
 
 if TYPE_CHECKING:
@@ -34,6 +35,8 @@ _CLASSES: Final[dict[str, type]] = {
         orb.Pointing,
         orb.LocalFrame,
         orb.Euler,
+        Heater,
+        Thermostat,
         OperatingMode,
         ModeChange,
     )
@@ -93,7 +96,8 @@ def _decoded(value: Any) -> Any:
     if not isinstance(value, dict):
         return value
     given = {name: _decoded(item) for name, item in value.items()}
-    if "type" not in given:
+    # A heater may be called type, and then this is what a mode gives it.
+    if not isinstance(given.get("type"), str):
         return given
     kind = given.pop("type")
     if kind not in _CLASSES:
@@ -110,7 +114,10 @@ def _checked(cls: type, given: dict[str, Any]) -> dict[str, Any]:
             msg = f"a {cls.__name__} has no {name}; it has {', '.join(kinds)}"
             raise ValueError(msg)
         wanted = _PLAIN.get(kinds[name]) or _CLASSES.get(kinds[name])
-        if wanted is not None and not isinstance(value, wanted):
+        if wanted is not None and not (
+            # A bool is an int, but no number of a file.
+            isinstance(value, wanted) and isinstance(value, bool) == (wanted is bool)
+        ):
             msg = f"the {name} of a {cls.__name__} is a {kinds[name]}, got {value!r}"
             raise ValueError(msg)
     return given

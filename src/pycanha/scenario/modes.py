@@ -1,9 +1,10 @@
-"""The operating modes of a spacecraft, and their dissipations in a thermal model."""
+"""The operating modes of a spacecraft, and what they put in a thermal model."""
 
 from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
@@ -13,9 +14,11 @@ import pycanha_core as pcc
 from .. import log
 from ..orbit.eclipse import _EVENT_NAMES
 from ..tmm import keys as node_keys
+from .heaters import PREFIX as HEATER_PREFIX
+from .heaters import Heater, Thermostat, model_thermostats, node_of, other_load
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Sequence
 
 __all__ = ["EVENTS", "POWER_FACTOR", "ModeChange", "ModeTables", "OperatingMode", "remove_modes"]
 
@@ -30,15 +33,18 @@ EVENTS: Final = tuple(kind for pair in _EVENT_NAMES.values() for kind in pair)
 
 @dataclass(frozen=True)
 class OperatingMode:
-    """What each node dissipates while the mode is on; a node left out, nothing.
+    """What each node dissipates and how each heater works while the mode is on.
 
     ``power`` gives, by node (``12``, or ``"panel:5"`` for a node of a
     submodel), a number [W] or a formula of the model's parameters
-    (``"p_radio / 2"``). The name is a word of letters, digits and underscores.
+    (``"p_radio / 2"``). A node left out dissipates nothing. ``heaters`` gives,
+    by the name of a :class:`Heater`, its :class:`Thermostat`; a heater left out
+    is off. The name is a word of letters, digits and underscores.
     """
 
     name: str
     power: Mapping[Any, float | str] = field(default_factory=dict)
+    heaters: Mapping[str, Thermostat] = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_]+", self.name):
@@ -54,7 +60,14 @@ class OperatingMode:
         if len(checked) != len(self.power):
             msg = f"mode {self.name}: a node is given twice, as a number and as text"
             raise ValueError(msg)
+        if not isinstance(self.heaters, Mapping) or not all(
+            isinstance(heater, str) and isinstance(thermostat, Thermostat)
+            for heater, thermostat in self.heaters.items()
+        ):
+            msg = f"mode {self.name}: heaters gives a Thermostat by name, got {self.heaters!r}"
+            raise TypeError(msg)
         object.__setattr__(self, "power", checked)
+        object.__setattr__(self, "heaters", dict(self.heaters))
 
     @property
     def table(self) -> str:
@@ -98,13 +111,15 @@ class ModeTables:
     """What :meth:`Scenario.write` did to a model.
 
     ``schedule`` is :meth:`Scenario.schedule`. ``nodes`` counts the nodes with a
-    dissipation. ``removed`` are the tables of an earlier write that this one
-    has not, and ``replaced`` the loads [W] that nodes held from elsewhere,
-    which the modes now give.
+    dissipation, and ``thermostats`` are the names, in ``model.tmm.heaters``, of
+    those written for each heater. ``removed`` are the tables of an earlier write
+    that this one has not, and ``replaced`` the loads [W] that nodes held from
+    elsewhere, which the modes or their heaters now give.
     """
 
     schedule: tuple[tuple[float, str], ...]
     nodes: int
+    thermostats: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     removed: tuple[str, ...] = ()
     replaced: tuple[tuple[str, float], ...] = ()
 
@@ -112,6 +127,7 @@ class ModeTables:
 def write_modes(
     model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel,
     modes: Sequence[OperatingMode],
+    heaters: Sequence[Heater],
     schedule: tuple[tuple[float, str], ...],
     end: float,
     *,
@@ -124,11 +140,17 @@ def write_modes(
     tmm = model.tmm if isinstance(model, pcc.tmm.ThermalModel) else model
     params, formulas = tmm.parameters, tmm.formulas
     targets = _targets(tmm, modes)
+    thermostats = model_thermostats(tmm, heaters, {mode.name: mode.heaters for mode in modes})
+    # What each table is worth from each time of the schedule on.
+    values = {mode.table: [float(name == mode.name) for _, name in schedule] for mode in modes}
+    values |= {t.name: [t.power.get(name, 0.0) for _, name in schedule] for t in thermostats}
+    if len(values) != len(modes) + len(thermostats):
+        msg = "two heaters have thermostats of the same name; rename one of them"
+        raise ValueError(msg)
     old, driven = _written(tmm), _driven(tmm)
-    taken = [m.table for m in modes if params.contains(m.table) or params.has_table(m.table)]
-    taken = [name for name in taken if name not in old]
+    taken = [name for name in values if name not in old and _is_taken(tmm, name)]
     if taken:
-        msg = f"the model already has {', '.join(taken)}, which is no table of a mode"
+        msg = f"the model already has {', '.join(taken)}, which no scenario wrote"
         raise ValueError(msg)
     if params.contains(POWER_FACTOR) and not (
         isinstance(params.get_parameter(POWER_FACTOR), float) and not params.has_table(POWER_FACTOR)
@@ -140,22 +162,27 @@ def write_modes(
     if user:
         msg = f"{', '.join(user[:5])} already has a formula, which the modes would replace"
         raise ValueError(msg)
+    heated = _heated(tmm, tmm.heaters.names) if thermostats else set()
+    for thermostat in thermostats:
+        loads = (n for n in thermostat.definition.nodes.loads if n not in heated)
+        others |= {t.string_representation(): t for t in (other_load(tmm, n) for n in loads)}
     held = {name: float(target.get_value()) for name, target in others.items()}
 
     _clear(tmm)
     beyond = pcc.tmm.ExtrapolationMethod
     x = np.array([*(time for time, _ in schedule), end])
-    for mode in modes:
-        on = [float(name == mode.name) for _, name in schedule]
+    for name, of_times in values.items():
         table = pcc.tmm.LookupTable1D(
             x,
-            np.array([*on, on[0] if periodic else on[-1]]),
+            np.array([*of_times, of_times[0] if periodic else of_times[-1]]),
             pcc.tmm.InterpolationMethod.STEP,
             beyond.PERIODIC if periodic else beyond.CONSTANT,
         )
-        params.add_table(mode.table, table)
-    if modes:
-        params.add_parameter(_WRITTEN, " ".join(mode.table for mode in modes))
+        params.add_table(name, table)
+    if values:
+        params.add_parameter(_WRITTEN, " ".join(values))
+    for thermostat in thermostats:
+        tmm.heaters.define(thermostat.name, thermostat.definition)
     if targets and not params.contains(POWER_FACTOR):
         params.add_parameter(POWER_FACTOR, 1.0)
     for target, expression in targets.values():
@@ -164,14 +191,17 @@ def write_modes(
     replaced = tuple((name, load) for name, load in held.items() if load != 0.0)
     if replaced:
         log.warning(
-            f"the operating modes give the load of {len(replaced)} node(s) that held another, "
-            f"first {replaced[0][0]} = {replaced[0][1]:g} W"
+            f"the operating modes give {len(replaced)} load(s) that held another value, first "
+            f"{replaced[0][0]} = {replaced[0][1]:g} W"
         )
-    now = {mode.table for mode in modes}
+    names: dict[str, tuple[str, ...]] = {heater.name: () for heater in heaters}
+    for thermostat in thermostats:
+        names[thermostat.heater] += (thermostat.name,)
     return ModeTables(
         schedule=schedule,
         nodes=len(targets),
-        removed=tuple(name for name in old if name not in now),
+        thermostats=names,
+        removed=tuple(name for name in old if name not in values),
         replaced=replaced,
     )
 
@@ -183,7 +213,7 @@ def remove_modes(model: pcc.tmm.ThermalModel | pcc.tmm.ThermalMathematicalModel)
     the number of modes removed.
     """
     tmm = model.tmm if isinstance(model, pcc.tmm.ThermalModel) else model
-    count = len(_written(tmm))
+    count = len(_written(tmm, _PREFIX))
     _clear(tmm)
     if count and tmm.parameters.contains(POWER_FACTOR) and not _factor_readers(tmm):
         tmm.parameters.remove_parameter(POWER_FACTOR)
@@ -197,7 +227,7 @@ def _targets(
     powers: dict[int, dict[str, str]] = {}
     for mode in modes:
         for node, power in mode.power.items():
-            of_node = powers.setdefault(_node_key(tmm, node), {})
+            of_node = powers.setdefault(node_of(tmm, node, "has a power in a mode"), {})
             if mode.table in of_node:
                 msg = f"mode {mode.name}: node {node} is given twice"
                 raise ValueError(msg)
@@ -228,22 +258,25 @@ def _check_power(
         raise ValueError(msg)
 
 
-def _node_key(tmm: pcc.tmm.ThermalMathematicalModel, node: str) -> int:
-    try:
-        node_key = node_keys.parse(tmm, node)
-    except ValueError:
-        node_key = None
-    if node_key is None or not node_keys.is_node(tmm, node_key):
-        msg = f"the model has no node {node}, which has a power in a mode"
-        raise ValueError(msg)
-    return node_key
-
-
-def _written(tmm: pcc.tmm.ThermalMathematicalModel) -> list[str]:
-    """The tables of modes that the last write left in the model."""
+def _written(tmm: pcc.tmm.ThermalMathematicalModel, prefix: str = "") -> list[str]:
+    """The tables that the last write left in the model, those of modes or heaters by prefix."""
     if not tmm.parameters.contains(_WRITTEN):
         return []
-    return str(tmm.parameters.get_parameter(_WRITTEN)).split()
+    names = str(tmm.parameters.get_parameter(_WRITTEN)).split()
+    return [name for name in names if name.startswith(prefix)]
+
+
+def _is_taken(tmm: pcc.tmm.ThermalMathematicalModel, name: str) -> bool:
+    if tmm.parameters.contains(name) or tmm.parameters.has_table(name):
+        return True
+    return name.startswith(HEATER_PREFIX) and name in tmm.heaters
+
+
+def _heated(tmm: pcc.tmm.ThermalMathematicalModel, names: Iterable[str]) -> set[int]:
+    """The nodes whose QR the heaters of the model with these names write."""
+    found = [tmm.heaters.thermostat(name) or tmm.heaters.pid(name) for name in names]
+    written = [heater.nodes for heater in found if heater is not None]
+    return {n for nodes in written if nodes.load == pcc.tmm.HeaterLoad.QR for n in nodes.loads}
 
 
 def _called(formula: pcc.parameters.Formula) -> set[str]:
@@ -258,7 +291,7 @@ def _factor_readers(tmm: pcc.tmm.ThermalMathematicalModel) -> list[pcc.parameter
 
 def _driven(tmm: pcc.tmm.ThermalMathematicalModel) -> dict[str, pcc.parameters.Entity]:
     """The loads that the formulas of the modes set, by their text form."""
-    tables = set(_written(tmm))
+    tables = set(_written(tmm, _PREFIX))
     driven = {}
     for entity in _factor_readers(tmm) if tables else ():
         formula = tmm.formulas.find(entity)
@@ -275,6 +308,11 @@ def _clear(tmm: pcc.tmm.ThermalMathematicalModel) -> None:
     for entity in _driven(tmm).values():
         tmm.formulas.remove_formula(entity)
         entity.set_value(0.0)
+    heaters = _written(tmm, HEATER_PREFIX)
+    for node_key in _heated(tmm, heaters) if heaters else ():
+        node_keys.set_value(tmm, "qr", node_key, 0.0)
+    for name in heaters:
+        tmm.heaters.remove(name)
     for name in _written(tmm):
         tmm.parameters.remove_table(name)
     if tmm.parameters.contains(_WRITTEN):

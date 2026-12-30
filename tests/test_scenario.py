@@ -510,7 +510,7 @@ def test_a_file_that_cannot_be_written_or_read(tmp_path: Path) -> None:
         ({"mission": {"type": "Mission", "planet": sun}}, "planet of a Mission is a Planet"),
         ({"mission": sun | {"infinitely_far": "false"}}, "infinitely_far of a Sun is a bool"),
         ({"periodic": "false"}, "periodic of a Scenario is a bool"),
-        ({"heaters": []}, "a Scenario has no heaters"),
+        ({"radiators": []}, "a Scenario has no radiators"),
     ):
         path.write_text(json.dumps(json.loads(text) | changed), encoding="utf-8")
         with pytest.raises(ValueError, match=message):
