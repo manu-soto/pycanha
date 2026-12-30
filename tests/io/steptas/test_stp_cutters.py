@@ -16,6 +16,7 @@ misunderstanding the writer and the reader share; stating the expected text can.
 from __future__ import annotations
 
 import math
+import re
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -263,6 +264,32 @@ def test_a_solid_that_encloses_nothing_cannot_cut(round_trip: tuple, tmp_path: P
     ]
     assert len(groups) == 2
     assert item(model, "SLAB_0").primitive.surface_area() == pytest.approx(4.0)
+
+
+def test_a_shape_left_uncut_stays_where_the_cut_one_is(round_trip: tuple, tmp_path: Path) -> None:
+    """The placement of a cut is on the cut itself, and holds without its tool too."""
+    source, _, _ = round_trip
+    text = source.read_text(encoding="utf-8")
+    metre = re.search(r"MGM_3D_CARTESIAN_POINT\(\$,[^#]*(#\d+)\)", text)
+    assert metre is not None
+    moved, count = re.subn(
+        r"(MGM_MESHED_BOOLEAN_DIFFERENCE_SURFACE\('CUT_0','CUT_0','',#\d+,\$,)\$",
+        r"\1#900001",
+        text,
+    )
+    assert count == 1
+    moved = moved.replace(
+        "ENDSEC;\nEND-ISO", f"#900001=MGM_TRANSLATION(10.0,0.0,0.0,{metre[1]});\nENDSEC;\nEND-ISO"
+    )
+    assert "#900001=" in moved
+
+    target = tmp_path / "moved.stp"
+    target.write_text(moved.replace("=MGM_SOLID_CONE(", "=MGM_SOLID_PARABOLOID("), encoding="utf-8")
+    model = GeometryModel("uncut")
+    diagnostics = model.io.read_steptas(target, on_diagnostic=quiet)
+    assert "TAS_CUTTER_NOT_SOLID" in {note.code for note in diagnostics}
+    # The other plates end at x = 1.
+    assert float(np.asarray(model.mesh.vertices)[:, 0].max()) == pytest.approx(11.0)
 
 
 # -- what the file says ------------------------------------------------------

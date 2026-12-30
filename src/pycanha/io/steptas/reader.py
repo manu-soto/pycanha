@@ -223,7 +223,10 @@ class _Reader:
         name = self._name(fields)
         tool = self._cutter(fields.required(_CUT_TOOL), name)
         if tool is None:
-            return GeometryGroup(name, [target])
+            # Uncut, the shape stays where the cut one is.
+            uncut = GeometryGroup(name, [target])
+            self._place(uncut, fields)
+            return uncut
         cutter, sense = tool
         group = GeometryGroupCutted(name, [target], [cutter], cut_senses=[sense])
         self._place(group, fields)
