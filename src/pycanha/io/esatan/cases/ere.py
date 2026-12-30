@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from pycanha.io.diagnostics import Diagnostic
 
     from ..lang.evaluate import Value
-    from .analysis import CaseFile
+    from .analysis import CaseFile, PropertyTable
 
 __all__ = [
     "ACD_CONTENTS",
@@ -614,6 +614,13 @@ def _generate_analysis_file(
             source=call.source,
             line=line,
         )
+    writes = binding.get("save_only") is not True
+    if writes:
+        # A later definition of the property is for the files written after it.
+        given = state.environment_written()
+        state.environment_property = (
+            (given, _property_table(executor.session, given)) if isinstance(given, str) else None
+        )
     state.enclosure = _single_enclosure(executor, state)
     if state.value("GENERATE.REF_AVERAGED") is False:
         deviation = state.value("GENERATE.REF_DEVIATION")
@@ -631,7 +638,6 @@ def _generate_analysis_file(
             "the same; read as TRUE",
             line,
         )
-    writes = binding.get("save_only") is not True
     state.generations.append(
         GenerationRequest(version=state.version, writes_file=writes, source=call.source, line=line)
     )
@@ -945,7 +951,8 @@ def _environment_table(
     report: Callable[[str, str, str], None],
 ) -> EnvironmentTable | None:
     """The environment temperature's property as a table in kelvin; None, reported, if it fails."""
-    found = _property_table(session, name)
+    written, held = state.environment_property or ("", None)
+    found = (held if written == name else None) or _property_table(session, name)
     if found is None:
         report(
             "error",
@@ -981,9 +988,7 @@ def _environment_table(
     )
 
 
-def _property_table(
-    session: WorkbenchSession, name: str
-) -> tuple[str, list[tuple[float, float]], str, float | None] | None:
+def _property_table(session: WorkbenchSession, name: str) -> PropertyTable | None:
     """Dependence, rows, interpolation and period of the property *name*, from any file read."""
     spec = session.properties.get(name)
     if spec is not None:
