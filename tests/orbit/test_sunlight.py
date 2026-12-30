@@ -189,6 +189,38 @@ def test_tracer_and_argument_checks() -> None:
     assert not sun.nodes.flags.writeable
 
 
+class CoatedPlate(PlateTracer):
+    """The plate with a coating that may change between two traces."""
+
+    absorptivity = 0.2
+
+    def state(self) -> bytes:
+        return np.float64(self.absorptivity).tobytes()
+
+    def __call__(self, direction: np.ndarray, /) -> np.ndarray:
+        return self.absorptivity * super().__call__(direction)
+
+
+def test_other_coatings_are_traced_again() -> None:
+    tracer = CoatedPlate()
+    sunlight = orb.Sunlight(tracer)
+    tl = timeline(orb.Pointing(primary=("+Z", "sun"), secondary=("+X", "orbit_normal")))
+    old_plan = sunlight.schedule(tl)
+    old = sunlight.loads(tl).values
+    assert sunlight.traces == 1
+    tracer.absorptivity = 0.4
+    new = sunlight.loads(tl).values
+    assert old.max() > 0.0
+    np.testing.assert_allclose(new, 2.0 * old, rtol=1e-12)
+    assert sunlight.traces == 2
+    # The same coating again: nothing to trace.
+    np.testing.assert_array_equal(sunlight.loads(tl).values, new)
+    assert sunlight.traces == 2
+    # A schedule given before still points to its own direction.
+    assert set(old_plan.index.tolist()) <= {-1, 0}
+    np.testing.assert_allclose(sunlight.directions[0], sunlight.directions[1], atol=1e-9)
+
+
 class _StubScene:
     """Only what SceneTracer reads when it is built: the number of faces."""
 
