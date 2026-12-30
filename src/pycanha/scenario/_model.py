@@ -275,7 +275,7 @@ def _table(table: pcc.parameters.Table) -> dict[str, Any]:
     }
 
 
-def _settings(item: Any) -> dict[str, Any]:
+def heater_settings(item: Any) -> dict[str, Any]:
     """Every setting of a heater, or of its nodes."""
     saved = {}
     for name in dir(item):
@@ -283,7 +283,7 @@ def _settings(item: Any) -> dict[str, Any]:
             continue
         value = getattr(item, name)
         if isinstance(value, pcc.tmm.HeaterNodes):
-            value = _settings(value)
+            value = heater_settings(value)
         elif isinstance(value, Enum):
             value = value.name
         elif isinstance(value, float) and not math.isfinite(value):
@@ -294,7 +294,7 @@ def _settings(item: Any) -> dict[str, Any]:
 
 def _heater(heaters: pcc.tmm.Heaters, name: str) -> dict[str, Any]:
     heater = heaters.thermostat(name) or heaters.pid(name)
-    return {"name": name, "type": type(heater).__name__, **_settings(heater)}
+    return {"name": name, "type": type(heater).__name__, **heater_settings(heater)}
 
 
 # --------------------------------------------------------------------------- from the file

@@ -14,6 +14,7 @@ import pycanha_core as pcc
 from .. import log
 from ..orbit.eclipse import _EVENT_NAMES
 from ..tmm import keys as node_keys
+from ._model import heater_settings
 from .heaters import PREFIX as HEATER_PREFIX
 from .heaters import (
     Heater,
@@ -239,24 +240,11 @@ def modes_are_in(
         name: getattr(formula, "expression", None) for name, formula in asked.items()
     }:
         return False
-    return all(
-        _described(tmm.heaters.thermostat(thermostat.name)) == _described(thermostat.definition)
-        for thermostat in thermostats
-    )
-
-
-def _described(thermostat: pcc.tmm.ThermostatHeater | None) -> tuple[object, ...]:
-    if thermostat is None:
-        return ()
-    nodes = thermostat.nodes
-    return (
-        thermostat.on_temperature,
-        thermostat.off_temperature,
-        list(nodes.sensors),
-        list(nodes.loads),
-        list(nodes.factors),
-        nodes.measure,
-    )
+    for thermostat in thermostats:
+        there = tmm.heaters.thermostat(thermostat.name)
+        if there is None or heater_settings(there) != heater_settings(thermostat.definition):
+            return False
+    return True
 
 
 def _tables(

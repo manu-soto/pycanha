@@ -300,7 +300,7 @@ def test_a_sequence_lasts_until_its_last_position() -> None:
 def test_a_model_alone_is_solved_without_a_mission_or_modes() -> None:
     hour = sc.Calculation("hour", "transient", STEP | {"end_time": 3600.0})
     steady = sc.Calculation("steady", "steady")
-    solvers = sc.Scenario(calculations=[hour, steady]).solve(a_model())
+    solvers = sc.Scenario(calculations=[hour, steady]).solve(a_model(sc.Scenario()))
     np.testing.assert_array_equal(results(solvers["hour"]).T.times, [0.0, 3600.0])
 
 
@@ -467,9 +467,9 @@ def test_the_modes_of_another_scenario_are_not_solved(changed: dict[str, Any]) -
     scenario(orbit, heaters=both).solver(model, "orbit")
     case = scenario(orbit, **{"heaters": both} | changed)
     before = temperatures(model)
-    with pytest.raises(ValueError, match="does not have the modes of this scenario"):
+    with pytest.raises(ValueError, match="are not those of this scenario"):
         case.solver(model, "orbit")
-    with pytest.raises(ValueError, match="does not have the modes of this scenario"):
+    with pytest.raises(ValueError, match="are not those of this scenario"):
         case.solve(model)
     assert temperatures(model) == before
     case.write(model)
@@ -483,7 +483,7 @@ def test_a_sequence_is_not_solved_with_the_modes_of_a_period() -> None:
     given: dict[str, Any] = {"mission": MISSION, "times": [0.0, PERIOD], "changes": changes}
     model = a_model(scenario(**given))
     scenario(orbit, **given).solver(model, "orbit")
-    with pytest.raises(ValueError, match="does not have the modes of this scenario"):
+    with pytest.raises(ValueError, match="are not those of this scenario"):
         scenario(orbit, **given | {"period": None, "periodic": False}).solver(model, "orbit")
 
 
@@ -491,17 +491,66 @@ def test_a_model_that_lost_the_modes_is_not_solved() -> None:
     orbit = sc.Calculation("orbit", "transient", STEP)
     model = a_model()
     model.tmm.heaters.remove("heater_battery_low")
-    with pytest.raises(ValueError, match="does not have the modes of this scenario"):
+    with pytest.raises(ValueError, match="are not those of this scenario"):
         scenario(orbit).solve(model)
     model = a_model()
     model.tmm.formulas.remove_formula(model.tmm.entity("QI2"))
     model.tmm.parameters.remove_table("mode_low")
-    with pytest.raises(ValueError, match="does not have the modes of this scenario"):
+    with pytest.raises(ValueError, match="are not those of this scenario"):
         scenario(orbit).solve(model)
     model = a_model()
     assert sc.remove_modes(model) == 2
-    with pytest.raises(ValueError, match="does not have the modes of this scenario"):
+    with pytest.raises(ValueError, match="are not those of this scenario"):
         scenario(orbit).solve(model)
+
+
+def test_a_scenario_without_modes_is_not_solved_with_those_of_another() -> None:
+    orbit = sc.Calculation("orbit", "transient", STEP | {"output_attributes": ["T", "QI", "QR"]})
+    model = a_model()
+    bare = scenario(orbit, heaters=(), modes=(), start=None, changes=())
+    alone = sc.Scenario(calculations=[sc.Calculation("steady", "steady")])
+    for case, name in ((bare, "orbit"), (alone, "steady")):
+        with pytest.raises(ValueError, match="are not those of this scenario"):
+            case.solve(model)
+        with pytest.raises(ValueError, match="are not those of this scenario"):
+            case.solver(model, name)
+    # Without modes, it takes those out, and needs no period for it.
+    assert alone.write(model).removed == (
+        "mode_low",
+        "mode_high",
+        "heater_battery_low",
+        "heater_battery_high",
+    )
+    output = results(bare.solve(model)["orbit"])
+    assert not output.QI.values.any()
+    assert not output.QR.values.any()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"initially_on": True},
+        {"power": 5.0},
+        {"power_dependence": "CONSTANT", "power": 60.0},
+        {"power_table": "heater_battery_high"},
+        {"multiplier": 0.5},
+        {"on_temperature": 270.0},
+        {"steady_fraction": 0.5},
+    ],
+)
+def test_a_thermostat_changed_by_hand_is_not_solved(change: dict[str, Any]) -> None:
+    orbit = sc.Calculation("orbit", "transient", STEP)
+    model = a_model()
+    heaters: Any = model.tmm.heaters
+    thermostat = heaters.thermostat("heater_battery_low")
+    for name, value in change.items():
+        kind = type(getattr(thermostat, name))
+        setattr(thermostat, name, getattr(kind, value) if name == "power_dependence" else value)
+    heaters.define("heater_battery_low", thermostat)
+    with pytest.raises(ValueError, match="are not those of this scenario"):
+        scenario(orbit).solver(model, "orbit")
+    scenario().write(model)
+    scenario(orbit).solver(model, "orbit")
 
 
 def test_nothing_is_solved_if_a_calculation_is_wrong() -> None:
@@ -531,4 +580,4 @@ def test_what_a_scenario_does_not_calculate() -> None:
     with pytest.raises(ValueError, match="two outputs have the same name"):
         scenario(sc.Calculation("orbit", "periodic", STEP), settling)
     with pytest.raises(ValueError, match="orbit needs an end_time"):
-        sc.Scenario(calculations=[orbit], periodic=False).solve(a_model())
+        sc.Scenario(calculations=[orbit], periodic=False).solve(a_model(sc.Scenario()))

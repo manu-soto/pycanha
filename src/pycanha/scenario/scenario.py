@@ -188,7 +188,7 @@ class Scenario:
         Nothing in the model changes when a node, a formula or a name is
         refused, or a load has a formula of the user.
         """
-        schedule, end = self._resolved()
+        schedule, end = self._schedule_to_write()
         by_time = bool(self.changes) and all(change.time is not None for change in self.changes)
         if self.periodic and by_time and self.start not in {mode for _, mode in schedule}:
             log.warning(
@@ -240,8 +240,9 @@ class Scenario:
         a steady state the clock of the model, ``model.tmm.time``, is set here:
         solve it before another calculation changes it.
 
-        The modes have to be in the model as :meth:`write` leaves them, or it is
-        refused. The orbital loads are those that the model has.
+        The modes and their heaters have to be in the model as :meth:`write`
+        leaves them, or it is refused: also when the scenario has no modes and the
+        model has those of another. The orbital loads are those that the model has.
         """
         tmm = model.tmm if isinstance(model, pcc.tmm.ThermalModel) else model
         found = {given.name: given for given in self.calculations}
@@ -284,13 +285,15 @@ class Scenario:
         return {calculation.name: solver for calculation, _, solver in ready}
 
     def _check_written(self, tmm: pcc.tmm.ThermalMathematicalModel) -> None:
-        """Refuse a model without the modes, or with those of before a change."""
-        schedule, end = self._resolved() if self.modes else ((), 0.0)
-        if self.modes and not modes_are_in(
-            tmm, self.modes, self.heaters, schedule, end, periodic=self.periodic
-        ):
-            msg = "the model does not have the modes of this scenario as they are: write them"
+        """Refuse a model with other modes than those that :meth:`write` would leave, or none."""
+        schedule, end = self._schedule_to_write()
+        if not modes_are_in(tmm, self.modes, self.heaters, schedule, end, periodic=self.periodic):
+            msg = "the modes in the model are not those of this scenario as it is: write it first"
             raise ValueError(msg)
+
+    def _schedule_to_write(self) -> tuple[tuple[tuple[float, str], ...], float]:
+        """That of :meth:`_resolved`; without modes there is none, and it needs no period."""
+        return self._resolved() if self.modes else ((), 0.0)
 
     def _times_of(self, calculation: Calculation) -> dict[str, float]:
         """When a calculation starts and ends; a steady state is where it starts."""

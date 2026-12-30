@@ -188,9 +188,11 @@ period: 9.985 s for 10 s in an orbit of 5801.23 s. Without an
 ``output_attributes`` only the temperatures.
 
 The orbital loads and the modes have to be in the model already. After a change
-to the modes or the heaters of the scenario, or with those of another scenario
-in the model, it is refused until ``hot.write(model)``; nothing can tell whether
-the orbital loads are those of the scenario. To solve only one calculation, or
+to the modes or the heaters of the scenario, or to what it wrote in the model, or
+with the modes of another scenario there, it is refused until
+``hot.write(model)``. So it is for a scenario without modes, whose ``write``
+takes out those of the model. Nothing can tell whether the orbital loads are
+those of the scenario. To solve only one calculation, or
 to give the solver what a scenario does not have, such as a retracer,
 :meth:`~pycanha.scenario.Scenario.solver` returns it before its
 ``initialize()``. The result of a steady state is then only in the nodes:
