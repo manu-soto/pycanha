@@ -90,6 +90,46 @@ def test_a_definition_after_text_that_is_none_is_read(tmp_path: Path) -> None:
     assert tm.tmm.parameters.get_parameter("K3") == 3.0
 
 
+@pytest.mark.parametrize("name", ["Q", "TIME"])
+def test_a_constant_the_model_cannot_tell_from_another_is_an_error(
+    tmp_path: Path, name: str
+) -> None:
+    # Names of constants are case-sensitive in a deck, and TIME is free; the model's are not.
+    tm, counts = _read(
+        tmp_path,
+        f"$CONSTANTS\n$REAL\nq = 1.0;\n{name} = 20.0;\n$NODES\nD1 = 'a', T = 20.0, C = 1.0;\n",
+    )
+    assert tm.parameters.get_parameter("q") == 1.0
+    assert counts == {"DECK_CONSTANT_NAME_IN_USE": 1}
+
+
+def test_names_of_a_submodel_that_differ_only_in_case_are_told_apart(tmp_path: Path) -> None:
+    # Constants are refused as in the main model; of the arrays, each keeps its values.
+    tm, counts = _read(
+        tmp_path,
+        """$MODEL S
+$NODES
+D1 = 'a', T = 20.0, C = 1.0, QI = ab(1) + AB(1);
+$CONSTANTS
+$REAL
+q = 1.0;
+Q = 20.0;
+$ARRAYS
+$REAL
+ab(2) = 1.0, 2.0;
+AB(2) = 10.0, 20.0;
+$ENDMODEL S
+$NODES
+D5 = 'm', T = 1.0, C = 1.0;
+""",
+    )
+    nodes = tm.tmm.nodes
+    assert nodes.get_qi(1, submodel=tm.tmm.submodel_id("s")) == 11.0
+    assert tm.parameters.get_parameter("S__q") == 1.0
+    assert counts["DECK_CONSTANT_NAME_IN_USE"] == 1
+    assert "DECK_REPEATED_CONSTANT" not in counts
+
+
 def test_a_constant_defined_twice_keeps_the_first(tmp_path: Path) -> None:
     tm, counts = _read(
         tmp_path,

@@ -259,6 +259,8 @@ class _Model:
     # Aliases by their name as written: ESATAN-TMS tells them apart by case.
     aliases: dict[str, int] = field(default_factory=dict)
     defined: dict[str, str] = field(default_factory=dict)
+    # The names defined after one of ``defined`` that differs only in case.
+    respelled: set[str] = field(default_factory=set)
     routines: set[str] = field(default_factory=set)
     integer_locals: dict[str, int] = field(default_factory=dict)
     declared: set[str] = field(default_factory=set)
@@ -671,7 +673,8 @@ class _Joiner:
                 if match is None:
                     continue
                 name = match.group(1)
-                model.defined.setdefault(name.upper(), name)
+                if model.defined.setdefault(name.upper(), name) != name:
+                    model.respelled.add(name)
                 value = definition.split("=", 1)[1] if "=" in definition else ""
                 if keyword == "$LOCALS" and _INTEGER_LITERAL_RE.match(value):
                     model.integer_locals[name.upper()] = int(value)
@@ -1001,7 +1004,7 @@ class _Joiner:
             what = "more than one submodel" if found else f"no submodel of {scope.name}"
             self.error("DECK_SUBMODEL_UNKNOWN", f"{self._where(scope)}: {chain} names {what}")
             return chain
-        mangled = self.mangled.get((found[0], last.upper()))
+        mangled = self.joined_name(found[0], last)
         if mangled is None:
             self.error(
                 "DECK_SUBMODEL_NAME",
@@ -1009,6 +1012,18 @@ class _Joiner:
                 f"local or routine named {last}",
             )
         return mangled or chain
+
+    def joined_name(self, model: _Model, name: str) -> str | None:
+        """The joined model's name of what ``model`` defines as ``name``; None for nothing.
+
+        Of two names that differ only in case each keeps its own, for the
+        reader to tell them apart, or to say that it cannot.
+        """
+        mangled = self.mangled.get((model, name.upper()))
+        if mangled is None or name not in model.respelled:
+            return mangled
+        start = 0 if model is self.main else len(_SEPARATOR.join((*model.path, "")))
+        return mangled[:start] + name + mangled[start + len(name) :]
 
     def _entity_chain(self, scope: _Model, parts: list[str]) -> str | None:
         rest = parts[1:]
@@ -1043,7 +1058,7 @@ class _Joiner:
             return name
         upper = name.upper()
         if upper in scope.defined or upper in scope.routines:
-            return self.mangled[scope, upper]
+            return self.joined_name(scope, name) or name
         if upper in _RESERVED or upper not in self.foreign:
             return name
         if local or upper in scope.declared:
@@ -1215,7 +1230,7 @@ class _Joiner:
         for index, definition in enumerate(definitions):
             match = re.match(rf"^(\s*)({_NAME})", definition)
             if match is not None and match.group(2).upper() in scope.defined:
-                mangled = self.mangled[scope, match.group(2).upper()]
+                mangled = self.joined_name(scope, match.group(2)) or match.group(2)
                 definitions[index] = match.group(1) + mangled + definition[match.end() :]
         return ";".join(definitions)
 
@@ -1564,6 +1579,12 @@ def flatten(text: str, *, numbering: Numbering = "auto") -> Flattened:
         for (model, upper), mangled in joiner.mangled.items()
         if model is not main
     }
+    names.update(
+        (f"{model.label}:{name}", joiner.joined_name(model, name) or name)
+        for model in main.walk()
+        if model is not main
+        for name in model.respelled
+    )
     names.update(
         {
             f"{model.label}:{alias}": mangled
