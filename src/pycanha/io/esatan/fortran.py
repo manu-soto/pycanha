@@ -287,7 +287,9 @@ def _parse(expr: str, *, single_precision: bool) -> tuple[ast.Expression, list[t
         return f"_L{len(literals) - 1}_"
 
     try:
-        tree = ast.parse(_LITERAL_RE.sub(placeholder, expr).strip(), mode="eval")
+        # An expression of a file may take several lines, which Python's may not.
+        text = _LITERAL_RE.sub(placeholder, " ".join(expr.split()))
+        tree = ast.parse(text, mode="eval")
     except SyntaxError as exc:
         msg = f"cannot read {expr!r} as arithmetic"
         raise FortranError(msg) from exc

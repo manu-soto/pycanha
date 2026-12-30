@@ -56,7 +56,7 @@ def safe_arithmetic(
     """
     params = parameters or {}
     try:
-        tree = ast.parse(text, mode="eval")
+        tree = ast.parse(" ".join(text.split()), mode="eval")
     except SyntaxError as exc:
         msg = f"could not parse arithmetic expression {text!r}: {exc}"
         raise SafeEvalError(msg) from exc
