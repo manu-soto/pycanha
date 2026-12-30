@@ -1,0 +1,31 @@
+Case,Quantity,pycanha,Reference,Error,Accepted
+``conduction.nafems_t4``,published value,18.2539 °C,18.25 °C,+3.9e-03,5.0e-03
+``conduction.nafems_t4``,temperature at E,18.266 °C,18.2538 °C,+1.2e-02,3.6e-02
+``conduction.nafems_t4``,temperature at E: order,1.9834,2,-1.7e-02,2.5e-01
+``conduction.nafems_t2``,published value,927.004 K,927 K,+4.0e-03,5.0e-02
+``conduction.nafems_t2``,temperature of the radiating end,927.004 K,927.004 K,-1.1e-12,1.0e-06
+``conduction.variable_conductivity``,temperature beside the middle,322.015 K,322.015 K,+1.8e-12,1.0e-06
+``conduction.variable_conductivity``,worst node (3),271.699 K,271.699 K,+4.7e-12,1.0e-06
+``transient.nafems_t3``,published value,36.603 °C,36.6 °C,+3.0e-03,5.0e-03
+``transient.nafems_t3``,"temperature at 0.08 m, 32 s",36.5911 °C,36.6031 °C,-1.2e-02,3.6e-02
+``transient.nafems_t3``,"temperature at 0.08 m, 32 s: order",1.99125,2,-8.7e-03,2.5e-01
+``transient.radiative_cooling``,temperature after 2 h,198.88 K,198.887 K,-7.3e-03,2.2e-02
+``transient.radiative_cooling``,temperature after 2 h: order,2.00409,2,+4.1e-03,2.5e-01
+``radiation.view_factors``,rectangles with a common edge,0.0786275,0.0786503,-2.3e-05,9.9e-04
+``radiation.view_factors``,coaxial discs,0.602331,0.601653,+6.8e-04,2.4e-03
+``radiation.view_factors``,equal spheres one radius apart,0.02971,0.0295903,+1.2e-04,6.0e-04
+``radiation.spherical_cavity``,"apparent emissivity, wall 0.5, opening 30°",0.934748,0.937218,-2.5e-03,1.1e-02
+``radiation.spherical_cavity``,"apparent emissivity, wall 0.1, opening 30°",0.62391,0.623875,+3.5e-05,3.2e-03
+``radiation.spherical_cavity``,"apparent emissivity, wall 0.1, opening 60°",0.307539,0.307692,-1.5e-04,7.5e-04
+``radiation.v_groove``,"apparent absorptivity, wall 0.2, 40° groove, light at 0°",0.5904,0.5904,+1.0e-07,1.4e-03
+``radiation.v_groove``,"apparent absorptivity, wall 0.2, 40° groove, light at 10°",0.611517,0.611517,+2.6e-10,1.6e-03
+``radiation.v_groove``,"apparent absorptivity, wall 0.05, 25° groove, light at 5°",0.294472,0.294481,-8.3e-06,1.5e-03
+``radiation.shield``,coupling inside,0.324083 m²,0.324061 m²,+2.2e-05,3.8e-03
+``radiation.shield``,coupling outside,0.346789 m²,0.346924 m²,-1.4e-04,3.0e-04
+``radiation.shield``,temperature of the shield,338.917 K,338.899 K,+1.8e-02,4.8e-01
+``orbit.sunlit_sphere``,sunlight absorbed per W/m²,0.628281 m²,0.628319 m²,-3.8e-05,5.6e-03
+``orbit.sunlit_sphere``,temperature,196.804 K,196.803 K,+9.5e-04,4.5e-01
+``orbit.eclipse_cycle``,temperature at noon,218.115 K,218.116 K,-6.9e-04,2.2e-03
+``orbit.eclipse_cycle``,temperature at noon: order,2.05614,2,+5.6e-02,2.5e-01
+``orbit.eclipse_cycle``,temperature in mid-eclipse,216.926 K,216.924 K,+1.7e-03,5.1e-03
+``orbit.eclipse_cycle``,temperature in mid-eclipse: order,1.97732,2,-2.3e-02,2.5e-01

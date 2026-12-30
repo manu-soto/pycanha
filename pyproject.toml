@@ -218,6 +218,7 @@ reportMissingTypeStubs = false
 # attribute read from it.
 [[tool.pyright.executionEnvironments]]
 root = "tests"
+extraPaths = [".", "src"]  # "." for the verification cases, run by a test
 reportPrivateUsage = "none"
 reportUnusedExpression = "none"
 reportOptionalMemberAccess = "none"
