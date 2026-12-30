@@ -13,6 +13,7 @@ Reading and writing model files has its own section,
 
    model_construction
    geometry
+   materials
    conduction
    orbits
    scenarios

@@ -88,6 +88,8 @@ therefore belong to the two **faces** of each pair, one each:
    mesh.side1_thick = 0.002                 # [m]
    mesh.side1_material = aluminium          # a BulkMaterial
 
+:doc:`materials` has the properties of common materials, with their sources.
+
 Which sides take part is set separately for radiation and for conduction:
 
 .. code-block:: python

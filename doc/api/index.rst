@@ -20,6 +20,7 @@ re-exported from it unchanged. Each page states which case applies.
    pycanha.solvers
    pycanha.uq
    pycanha.margins
+   pycanha.materials
    pycanha.io
    pycanha.log
 
