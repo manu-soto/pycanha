@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
+from ._dates import CENTURY, Instant
+from ._frames import sun_in_j2000
 from ._geometry import rotation_y, rotation_z, unit
 
 if TYPE_CHECKING:
@@ -177,6 +179,11 @@ class Sun:
     relative to the orbit, as for a sun-synchronous orbit seen in a frame fixed
     to the stars.
 
+    ``epoch``, the UTC date of time 0 of the clock (``"2026-12-28T12:00:00"``),
+    replaces all of these: the Sun is then where the Earth sees it at each
+    time, within 0.015 degrees from 1972 to 2100, on the mean equator and
+    equinox of J2000, the axes of an orbit read from a file.
+
     The irradiance at a point is ``sigma T^4 (R / d)^2``, ``d`` the point's
     distance from the Sun's centre and ``sigma`` the mission's
     Stefan-Boltzmann constant, unless ``constant`` gives a fixed value [W/m^2]
@@ -207,8 +214,18 @@ class Sun:
     light_distance: float | None = None
     infinitely_far: bool = False
     pointing_line: Literal["craft", "planet"] = "planet"
+    epoch: str | None = None
 
     def __post_init__(self) -> None:
+        if self.epoch is not None:
+            Instant.from_text(self.epoch)
+            placed = (self.right_ascension, self.declination, self.precession_rate)
+            if any(placed) or self.reference_time or self.distance != ASTRONOMICAL_UNIT:
+                msg = (
+                    "epoch gives the place of the Sun: no right_ascension, declination, "
+                    "distance, precession_rate or reference_time with it"
+                )
+                raise ValueError(msg)
         if not (math.isfinite(self.distance) and self.distance > 0.0):
             msg = (
                 "sun distance must be positive and finite (use infinitely_far=True "
@@ -232,6 +249,9 @@ class Sun:
     def position(self, time: ArrayLike) -> NDArray[np.float64]:
         """The Sun's centre in the inertial frame [m], ``(n, 3)``, at clock times [s]."""
         t = np.atleast_1d(np.asarray(time, dtype=np.float64))
+        if self.epoch is not None:
+            start = Instant.from_text(self.epoch).centuries
+            return sun_in_j2000(start + t / CENTURY) * ASTRONOMICAL_UNIT
         ra = np.radians(self.right_ascension + self.precession_rate * (t - self.reference_time))
         dec = math.radians(self.declination)
         out = np.empty((t.size, 3))

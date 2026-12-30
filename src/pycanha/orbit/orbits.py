@@ -10,7 +10,9 @@ two anomalies is exact (Kepler's equation, solved to round-off), and anomalies
 keep counting past 360 degrees for multi-revolution arcs.
 
 An :class:`Ephemeris` gives the positions and velocities directly, one row per
-time of the clock, in the inertial frame of :mod:`pycanha.orbit.bodies`.
+time of the clock, in the inertial frame of :mod:`pycanha.orbit.bodies`; those
+of a real mission are read by :mod:`pycanha.orbit.oem` and
+:mod:`pycanha.orbit.tle`.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ._dates import Instant
 from ._geometry import rotation_x, rotation_z
 
 if TYPE_CHECKING:
@@ -327,14 +330,19 @@ class Ephemeris:
     """Positions [m] and velocities [m/s] in the inertial frame at increasing clock times [s].
 
     ``time`` is ``(n,)``, ``position`` and ``velocity`` are ``(n, 3)``; the
-    arrays are copied and kept read-only.
+    arrays are copied and kept read-only. ``epoch`` is the UTC date of time 0,
+    such as ``"2026-12-28T12:00:00"``, when the orbit has one; given to
+    :class:`~pycanha.orbit.Sun` too, it puts the Sun where it is on that date.
     """
 
     time: NDArray[np.float64]
     position: NDArray[np.float64]
     velocity: NDArray[np.float64]
+    epoch: str | None = None
 
     def __post_init__(self) -> None:
+        if self.epoch is not None:
+            Instant.from_text(self.epoch)
         t = _frozen(self.time, "time (n,)", columns=None)
         r = _frozen(self.position, "position (n, 3)", columns=3)
         v = _frozen(self.velocity, "velocity (n, 3)", columns=3)

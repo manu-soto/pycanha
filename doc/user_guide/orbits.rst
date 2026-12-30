@@ -41,7 +41,9 @@ from there at ``precession_rate``. ``pointing_line`` chooses the line a body
 axis pointed at the Sun follows -- the planet-to-Sun line (default) or the
 spacecraft-to-Sun line -- and ``light_distance`` moves only the source of the
 rays to another distance along the planet-to-Sun line; the shadow is always
-cast by the Sun at its own distance.
+cast by the Sun at its own distance. ``Sun(epoch="2026-12-28T12:00:00")``, with
+the UTC date of time 0 of the clock, puts it instead where the Earth sees it at
+each time, within 0.015 degrees, distance included.
 
 Orbits and the clock
 --------------------
@@ -66,6 +68,72 @@ gives the inclination that turns the node once a year. An
 directly; between rows it is interpolated with cubic Hermite polynomials.
 :func:`~pycanha.orbit.grid` builds values a step apart, or a number of them,
 from a start to a stop, both always included.
+
+Orbits of a real mission
+------------------------
+
+:func:`~pycanha.orbit.read_oem` reads the CCSDS Orbit Ephemeris Message (OEM)
+that operators exchange, in its text form, and gives one
+:class:`~pycanha.orbit.Ephemeris` per segment of the file. A segment ends where
+the path stops being smooth, as at a manoeuvre; all of them share one clock,
+which starts at the first or at the ``epoch`` given.
+
+.. code-block:: python
+
+   (orbit,) = orb.read_oem("iss.oem")            # a file of one segment
+   orbit.epoch                                   # UTC date of time 0
+   mission = orb.Mission(
+       planet=earth,
+       sun=orb.Sun(epoch=orbit.epoch),           # the Sun of that date
+       orbit=orbit,
+       attitude=orb.Pointing(primary=("+Z", "nadir"), secondary=("+X", "velocity")),
+   )
+   tl = mission.timeline()                       # at the rows of the file
+   tl = mission.timeline(times=orb.grid(0.0, 5570.0, step=60.0))      # or between them
+
+:func:`~pycanha.orbit.read_tle` reads two-line element sets.
+:meth:`TwoLineElements.ephemeris <pycanha.orbit.TwoLineElements.ephemeris>`
+propagates one with SGP4, the theory its elements belong to, at the times given.
+It needs the ``sgp4`` package: ``pip install pycanha[tle]``.
+
+.. code-block:: python
+
+   (elements,) = orb.read_tle("iss.tle")
+   orbit = elements.ephemeris(orb.grid(0.0, elements.period, step=30.0))
+
+These orbits do not end exactly where they started: write their loads with
+``periodic=False``, or with a wider ``end_tolerance``.
+
+**Frames.** Both come out on the mean equator and equinox of J2000 (EME2000),
+where ``Sun(epoch=...)`` is too. An OEM may be in EME2000, ICRF or GCRF, whose
+axes agree within 0.03 arcseconds, or on the equator and equinox of a date
+(``TOD``, ``MOD``, ``TEME``), which are turned within 0.4 arcseconds: 13 m in a
+low orbit. The Earth's axis has moved 0.15 degrees from that of J2000 since
+2000; the planet here is a sphere, and only an attitude or a surface map tied to
+its equator sees that difference. A frame that turns with the Earth (``ITRF``,
+``TDR``) or centred on another body raises an error.
+
+**Dates.** The clock counts elapsed seconds, leap seconds included. The dates of
+an OEM may be in UTC, TAI, GPS, TT or TDB (taken as TT, 2 ms off at most); any
+other scale raises an error. The ``epoch`` of an orbit is always in UTC.
+
+**Accuracy.** Between rows, an orbit is interpolated with their positions and
+velocities, whatever method the file recommends. The error grows as the fourth
+power of the step: about 100 m with the four minutes of the ISS files of NASA.
+A file whose rows do not tell the path between them within about 0.1 degrees,
+because some are missing or wrong or they are over 50 degrees of orbit apart,
+raises an error.
+SGP4 is within about 1 km near the date of its elements; in three orbits of 29
+December 2026 it stays within 1.1 km of NASA's own ephemeris of the ISS. Five
+days later it is 20 to 35 km away, 0.3 degrees along the orbit.
+
+To follow a shadow edge closely, add times on both sides of each event:
+
+.. code-block:: python
+
+   edges = [event.time + side for event in tl.events for side in (-5.0, 5.0)]
+   edges = np.clip(edges, tl.time[0], tl.time[-1])
+   tl = mission.timeline(times=np.union1d(tl.time, edges))
 
 Attitude
 --------

@@ -68,6 +68,9 @@ doc = [
     "nbformat>=5.10",
 ]
 
+# Orbits from two-line element sets (``pycanha.orbit.read_tle``).
+tle = ["sgp4>=2.25"]
+
 [project.urls]
 Homepage = "https://github.com/pycanha-project/pycanha"
 Repository = "https://github.com/pycanha-project/pycanha"
@@ -100,6 +103,7 @@ dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "pytest-qt>=4.4",
+    "sgp4>=2.25",
 ]
 
 [tool.pytest.ini_options]
@@ -201,6 +205,10 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "pyvistaqt.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "sgp4.*"
 ignore_missing_imports = true
 
 [tool.pyright]

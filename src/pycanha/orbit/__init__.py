@@ -19,6 +19,10 @@ attitude law (:class:`Pointing` or :class:`LocalFrame`, optionally followed by
     tl = mission.timeline(anomalies=orb.grid(0.0, 360.0, step=5.0))
     tl.sun_direction_body, tl.sunlit_fraction, tl.solar_constant, tl.events
 
+The orbit of a real mission is read from its files: :func:`read_oem` for the
+ephemerides operators exchange and :func:`read_tle` for two-line elements, with
+the Sun of its date (``Sun(epoch=...)``).
+
 :func:`orbital_loads` turns a time line into the loads on the nodes, and
 :meth:`OrbitalLoads.write` puts them into a thermal model as tables against
 time (:mod:`pycanha.orbit.tables`).
@@ -43,6 +47,7 @@ from .bodies import (
 )
 from .eclipse import EclipseModel
 from .loads import NodeLoads, RescaledLoads, TabledColumns, TabledShares
+from .oem import read_oem
 from .orbits import Ephemeris, Keplerian, grid, sun_synchronous_inclination
 from .planet import (
     AnalyticMapProvider,
@@ -59,6 +64,7 @@ from .planet import (
 from .sunlight import SceneTracer, Sunlight, SunlightTracer, SunSchedule
 from .tables import LoadTables, OrbitalLoads, orbital_loads, remove_orbital_loads, table_name
 from .timeline import Event, Mission, Timeline
+from .tle import TwoLineElements, read_tle
 
 __all__ = [
     "ASTRONOMICAL_UNIT",
@@ -99,9 +105,12 @@ __all__ = [
     "TabledMap",
     "TabledShares",
     "Timeline",
+    "TwoLineElements",
     "grid",
     "orbital_loads",
     "planet_loads",
+    "read_oem",
+    "read_tle",
     "remove_orbital_loads",
     "sun_synchronous_inclination",
     "table_name",
