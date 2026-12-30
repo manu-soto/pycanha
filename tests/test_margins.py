@@ -74,7 +74,7 @@ def test_a_model_gives_the_temperatures_it_holds_submodels_apart() -> None:
     # Node n of a submodel is n kelvin above the base temperature of the submodel.
     items = [
         margins.Equipment("Bare", "1-5", 280.0, 300.0),
-        margins.Equipment("Panel", "panel:1-5 box:9", 280.0, 320.0),
+        margins.Equipment("Panel", "PANEL:1-5 box:9", 280.0, 320.0),
     ]
     for source in (model, model.tmm):
         bare, panel = margins.evaluate(source, items)
@@ -98,6 +98,33 @@ def test_a_temperature_that_is_not_a_number_is_never_within_limits(case: str) ->
     (row,) = margins.evaluate(dict(sorted(cases.items(), key=lambda one: one[0] != case)), [item])
     assert not row.within_limits
     assert row.hottest.case == "broken"
+
+
+def test_a_range_with_other_nodes_in_another_case_is_an_error() -> None:
+    cases = {"hot": transient(HOT), "cold": transient([[20.0, 20.0]], nodes=[1, 3])}
+    with pytest.raises(ValueError, match="only one of the case 'hot' and the case 'cold' has 2"):
+        margins.evaluate(cases, [margins.Equipment("Battery", "1-3", lower=ZERO)])
+
+
+def test_an_interrupted_run_is_an_error() -> None:
+    data = transient(COLD)
+    data.T.times[2] = 0.0
+    data.T.values[2] = 0.0
+    for start in (None, 50.0):
+        with pytest.raises(ValueError, match="was its run interrupted"):
+            margins.evaluate(data, [margins.Equipment("Battery", [1], upper=300.0)], start=start)
+
+
+def test_a_node_at_its_limit_is_within_it() -> None:
+    for tenths in range(-1000, 1500, 7):
+        limit = tenths / 10
+        data = transient([[limit]], nodes=[-4])
+        (row,) = margins.evaluate(data, [margins.Equipment("Unit", "-4", upper=limit + ZERO)])
+        assert row.within_limits
+        assert str(row.upper) == "0.0"
+    data = transient([[20.0]], nodes=[-4])
+    (row,) = margins.evaluate(data, [margins.Equipment("Unit", "-5--1", upper=ZERO + 19.999)])
+    assert not row.within_limits
 
 
 def test_a_node_that_a_case_does_not_have_is_an_error() -> None:
@@ -132,10 +159,10 @@ def test_the_printed_table_and_the_csv(tmp_path: Path) -> None:
     ]
     table = margins.evaluate({"hot": transient(HOT), "cold": transient(COLD)}, items)
     assert str(table).splitlines() == [
-        "Equipment   Lower  Coldest  Margin  Upper  Hottest  Margin",
-        "Battery       0.0     -5.0   -10.0   60.0     50.0     5.0  OUT OF LIMITS",
-        "Tank       -100.0    -90.0    10.0      -      5.0       -",
-        "Limits and temperatures in degC, margins in K.",
+        "Equipment  Uncert.   Lower  Coldest  Margin  Upper  Hottest  Margin",
+        "Battery        5.0     0.0     -5.0   -10.0   60.0     50.0     5.0  OUT OF LIMITS",
+        "Tank           0.0  -100.0    -90.0    10.0      -      5.0       -",
+        "Limits and temperatures in degC, uncertainty and margins in K.",
     ]
     table.to_csv(tmp_path / "margins.csv")
     with (tmp_path / "margins.csv").open(encoding="utf-8") as handle:
@@ -156,7 +183,7 @@ def test_the_printed_table_and_the_csv(tmp_path: Path) -> None:
         "Battery,1-2 panel:7,-10.5,40,5,inside\n\nTank, 3 ,,50,,\n",
         "\ufeffnodes;equipment;lower_C;upper_C;uncertainty_K\r\n"
         "1-2 panel:7;Battery;-10,5;40;5\r\n;;;;\r\n3;Tank;;50;\r\n",
-        "equipment,nodes,lower_K,upper_K,uncertainty_K\n"
+        "Equipment,Nodes,lower_k,Upper_K,Uncertainty_K\n"
         "Battery,1-2 panel:7,262.65,313.15,5\nTank,3,,323.15,\n",
     ],
     ids=["celsius", "semicolons", "kelvin"],
@@ -177,7 +204,9 @@ def test_limits_read_from_csv(tmp_path: Path, text: str) -> None:
         ("equipment,nodes,min,max\nBattery,1,0,40\n", "the columns must be"),
         ("equipment,nodes,lower_C,upper_K\nBattery,1,0,313\n", "the columns must be"),
         ("equipment,nodes,lower_C,uncertainty\nBattery,1,0,5\n", "the columns must be"),
-        ("equipment,nodes,lower_C\nBattery,1,0,5\n", "line 2: it has more cells"),
+        ("equipment,nodes,lower_C\nBattery,1,0,5\n", "line 2: it does not have as many"),
+        ("equipment,nodes,lower_C,upper_C\nBattery,1,0\n", "line 2: it does not have as many"),
+        ("equipment,nodes,upper_C,upper_C\nBattery,1,40,60\n", "the columns must be"),
         ("equipment,nodes,lower_C\nTank,1,0\nBattery,1,cold\n", "line 3: could not convert"),
         ("equipment,nodes,lower_C\nBattery,1..2,0\n", "line 2: Battery: '1..2' is not a node"),
         ("equipment,nodes,lower_C\nBattery,,0\n", "line 2: Battery: it has no nodes"),

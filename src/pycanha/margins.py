@@ -46,11 +46,18 @@ __all__ = ["Equipment", "Extreme", "Margin", "MarginTable", "evaluate", "read_eq
 
 _ZERO_CELSIUS = 273.15
 #: ``12``, ``100-110`` and the same of a submodel, ``panel:12``.
-_NODES_RE = re.compile(r"(?:(?P<owner>.+):)?(?P<first>\d+)(?:-(?P<last>\d+))?")
+_NODES_RE = re.compile(r"(?:(?P<owner>.+):)?(?P<first>-?\d+)(?:-(?P<last>-?\d+))?")
+#: Decimals of a margin [K]: a node at its limit is within it whatever the last bits say.
+_DECIMALS = 6
 _COLUMNS = (
     *("equipment", "nodes", "uncertainty_K", "lower_C", "coldest_C", "lower_margin_K"),
     *("coldest_node", "coldest_case", "coldest_time_s", "upper_C", "hottest_C"),
     *("upper_margin_K", "hottest_node", "hottest_case", "hottest_time_s", "within_limits"),
+)
+#: The heading of the printed table; the last cell of a row is a warning.
+_HEADING = (
+    *("Equipment", "Uncert.", "Lower", "Coldest", "Margin"),
+    *("Upper", "Hottest", "Margin", ""),
 )
 
 
@@ -122,7 +129,7 @@ class Margin:
         limit = self.equipment.lower
         if limit is None:
             return None
-        return self.coldest.temperature - self.equipment.uncertainty - limit
+        return _margin(self.coldest.temperature - self.equipment.uncertainty - limit)
 
     @property
     def upper(self) -> float | None:
@@ -130,7 +137,7 @@ class Margin:
         limit = self.equipment.upper
         if limit is None:
             return None
-        return limit - self.hottest.temperature - self.equipment.uncertainty
+        return _margin(limit - self.hottest.temperature - self.equipment.uncertainty)
 
     @property
     def within_limits(self) -> bool:
@@ -166,9 +173,8 @@ class MarginTable:
             writer.writerows(_record(row) for row in self.rows)
 
     def __str__(self) -> str:
-        heading = ("Equipment", "Lower", "Coldest", "Margin", "Upper", "Hottest", "Margin", "")
-        lines = [heading, *(_line(row) for row in self.rows)]
-        widths = [max(len(line[i]) for line in lines) for i in range(len(heading))]
+        lines = [_HEADING, *(_line(row) for row in self.rows)]
+        widths = [max(map(len, column)) for column in zip(*lines, strict=True)]
         text = [
             "  ".join(
                 [line[0].ljust(widths[0])]
@@ -177,7 +183,7 @@ class MarginTable:
             ).rstrip()
             for line in lines
         ]
-        return "\n".join([*text, "Limits and temperatures in degC, margins in K."])
+        return "\n".join([*text, "Limits and temperatures in degC, uncertainty and margins in K."])
 
 
 def evaluate(
@@ -206,8 +212,9 @@ def evaluate(
     Raises
     ------
     ValueError
-        If a node of an equipment is not in one of the cases, or a case has no
-        temperatures to look at.
+        If a node of an equipment is not in one of the cases, or a range has other
+        nodes in one case than in another; if a case has no temperatures to look at,
+        or has times without them, as a run that was interrupted leaves.
     """
     named = cases if isinstance(cases, Mapping) else {"": cases}
     if not named:
@@ -216,6 +223,12 @@ def evaluate(
     read = [_Case.read(str(name), source, start) for name, source in named.items()]
     rows = []
     for item in equipment:
+        nodes = [case.nodes(item) for case in read]
+        for case, one in zip(read, nodes, strict=True):
+            if one != nodes[0]:
+                other = ", ".join(sorted(one ^ nodes[0]))
+                msg = f"{item.name}: only one of {read[0].text} and {case.text} has {other}"
+                raise ValueError(msg)
         found = [case.extremes(item) for case in read]
         coldest, hottest = ([pair[side] for pair in found] for side in (0, 1))
         # argmin and argmax take the first NaN, so one is never hidden by the other cases.
@@ -232,7 +245,7 @@ def evaluate(
 def read_equipment(filepath: str | Path) -> list[Equipment]:
     """Read equipment and limits from a CSV file.
 
-    The columns, in any order, are ``equipment``, ``nodes`` (as
+    The columns, in any order and in upper or lower case, are ``equipment``, ``nodes`` (as
     :class:`Equipment` takes them in text), ``lower_C`` and ``upper_C``, or
     ``lower_K`` and ``upper_K``, and, if wanted, ``uncertainty_K``. Other columns
     are ignored. An empty limit is a side without one::
@@ -247,8 +260,9 @@ def read_equipment(filepath: str | Path) -> list[Equipment]:
     Raises
     ------
     ValueError
-        If a column is missing or a value is not a number; the message has the
-        line.
+        If a column is missing or repeated, a limit has another unit, a row has not
+        as many cells as the heading or a value is not a number; the message has
+        the line.
     """
     data = Path(filepath).read_bytes()
     try:
@@ -257,16 +271,18 @@ def read_equipment(filepath: str | Path) -> list[Equipment]:
         text = data.decode("cp1252")  # What a spreadsheet writes on Windows by default.
     semicolons = ";" in text.partition("\n")[0]
     reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=";" if semicolons else ",")
-    columns = [name.strip() for name in reader.fieldnames or ()]
+    columns = [name.strip().lower() for name in reader.fieldnames or ()]
     reader.fieldnames = columns
-    # One of these with another unit, or none, would otherwise be a limit left out in silence.
-    given = {name for name in columns if name.startswith(("lower", "upper", "uncertainty"))}
-    unit = "K" if given & {"lower_K", "upper_K"} else "C"
+    # One of these with another unit, or none, or twice, would be a limit left out in silence.
+    known = ("equipment", "nodes", "lower", "upper", "uncertainty")
+    given = [name for name in columns if name.startswith(known)]
+    unit = "k" if {"lower_k", "upper_k"} & set(given) else "c"
     limits = {f"lower_{unit}", f"upper_{unit}"}
     if (
-        not {"equipment", "nodes"} <= set(columns)
-        or not given & limits
-        or not given <= {*limits, "uncertainty_K"}
+        not {"equipment", "nodes"} <= set(given)
+        or not limits & set(given)
+        or not set(given) <= {"equipment", "nodes", *limits, "uncertainty_k"}
+        or len(set(given)) < len(given)
     ):
         msg = (
             f"{filepath!s}: the columns must be equipment, nodes, lower_C and upper_C "
@@ -274,7 +290,7 @@ def read_equipment(filepath: str | Path) -> list[Equipment]:
         )
         raise ValueError(msg)
 
-    zero = _ZERO_CELSIUS if unit == "C" else 0.0
+    zero = _ZERO_CELSIUS if unit == "c" else 0.0
     found = []
     for row in reader:
         if not any(isinstance(cell, str) and cell.strip() for cell in row.values()):
@@ -289,16 +305,17 @@ def read_equipment(filepath: str | Path) -> list[Equipment]:
 
 def _read_row(row: Mapping[Any, Any], unit: str, zero: float, *, decimal_comma: bool) -> Equipment:
     """The equipment of one row of a CSV file; ``zero`` is 0 of its unit in kelvin."""
-    if None in row:  # Where DictReader leaves what has no column.
-        msg = "it has more cells than the heading"
+    # Where DictReader leaves the cells without a column, and the columns without a cell.
+    if None in row or None in row.values():
+        msg = "it does not have as many cells as the heading"
         raise ValueError(msg)
     lower, upper, uncertainty = (
         _read_number(row.get(column), decimal_comma=decimal_comma)
-        for column in (f"lower_{unit}", f"upper_{unit}", "uncertainty_K")
+        for column in (f"lower_{unit}", f"upper_{unit}", "uncertainty_k")
     )
     item = Equipment(
-        (row["equipment"] or "").strip(),
-        (row["nodes"] or "").strip(),
+        row["equipment"].strip(),
+        row["nodes"].strip(),
         None if lower is None else lower + zero,
         None if upper is None else upper + zero,
         uncertainty or 0.0,
@@ -336,6 +353,10 @@ class _Case:
             labels = node_keys.column_labels(source)
             times = np.asarray(source.T.times, dtype=np.float64)
             temperatures = np.asarray(source.T.values, dtype=np.float64)
+            # The solver makes room for every time before it starts.
+            if temperatures.size and not np.all(np.any(temperatures != 0.0, axis=1)):
+                msg = f"{_case_text(name)} has times at 0 K: was its run interrupted?"
+                raise ValueError(msg)
             if start is not None:
                 # Output times are sums of time steps: compare them with a tolerance.
                 kept = times >= start - 1e-9 * max(1.0, abs(start))
@@ -352,6 +373,14 @@ class _Case:
         owners, _, numbers = np.strings.rpartition(np.array(labels), ":")
         return cls(name, times, temperatures, owners, numbers.astype(np.int64))
 
+    @property
+    def text(self) -> str:
+        return _case_text(self.name)
+
+    def nodes(self, item: Equipment) -> set[str]:
+        """The names of the nodes of an equipment that the case has."""
+        return {self._node(column) for column in self._columns(item).tolist()}
+
     def extremes(self, item: Equipment) -> tuple[Extreme, Extreme]:
         """The coldest and the hottest of an equipment."""
         columns = self._columns(item)
@@ -363,20 +392,23 @@ class _Case:
 
     def _at(self, columns: NDArray[np.intp], step: int, position: int) -> Extreme:
         column = int(columns[position])
-        owner, number = str(self.owners[column]), int(self.numbers[column])
         return Extreme(
             float(self.temperatures[step, column]),
-            f"{owner}:{number}" if owner else str(number),
+            self._node(column),
             self.name,
             None if self.times is None else float(self.times[step]),
         )
+
+    def _node(self, column: int) -> str:
+        owner, number = str(self.owners[column]), int(self.numbers[column])
+        return f"{owner}:{number}" if owner else str(number)
 
     def _columns(self, item: Equipment) -> NDArray[np.intp]:
         wanted = np.zeros(len(self.numbers), dtype=np.bool_)
         for text, owner, first, last in _parse(item):
             found = (self.owners == owner) & (self.numbers >= first) & (self.numbers <= last)
             if not found.any():
-                msg = f"{item.name}: {_case_text(self.name)} has no node {text}"
+                msg = f"{item.name}: {self.text} has no node {text}"
                 raise ValueError(msg)
             wanted |= found
         return np.flatnonzero(wanted)
@@ -390,6 +422,10 @@ def _tokens(nodes: str | Sequence[int | str]) -> list[str]:
     return nodes.split() if isinstance(nodes, str) else [str(node).strip() for node in nodes]
 
 
+def _margin(value: float) -> float:
+    return round(value, _DECIMALS) + 0.0  # Not -0.0.
+
+
 def _parse(item: Equipment) -> list[tuple[str, str, int, int]]:
     """The nodes of an equipment: each as written, its submodel and its first and last number."""
     found = []
@@ -399,7 +435,9 @@ def _parse(item: Equipment) -> list[tuple[str, str, int, int]]:
             msg = f"{item.name}: {text!r} is not a node, such as 12, 100-110 or panel:12"
             raise ValueError(msg)
         first = int(match["first"])
-        found.append((text, match["owner"] or "", first, int(match["last"] or first)))
+        # The names of the submodels do not tell upper from lower case, and are kept in lower.
+        owner = (match["owner"] or "").lower()
+        found.append((text, owner, first, int(match["last"] or first)))
     if not found:
         msg = f"{item.name}: it has no nodes"
         raise ValueError(msg)
@@ -431,6 +469,7 @@ def _line(row: Margin) -> tuple[str, ...]:
     item = row.equipment
     return (
         item.name,
+        text(item.uncertainty),
         text(item.lower, _ZERO_CELSIUS),
         text(row.coldest.temperature, _ZERO_CELSIUS),
         text(row.lower),

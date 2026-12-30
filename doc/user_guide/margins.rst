@@ -25,7 +25,8 @@ CSV file, which gives them in Celsius or in kelvin as its header says:
 
 ``100-110`` is every node the model has between the two numbers, and
 ``panel:5`` is node 5 of the submodel ``panel``. An empty limit is a side
-without one. A file separated by semicolons with decimal commas is read too.
+without one. A file separated by semicolons with decimal commas is read too. All
+the cases of a table must have the same nodes in each range.
 
 The table
 ---------
@@ -41,10 +42,10 @@ The table
 
 .. code-block:: text
 
-   Equipment  Lower  Coldest  Margin  Upper  Hottest  Margin
-   Battery      0.0     -2.1    -7.1   40.0     31.4     3.6  OUT OF LIMITS
-   Radiator   -60.0    -48.3     6.7      -     12.9       -
-   Limits and temperatures in degC, margins in K.
+   Equipment  Uncert.  Lower  Coldest  Margin  Upper  Hottest  Margin
+   Battery        5.0    0.0     -2.1    -7.1   40.0     31.4     3.6  OUT OF LIMITS
+   Radiator       5.0  -60.0    -48.3     6.7      -     12.9       -
+   Limits and temperatures in degC, uncertainty and margins in K.
 
 Each row has the coldest and the hottest temperature of the equipment over all
 its nodes, all the cases and all the stored times. The rows of the table and the
