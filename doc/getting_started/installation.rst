@@ -6,6 +6,8 @@ Requirements
 
 * Python 3.13 or later
 * Windows, Linux or macOS on Apple Silicon
+* For radiation, a GPU with ray tracing, or
+  :doc:`a driver that runs on the processor <radiation_without_gpu>`
 
 Install from PyPI
 -----------------

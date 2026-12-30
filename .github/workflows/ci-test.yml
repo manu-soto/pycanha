@@ -59,13 +59,16 @@ jobs:
       # object file" while configuring, which aborts the whole session, not
       # just the viewer tests. The windows and macos wheels are self-contained,
       # so this is Linux-only. No X server is needed on top of these: the
-      # viewer tests run on Qt's offscreen platform.
-      - name: "Qt runtime libraries (Linux only)"
+      # viewer tests run on Qt's offscreen platform. mesa-vulkan-drivers is for
+      # the radiation tests, which skip without a ray tracing device: lavapipe
+      # is one that runs on the processor.
+      - name: "Qt runtime libraries and software Vulkan (Linux only)"
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 \
+            mesa-vulkan-drivers
       # Windows has no OpenGL of its own past the generic 1.1 renderer, and
       # VTK's backend needs 3.2: the first frame the viewer tests draw does not
       # raise there, it takes the interpreter down with an access violation and
