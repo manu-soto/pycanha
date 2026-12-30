@@ -64,6 +64,29 @@ def test_a_node_without_the_inputs_of_a_capacity_is_refused(tmp_path: Path, argu
     assert "ERG_NON_GEOMETRIC_NODE" in diagnostics.codes()
 
 
+@pytest.mark.parametrize(
+    "bulk",
+    ["", "BULK X;\n", "BULK X;\nX.DENSITY = 2700.0;\n"],
+    ids=["unknown", "without values", "with one value"],
+)
+def test_a_node_whose_bulk_is_not_defined_is_left_out(tmp_path: Path, bulk: str) -> None:
+    """The rest of the file is read: it is an ERROR on the node, not an exception."""
+    body = bulk + node(704, "bulk = X, volume = 1.0e-4") + node(705, "bulk = Ti, volume = 1.0e-4")
+    model, diagnostics = read(tmp_path, body, "P + N704 + N705")
+    assert [n.node_number for n in model.gmm.non_geometric_nodes] == [705]
+    (said,) = [d for d in diagnostics if d.code == "ERG_NON_GEOMETRIC_NODE"]
+    assert "'N704' was left out: its bulk is not defined" in said.message
+
+
+@pytest.mark.parametrize("override", ["", ", capacitance_override = 4.5"])
+def test_a_node_whose_volume_is_not_defined_is_left_out(tmp_path: Path, override: str) -> None:
+    """It was read with a volume, and so a capacity, of 0 and nothing said."""
+    model, diagnostics = read(tmp_path, node(704, "bulk = Ti, volume = Q" + override), "P + N704")
+    assert model.gmm.non_geometric_nodes == []
+    (said,) = [d for d in diagnostics if d.code == "ERG_NON_GEOMETRIC_NODE"]
+    assert "'N704' was left out: its volume is not defined" in said.message
+
+
 def _auto_plate(name: str, cells: int, x: float) -> str:
     return (
         f"GEOMETRY {name};\n{name} = SHELL_RECTANGLE(point1 = [{x}, 0.0, 0.0], "
