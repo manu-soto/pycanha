@@ -574,6 +574,7 @@ def _view(model: ThermalModel, reader: ESATANReader) -> ThermalModelView:
         control={**_controls(reader), "TABS": reader.tabs},
         temperature_offset=reader.tabs,
         conductor_parts=reader.conductor_parts,
+        conductors_read=reader.conductors_read,
         labels=reader.node_labels,
         deck_temperatures=reader.written_temperatures,
         types=dict.fromkeys(reader.untyped_integers, FType.INTEGER),
