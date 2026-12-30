@@ -60,7 +60,7 @@ from .ops.entities import CONTROL_CONSTANTS, CONTROL_DEFAULTS
 from .ops.ftypes import FType
 from .ops.heaters import DEFINITIONS
 from .ops.preflight import changed_names, changed_places, check, reached_routines, read_places
-from .ops.storage import FArray
+from .ops.storage import FArray, Table
 from .ops.subroutines import UserRoutine, define, parse_subroutines
 from .statement_translator import code_lines
 from .submodels import calling_order, split_operations
@@ -570,7 +570,12 @@ def _make_ready(folder: Path, deck: Path, listing: Path, diagnostics: Diagnostic
 def _view(model: ThermalModel, reader: ESATANReader) -> ThermalModelView:
     return ThermalModelView(
         model,
-        arrays={name: _array(array) for name, array in reader.array_definitions.items()},
+        arrays={name: _array(array) for name, array in reader.array_definitions.items()}
+        | {
+            name: Table(name, table.points.ravel().tolist())
+            for name, table in reader.tables.items()
+            if len(table.variables) == 1
+        },
         control={**_controls(reader), "TABS": reader.tabs},
         temperature_offset=reader.tabs,
         conductor_parts=reader.conductor_parts,

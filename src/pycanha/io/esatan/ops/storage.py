@@ -16,13 +16,22 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .errors import OpsRuntimeError
+from .errors import OpsRuntimeError, OpsUnsupportedError
 from .ftypes import FType, Value, convert
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-__all__ = ["ArrayElement", "CName", "Constant", "FArray", "Ref", "Substring", "Variable"]
+__all__ = [
+    "ArrayElement",
+    "CName",
+    "Constant",
+    "FArray",
+    "Ref",
+    "Substring",
+    "Table",
+    "Variable",
+]
 
 
 #: A character of a text that no statement has given yet.
@@ -215,6 +224,24 @@ class SingleValue(FArray):
         self.place = place
 
 
+class Table(FArray):
+    """A ``$TABLE`` of one variable: its x, y pairs, for the routines that interpolate in them.
+
+    A block can pass it to them, and to no other routine: how ESATAN stores a
+    table is not known, so none of its elements can be named.
+    """
+
+    def __init__(self, name: str, pairs: Sequence[float]) -> None:
+        super().__init__(name, FType.DOUBLE, [(1, 2), (1, len(pairs) // 2)], pairs)
+
+    def offset(self, indices: Sequence[int]) -> int:
+        """There is none to give."""
+        raise OpsUnsupportedError(
+            "an element of a $TABLE",
+            f"{self.name}{tuple(indices)}: {self.name} is a $TABLE, whose elements are not read",
+        )
+
+
 class ArraySection(FArray):
     """``base`` from one of its elements on, as an array of its own with other bounds.
 
@@ -226,6 +253,11 @@ class ArraySection(FArray):
     def __init__(
         self, name: str, base: FArray, start: int, bounds: Sequence[tuple[int, int]]
     ) -> None:
+        if isinstance(base, Table):
+            raise OpsUnsupportedError(
+                "a $TABLE passed to a routine that does not interpolate in it",
+                f"{name} is the $TABLE {base.name}",
+            )
         super().__init__(name, base.ftype, bounds, length=base.length)
         self.base = base
         self.start = start

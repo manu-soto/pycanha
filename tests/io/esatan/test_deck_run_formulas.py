@@ -63,7 +63,12 @@ $ARRAYS
 $REAL
 TAB(2) = 30.0, 1.0; TBL(2, 2) = -100.0, 6.0, 100.0, 6.0;
 $INTEGER
-KTAB(2) = 1, 2;"""
+KTAB(2) = 1, 2;
+$TABLE
+TVC(TX)
+0.0, 1.0,
+10.0, 3.0,
+1000.0, 3.0;"""
     ordered = {"INITIAL": blocks.pop("initial", ("CONTINUE",)), "EXECUTION": execution}
     ordered |= {name.upper(): lines for name, lines in blocks.items()}
     deck = folder / "small.d"
@@ -205,6 +210,16 @@ def test_what_reads_a_temperature_given_by_an_expression_when_its_status_changes
     )
     expected = 1.0 if then == "D" and seen != "QI1" else SEEN[seen]
     assert np.asarray(result.solutions["transient"].QI.values)[-1, 1] == pytest.approx(expected)
+
+
+def test_a_conductor_is_the_mean_of_a_table_between_its_temperatures(tmp_path: Path) -> None:
+    # 0.1 times the integral of the table from 0 to T is the load, 5 W: 20 to 10 degC, 30 to 20.
+    result = _run(
+        tmp_path,
+        hot="T = 2.0, C = 100.0, QI = QLD",
+        variables1=("GL(1, 9) = 0.1D0 * CNDFN3(T1, T9, TVC)",),
+    )
+    assert _deg_c(result)[0, 0] == pytest.approx(20.0)
 
 
 @pytest.mark.parametrize("status", ["B", "D"])

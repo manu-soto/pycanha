@@ -55,6 +55,7 @@ from .storage import (
     Ref,
     SingleValue,
     Substring,
+    Table,
     Variable,
 )
 
@@ -996,10 +997,15 @@ class Interpreter:
         if isinstance(arg, ir.Slice):
             raise OpsRuntimeError(f"{where} cannot be a range", code="OPS_CALL")
         place = self._argument_place(arg, frame, line)
-        if param is Param.ARRAY or param is Param.ANY:
-            if param is Param.ARRAY and not isinstance(place, FArray):
+        if isinstance(place, Table) and param is not Param.TABLE:
+            raise OpsUnsupportedError(
+                "a $TABLE passed to a routine that does not interpolate in it",
+                f"{where} is the $TABLE {place.name}",
+            )
+        if isinstance(param, Param):
+            if param is not Param.ANY and not isinstance(place, FArray):
                 raise OpsRuntimeError(f"{where} must be an array", code="OPS_CALL")
-            if param is Param.ARRAY and isinstance(place, ArraySection):
+            if param is not Param.ANY and isinstance(place, ArraySection):
                 raise OpsUnsupportedError(
                     "a routine's own array passed to a library routine",
                     f"{where} is {place.name}, the elements of {place.base.name} from one on; "

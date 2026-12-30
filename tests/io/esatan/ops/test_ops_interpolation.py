@@ -14,7 +14,7 @@ from pycanha.io.esatan.lang.diagnostics import DiagnosticCollector
 from pycanha.io.esatan.ops import OpsRuntimeError, OpsUnsupportedError, default_library
 from pycanha.io.esatan.ops.ftypes import FType, Value
 from pycanha.io.esatan.ops.interpolation import cyclic_point
-from pycanha.io.esatan.ops.storage import FArray, Ref, Variable
+from pycanha.io.esatan.ops.storage import FArray, Ref, Table, Variable
 
 from .blocks import run_block
 
@@ -25,6 +25,9 @@ class Arrays:
     def __init__(self, **arrays: list[float]) -> None:
         self.arrays: dict[str, FArray] = {}
         for name, values in arrays.items():
+            if name.startswith("TABLE"):
+                self.arrays[name] = Table(name, values)
+                continue
             if name.startswith("PAIRS"):
                 bounds = [(1, 2), (1, len(values) // 2)]
             else:
@@ -193,3 +196,46 @@ def test_a_table_is_read_once_while_it_does_not_change(monkeypatch: pytest.Monke
     for x, expected in ((1.0, 5.0), (3.0, 5.0), (5.0, 5.0)):
         assert _value(model, f"X = INTCYC({x}D0, XS, YS, 1, 4.0D0, 0.0D0)")[0] == expected
     assert sorted(read) == ["XS", "YS"]
+
+
+# Up to 10 at 4 and down to 6 at 8.
+_PEAK = [0.0, 2.0, 4.0, 10.0, 8.0, 6.0]
+
+
+@pytest.mark.parametrize("table", ["PAIRS", "TABLE"])
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("INTRP1(1.0D0, {0}, 1)", 4.0),
+        ("NODFN1(1.0D0, {0}, 1)", 4.0),
+        ("NODFN1(2.0D0, {0}, 2)", _through(2.0, [(0.0, 2.0), (4.0, 10.0), (8.0, 6.0)])),
+        ("CNDFN1(1.0D0, 5.0D0, {0}, 1)", 8.0),
+        ("CNDFN1(1.0D0, 5.0D0, {0}, 0)", 2.0),
+        ("INTGL1(2.0D0, 6.0D0, {0})", 16.0 + 18.0),
+        ("INTGL1(6.0D0, 2.0D0, {0})", -34.0),
+        ("INTGL1(-1.0D0, 0.0D0, {0})", 2.0),
+        ("CNDFN3(2.0D0, 6.0D0, {0})", 8.5),
+        ("CNDFN3(6.0D0, 2.0D0, {0})", 8.5),
+        ("CNDFN3(3.0D0, 3.0D0, {0})", 8.0),
+        ("CNDFN3(3.0D0, 3.0D0 + 1.0D-9, {0})", 8.0 + 1e-9),
+        ("CNDFN3(-2.0D0, 2.0D0, {0})", (4.0 + 8.0) / 4.0),
+        ("CNDFN3(9.0D0, 12.0D0, {0})", 6.0),
+    ],
+)
+def test_functions_of_a_temperature(table: str, call: str, expected: float) -> None:
+    value, codes = _value(Arrays(**{table: _PEAK}), f"X = {call.format(table)}")
+    assert value == pytest.approx(expected, rel=1e-13)
+    assert not codes - {"OPS_INTERPOLATION_RANGE"}
+
+
+@pytest.mark.parametrize(
+    "statement", ["X = TABLE(2, 1)", "X = INTCY1(1.0D0, TABLE, 1, 8.0D0, 0.0D0)"]
+)
+def test_a_table_goes_to_the_routines_that_interpolate_in_it_alone(statement: str) -> None:
+    with pytest.raises(OpsUnsupportedError, match="TABLE"):
+        run_block(Arrays(TABLE=_PEAK), statement, library=default_library())
+
+
+def test_a_table_out_of_order_has_no_mean() -> None:
+    with pytest.raises(OpsRuntimeError, match="increasing"):
+        _value(Arrays(PAIRS=[0.0, 1.0, 0.0, 2.0]), "X = CNDFN3(0.0D0, 1.0D0, PAIRS)")
